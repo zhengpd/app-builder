@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
-import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
+import type { DatabaseExecutor, DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     assetRedistributionGrants,
     assets,
@@ -277,12 +277,12 @@ async function resolveRemixableSource(
 }
 
 interface RemixSourceBundle {
-    share: typeof projectShares.$inferSelect;
+    share: typeof projectShares.$inferSelect | null;
     sourceProject: typeof projects.$inferSelect;
     ver: typeof projectVersions.$inferSelect;
 }
 
-async function cloneVersionIntoNewProject(
+export async function cloneVersionIntoNewProject(
     tx: DatabaseTransaction,
     source: RemixSourceBundle,
     input: RemixPublicInput,
@@ -323,7 +323,7 @@ async function cloneVersionIntoNewProject(
         originKind: "remix",
         sourceProjectId: source.sourceProject.id,
         sourceVersionId: source.ver.id,
-        sourceShareId: source.share.id,
+        sourceShareId: source.share?.id ?? null,
         sourceVersionNumber: source.ver.versionNumber,
         copiedAt: now,
     });
@@ -340,5 +340,70 @@ export async function remixPublicShare(db: AppDatabase, input: RemixPublicInput)
             now,
         );
         return cloneVersionIntoNewProject(tx, source, input, now);
+    });
+}
+
+export interface RemixOwnInput {
+    workspaceId: bigint;
+    userId: bigint;
+    projectPublicId: string;
+    sourceVersionPublicId: string;
+}
+
+async function loadOwnRemixSource(tx: DatabaseTransaction, input: RemixOwnInput) {
+    const [sourceProject] = await tx
+        .select()
+        .from(projects)
+        .where(
+            and(
+                eq(projects.publicId, input.projectPublicId),
+                eq(projects.workspaceId, input.workspaceId),
+            ),
+        )
+        .limit(1);
+    if (!sourceProject || sourceProject.status !== "active") {
+        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
+    }
+    const [ver] = await tx
+        .select()
+        .from(projectVersions)
+        .where(
+            and(
+                eq(projectVersions.projectId, sourceProject.id),
+                eq(projectVersions.publicId, input.sourceVersionPublicId),
+            ),
+        )
+        .limit(1);
+    if (!ver) {
+        throw new AppError({
+            statusCode: 404,
+            code: "NOT_FOUND",
+            message: "Source version not found",
+        });
+    }
+    const [share] = await tx
+        .select()
+        .from(projectShares)
+        .where(eq(projectShares.projectId, sourceProject.id))
+        .limit(1);
+    return { share: share ?? null, sourceProject, ver };
+}
+
+/** Owner remix: fork any own version into a brand-new independent project. */
+export async function remixOwnProject(db: DatabaseExecutor, input: RemixOwnInput) {
+    const now = new Date();
+    return db.transaction(async (tx) => {
+        const source = await loadOwnRemixSource(tx, input);
+        return cloneVersionIntoNewProject(
+            tx,
+            source,
+            {
+                shareToken: "",
+                expectedVersionId: source.ver.publicId,
+                targetWorkspaceId: input.workspaceId,
+                targetUserId: input.userId,
+            },
+            now,
+        );
     });
 }

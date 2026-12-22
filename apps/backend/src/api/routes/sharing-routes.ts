@@ -7,6 +7,7 @@ import {
 } from "@app-builder/contracts";
 import type { AppServer } from "../create-base-server.js";
 import {
+    appendSetCookie,
     assertCsrfOrigin,
     parseCookies,
     requireIdempotencyKey,
@@ -25,6 +26,10 @@ import {
     setAssetRedistributionGrant,
 } from "../../domains/sharing/remix-service.js";
 import { generateOpaqueToken } from "../../infrastructure/crypto.js";
+import {
+    getPublicShareInfo,
+    revokeVersionRemixGrant,
+} from "../../domains/sharing/share-query-service.js";
 
 function registerOwnerShareRoutes(app: AppServer, deps: ApiDependencies): void {
     app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/share", async (req) => {
@@ -125,10 +130,16 @@ function registerPublicShareRoutes(app: AppServer, deps: ApiDependencies): void 
 
     app.post<{ Params: { shareToken: string } }>(
         "/api/v1/public/shares/:shareToken/demo-session",
-        async (req) => {
+        async (req, reply) => {
             const body = publicDemoSessionRequestSchema.parse(req.body ?? {});
-            const visitorToken =
-                parseCookies(req.headers.cookie).ab_demo ?? generateOpaqueToken(16);
+            const existing = parseCookies(req.headers.cookie).ab_demo;
+            const visitorToken = existing ?? generateOpaqueToken(16);
+            if (!existing) {
+                appendSetCookie(reply, "ab_demo", visitorToken, {
+                    maxAgeSec: 90 * 24 * 60 * 60,
+                    secure: deps.env.NODE_ENV === "production",
+                });
+            }
             const res = await enterOrLogoutDemoSession(deps.db, {
                 shareToken: req.params.shareToken,
                 visitorToken,
@@ -144,4 +155,48 @@ export function registerSharingRoutes(app: AppServer, deps: ApiDependencies): vo
     registerOwnerShareRoutes(app, deps);
     registerRemixGrantRoutes(app, deps);
     registerPublicShareRoutes(app, deps);
+
+    app.get<{ Params: { shareToken: string } }>(
+        "/api/v1/public/shares/:shareToken",
+        async (request) => {
+            const result = await getPublicShareInfo(deps.db, request.params.shareToken);
+            return { data: result };
+        },
+    );
+
+    app.post<{ Params: { shareToken: string } }>(
+        "/api/v1/public/shares/:shareToken/demo-session/logout",
+        async (request, reply) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const existing = parseCookies(request.headers.cookie).ab_demo;
+            const visitorToken = existing ?? generateOpaqueToken(16);
+            if (!existing) {
+                appendSetCookie(reply, "ab_demo", visitorToken, {
+                    maxAgeSec: 90 * 24 * 60 * 60,
+                    secure: deps.env.NODE_ENV === "production",
+                });
+            }
+            const result = await enterOrLogoutDemoSession(deps.db, {
+                shareToken: request.params.shareToken,
+                visitorToken,
+                action: "logout",
+            });
+            return { data: result };
+        },
+    );
+
+    app.delete<{ Params: { projectId: string } }>(
+        "/api/v1/projects/:projectId/share/remix-grant",
+        async (request) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const ctx = await requireSession(request, deps);
+            await revokeVersionRemixGrant(
+                deps.db,
+                ctx.workspaceId,
+                ctx.userId,
+                request.params.projectId,
+            );
+            return { data: { revoked: true } };
+        },
+    );
 }

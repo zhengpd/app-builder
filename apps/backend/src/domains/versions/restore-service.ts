@@ -114,7 +114,7 @@ export async function createIndependentRestore(db: AppDatabase, input: Independe
 }
 
 export async function createHistoricalPreviewEnvironment(
-    db: AppDatabase,
+    db: AppDatabase | DatabaseTransaction,
     input: { projectId: bigint; versionId: bigint; ttlMs?: number },
 ) {
     const expiresAt = new Date(Date.now() + (input.ttlMs ?? 2 * 60 * 60 * 1000));
