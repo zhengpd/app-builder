@@ -20,6 +20,7 @@ import {
     executeToolCall,
     type ToolExecutionContext,
 } from "./tool-executor.js";
+import { shouldRunArchitect, shouldRunDesigner } from "./role-orchestrator.js";
 
 function createTestToolContext(
     provider: InMemorySandboxProvider,
@@ -363,5 +364,18 @@ describe("orchestration closure helpers", () => {
             hadPublicConfirmationGate: false,
         });
         expect(privateGate.requiresConfirmation).toBe(false);
+    });
+
+    it("routes multi-role architect and designer stages based on task complexity", () => {
+        expect(shouldRunArchitect("修个按钮颜色", true)).toBe(false);
+        expect(shouldRunArchitect("新增多角色审批权限和数据库迁移", true)).toBe(true);
+        expect(shouldRunArchitect("帮我做一个个人任务看板，支持分类筛选和截止日期", false)).toBe(
+            true,
+        );
+
+        expect(shouldRunDesigner("修复导出接口 500 错误", true, false)).toBe(false);
+        expect(shouldRunDesigner("重新设计首页卡片配色和响应式布局", true, false)).toBe(true);
+        expect(shouldRunDesigner("按参考图调整页面", true, true)).toBe(true);
+        expect(shouldRunDesigner("简单问候网页", false, false)).toBe(true);
     });
 });

@@ -14,15 +14,10 @@ import {
     type SandboxProvider,
 } from "../infrastructure/sandbox/sandbox-provider.js";
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
-import {
-    collectSandboxFiles,
-    prepareSandboxWorkspace,
-    runBuildAndVerify,
-} from "./build-verifier.js";
+import { collectSandboxFiles, prepareSandboxWorkspace } from "./build-verifier.js";
 import { assembleInitialContext, type LoopCompactionState } from "./context-assembly.js";
 import {
     checkAndPauseForDeliveryApproval,
-    finalizeClarificationRequest,
     finalizePlanApproval,
     findReadyDeliveryCandidate,
     handoffApprovedPlanToBuild,
@@ -32,7 +27,6 @@ import {
 import {
     loadOperationContext,
     loadWorkspaceSeedFiles,
-    runModelToolLoop,
     type LoadedOpContext,
 } from "./operation-loop.js";
 import {
@@ -44,7 +38,15 @@ import {
     recordOperationFailure,
     transitionOperationStatus,
 } from "./orchestration-helpers.js";
-import { DEFAULT_LOCKED_PATHS, type ToolExecutionContext } from "./tool-executor.js";
+import {
+    buildRoleToolContext,
+    checkLoopHaltedOrClarified,
+    maybeAppendArchitectBrief,
+    maybeAppendDesignerBrief,
+    runQaVerifyStep,
+    runTrackedRoleLoop,
+} from "./role-orchestrator.js";
+import type { ToolExecutionContext } from "./tool-executor.js";
 
 export interface HandoverCommitContext {
     readonly projectId: bigint;
@@ -85,27 +87,6 @@ function setOpRunningPhase(
     });
 }
 
-function buildToolContext(
-    deps: OperationRunnerDeps,
-    ctx: LoadedOpContext,
-    sandboxProvider: SandboxProvider,
-    sandboxId: string,
-    mode: "plan" | "build",
-): ToolExecutionContext {
-    return {
-        sandboxProvider,
-        sandboxId,
-        workspaceRoot: WORKSPACE_ROOT,
-        lockedPaths: DEFAULT_LOCKED_PATHS,
-        mode,
-        role: mode === "plan" ? "product_manager" : "engineer",
-        db: deps.db,
-        projectId: ctx.project.id,
-        operationId: ctx.operation.id,
-        runId: ctx.run.operationId,
-    };
-}
-
 async function runPlanOperation(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
@@ -121,28 +102,35 @@ async function runPlanOperation(
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
     await prepareSandboxWorkspace(memProvider, sbx.id, seed, WORKSPACE_ROOT);
     const assembled = await assembleInitialContext(deps, ctx, "plan", "product_manager");
-    const loopRes = await runModelToolLoop({
-        db: deps.db,
-        ctx,
-        gateway,
-        toolCtx: buildToolContext(deps, ctx, memProvider, sbx.id, "plan"),
-        mode: "plan",
-        role: "product_manager",
-        maxTurns: 8,
-        messagesList: assembled.messagesList,
-        breaker: new CircuitBreakerTracker(),
-        contextWindowTokens: assembled.contextWindowTokens,
-    });
-    if (loopRes.stopped) return;
-    if (loopRes.abortErrorCode) {
-        throw Object.assign(new Error(loopRes.abortReason ?? "Plan aborted"), {
-            errorCode: loopRes.abortErrorCode,
-        });
-    }
-    if (loopRes.finished?.kind === "clarification") {
-        await finalizeClarificationRequest(deps.db, ctx, loopRes);
-        return;
-    }
+    await maybeAppendArchitectBrief(deps.db, ctx, gateway, assembled.messagesList);
+    const loopRes = await runTrackedRoleLoop(
+        {
+            role: "product_manager",
+            kind: "plan",
+            title: "Requirements & Implementation Plan",
+            goal: ctx.userPrompt,
+        },
+        {
+            db: deps.db,
+            ctx,
+            gateway,
+            toolCtx: buildRoleToolContext({
+                db: deps.db,
+                ctx,
+                sandboxProvider: memProvider,
+                sandboxId: sbx.id,
+                workspaceRoot: WORKSPACE_ROOT,
+                mode: "plan",
+            }),
+            mode: "plan",
+            role: "product_manager",
+            maxTurns: 8,
+            messagesList: assembled.messagesList,
+            breaker: new CircuitBreakerTracker(),
+            contextWindowTokens: assembled.contextWindowTokens,
+        },
+    );
+    if (await checkLoopHaltedOrClarified(deps.db, ctx, loopRes, "Plan aborted")) return;
     await finalizePlanApproval(deps.db, ctx, loopRes);
 }
 
@@ -181,19 +169,27 @@ async function executeRepairRound(
             },
         ],
     });
-    const repairRes = await runModelToolLoop({
-        db: input.deps.db,
-        ctx: input.ctx,
-        gateway: input.gateway,
-        toolCtx: input.toolCtx,
-        mode: "build",
-        role: "engineer",
-        maxTurns: 8,
-        messagesList: input.messagesList,
-        breaker: input.breaker,
-        contextWindowTokens: input.contextWindowTokens,
-        compactionState: input.compactionState,
-    });
+    const repairRes = await runTrackedRoleLoop(
+        {
+            role: "engineer",
+            kind: "repair",
+            title: `Repair Build Round ${input.round + 1}`,
+            goal: input.errorLogs,
+        },
+        {
+            db: input.deps.db,
+            ctx: input.ctx,
+            gateway: input.gateway,
+            toolCtx: input.toolCtx,
+            mode: "build",
+            role: "engineer",
+            maxTurns: 8,
+            messagesList: input.messagesList,
+            breaker: input.breaker,
+            contextWindowTokens: input.contextWindowTokens,
+            compactionState: input.compactionState,
+        },
+    );
     return !repairRes.stopped;
 }
 
@@ -202,11 +198,15 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
     const maxRounds = input.deps.env.AB_MAX_REPAIR_ROUNDS;
 
     for (let round = 0; round <= maxRounds; round += 1) {
-        const verifyRes = await runBuildAndVerify(
-            input.deps.sandboxProvider,
-            input.toolCtx.sandboxId,
-            WORKSPACE_ROOT,
-        );
+        await setOpRunningPhase(input.deps.db, input.ctx, "verifying");
+        const verifyRes = await runQaVerifyStep({
+            db: input.deps.db,
+            ctx: input.ctx,
+            sandboxProvider: input.deps.sandboxProvider,
+            sandboxId: input.toolCtx.sandboxId,
+            workspaceRoot: WORKSPACE_ROOT,
+            round,
+        });
         if (verifyRes.ok) return { ok: true, durationMs: Date.now() - startedAt };
         if (round === maxRounds) {
             return {
@@ -349,6 +349,9 @@ async function runBuildInSandbox(
     sandboxId: string,
 ): Promise<void> {
     const assembled = await assembleInitialContext(deps, ctx, "build", "engineer");
+    if (await maybeAppendDesignerBrief(deps.db, ctx, gateway, assembled.messagesList)) {
+        await setOpRunningPhase(deps.db, ctx, "implementing");
+    }
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
     await prepareSandboxWorkspace(
         deps.sandboxProvider,
@@ -356,36 +359,33 @@ async function runBuildInSandbox(
         [...seed, ...assembled.webAssetFiles],
         WORKSPACE_ROOT,
     );
-    const toolCtx = buildToolContext(deps, ctx, deps.sandboxProvider, sandboxId, "build");
-    const breaker = new CircuitBreakerTracker({ maxRepairRounds: deps.env.AB_MAX_REPAIR_ROUNDS });
-    const compactionState: LoopCompactionState = { compactions: 0 };
-    const shared = {
+    const shared: RepairCycleInput = {
         deps,
         ctx,
         gateway,
-        toolCtx,
+        toolCtx: buildRoleToolContext({
+            db: deps.db,
+            ctx,
+            sandboxProvider: deps.sandboxProvider,
+            sandboxId,
+            workspaceRoot: WORKSPACE_ROOT,
+            mode: "build",
+        }),
         messagesList: assembled.messagesList,
-        breaker,
+        breaker: new CircuitBreakerTracker({ maxRepairRounds: deps.env.AB_MAX_REPAIR_ROUNDS }),
         contextWindowTokens: assembled.contextWindowTokens,
-        compactionState,
+        compactionState: { compactions: 0 },
     };
-    const loopRes = await runModelToolLoop({
-        db: deps.db,
-        ...shared,
-        mode: "build",
-        role: "engineer",
-        maxTurns: 15,
-    });
-    if (loopRes.stopped) return;
-    if (loopRes.abortErrorCode) {
-        throw Object.assign(new Error(loopRes.abortReason ?? "Build loop aborted"), {
-            errorCode: loopRes.abortErrorCode,
-        });
-    }
-    if (loopRes.finished?.kind === "clarification") {
-        await finalizeClarificationRequest(deps.db, ctx, loopRes);
-        return;
-    }
+    const loopRes = await runTrackedRoleLoop(
+        {
+            role: "engineer",
+            kind: "implement",
+            title: "Implement Application Changes",
+            goal: ctx.userPrompt,
+        },
+        { db: deps.db, ...shared, mode: "build", role: "engineer", maxTurns: 15 },
+    );
+    if (await checkLoopHaltedOrClarified(deps.db, ctx, loopRes, "Build loop aborted")) return;
     await verifyAndCommitSandboxBuild({
         ...shared,
         summary: loopRes.finished?.summary || loopRes.finalText || "Build succeeded.",
@@ -403,6 +403,7 @@ async function runBuildOperation(
         kind: "build",
         image: deps.env.AB_SANDBOX_IMAGE,
         workingDir: WORKSPACE_ROOT,
+        command: ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 60; done"],
         labels: { projectId: ctx.project.publicId, operationId: ctx.operation.publicId },
     });
     try {

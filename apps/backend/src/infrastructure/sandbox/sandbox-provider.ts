@@ -121,6 +121,12 @@ export function resolveSandboxQuota(
     };
 }
 
+const BUILD_SANDBOX_KEEPALIVE_CMD = [
+    "sh",
+    "-c",
+    "trap 'exit 0' TERM INT; while true; do sleep 60; done",
+] as const;
+
 export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
     const mounts = spec.mounts ?? [];
     assertSafeMounts(mounts);
@@ -164,6 +170,8 @@ export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
     args.push(spec.image);
     if (spec.command && spec.command.length > 0) {
         args.push(...spec.command);
+    } else if (spec.kind === "build") {
+        args.push(...BUILD_SANDBOX_KEEPALIVE_CMD);
     }
     return args;
 }
