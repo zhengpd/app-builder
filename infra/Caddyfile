@@ -1,0 +1,24 @@
+{$AB_APP_DOMAIN:app.example.com} {
+    encode gzip zstd
+
+    handle /api/* {
+        reverse_proxy api:4000
+    }
+
+    handle /health/* {
+        reverse_proxy api:4000
+    }
+
+    handle {
+        reverse_proxy app-web:80
+    }
+}
+
+*.{$AB_PREVIEW_BASE_DOMAIN:preview.example.com} {
+    encode gzip zstd
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+    reverse_proxy preview-proxy:4100
+}

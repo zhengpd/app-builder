@@ -2,7 +2,7 @@
 
 面向普通用户的 Web 应用生成平台。用户描述需求、上传参考图，通过对话让智能体规划和实现应用，在浏览器中直接试用，再基于可用版本持续修改。
 
-**当前进度**  仓库处于设计阶段，仅包含规约和协作说明。应用尚未实现，暂无启动命令、在线地址或实测数据。
+**当前进度**  MVP 核心工程（58 表 PostgreSQL 迁移、共享 Zod/SSE 契约、后端三入口与全套领域/AI 引擎/沙箱模板/泛域名预览守卫、双语前端工作台、本地分层测试与单机 Linux 部署配置）已在 `feat/mvp-delivery` 分支完成本地实测；真实 `DEEPSEEK_API_KEY`、Linux gVisor 隔离与公网泛域名 TLS 列入[服务器 LIVE 交接清单](docs/live-verification-handoff.md)。
 
 ## 从一个任务看交付目标
 
@@ -20,6 +20,8 @@
 | [产品规约](spec/product/README.md) | 首版做什么，用户如何操作，怎样算完成？ |
 | [技术规约](spec/code/README.md) | 模块如何分工，如何保证隔离、一致性与可恢复性？ |
 | [开发协作约定](AGENTS.md) | 如何修改仓库、验证变化和同步文档？ |
+| [运行与运维手册](docs/operations-runbook.md) | 如何启动本地开发、执行迁移、运行分层测试与单机 Linux 部署？ |
+| [本地实测与 LIVE 交接](docs/live-verification-handoff.md) | 本地已验项与目标服务器必须复验的 LIVE 项有哪些？ |
 
 ## 预期部署方式
 

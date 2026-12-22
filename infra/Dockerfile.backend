@@ -1,0 +1,24 @@
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY apps/backend/package.json apps/backend/
+RUN pnpm install --frozen-lockfile --filter @app-builder/contracts... --filter @app-builder/backend...
+COPY packages/contracts packages/contracts
+COPY apps/backend apps/backend
+RUN pnpm --filter @app-builder/contracts build && pnpm --filter @app-builder/backend build
+
+FROM node:22-bookworm-slim AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/contracts/package.json ./packages/contracts/
+COPY --from=builder /app/packages/contracts/dist ./packages/contracts/dist
+COPY --from=builder /app/apps/backend/package.json ./apps/backend/
+COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
+COPY --from=builder /app/apps/backend/drizzle ./apps/backend/drizzle
+USER node
+EXPOSE 4000 4100 4200
+CMD ["node", "apps/backend/dist/entrypoints/api.js"]

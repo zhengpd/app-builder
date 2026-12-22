@@ -1,0 +1,135 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AB_APP_DOMAIN: ${AB_APP_DOMAIN:-app.example.com}
+      AB_PREVIEW_BASE_DOMAIN: ${AB_PREVIEW_BASE_DOMAIN:-preview.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}/caddy-data:/data
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}/caddy-config:/config
+    depends_on:
+      - api
+      - preview-proxy
+      - app-web
+    networks:
+      - platform_net
+
+  app-web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    restart: unless-stopped
+    networks:
+      - platform_net
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    command: ["node", "apps/backend/dist/entrypoints/api.js"]
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      AB_DATA_ROOT: /var/lib/app-builder
+    volumes:
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}:/var/lib/app-builder
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - platform_net
+
+  preview-proxy:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    command: ["node", "apps/backend/dist/entrypoints/preview-proxy.js"]
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - platform_net
+      - sandbox_net
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    command: ["node", "apps/backend/dist/entrypoints/worker.js"]
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      AB_DATA_ROOT: /var/lib/app-builder
+    volumes:
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}:/var/lib/app-builder
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - platform_net
+      - sandbox_net
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app_builder}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-app_builder}
+    volumes:
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app_builder} -d ${POSTGRES_DB:-app_builder}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform_net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "512mb"
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform_net
+
+networks:
+  platform_net:
+    driver: bridge
+  sandbox_net:
+    driver: bridge
+    internal: true
