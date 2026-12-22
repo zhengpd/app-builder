@@ -31,6 +31,7 @@ export interface AttachmentTrayProps {
     onPendingChange?: (pending: boolean) => void;
     disabled?: boolean;
     maxFiles?: number;
+    renderFooter?: (attachButton: ReactNode) => ReactNode;
     children?: ReactNode;
 }
 
@@ -367,11 +368,11 @@ function TrayAddButton({
                 data-testid="attachment-add"
                 onClick={() => inputRef.current?.click()}
                 className={cn(
-                    "inline-flex items-center gap-1 self-start rounded-lg px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] cursor-pointer",
+                    "inline-flex items-center gap-1.5 self-start rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer",
                     disabled && "opacity-50 cursor-not-allowed",
                 )}
             >
-                <Paperclip className="h-3 w-3" />
+                <Paperclip aria-hidden="true" className="h-3.5 w-3.5" />
                 {t.common.attachFiles}
             </button>
             <input
@@ -430,6 +431,7 @@ export function AttachmentTray({
     onPendingChange,
     disabled = false,
     maxFiles = 12,
+    renderFooter,
     children,
 }: AttachmentTrayProps) {
     const uploader = useAttachmentUploader({
@@ -446,17 +448,28 @@ export function AttachmentTray({
         }
     };
     const full = attachments.length + uploader.pending.length >= maxFiles;
+    const hasItems = attachments.length > 0 || uploader.pending.length > 0;
+    const addButton = <TrayAddButton disabled={disabled || full} onFiles={addFiles} />;
+
     return (
         <AttachmentDropZone addFiles={addFiles}>
             {children}
-            <AttachedList attachments={attachments} disabled={disabled} onChange={onChange} />
-            <PendingList
-                pending={uploader.pending}
-                start={uploader.start}
-                remove={uploader.remove}
-                patch={uploader.patch}
-            />
-            <TrayAddButton disabled={disabled || full} onFiles={addFiles} />
+            {hasItems ? (
+                <div className={cn("flex flex-wrap gap-1.5", renderFooter && "px-4 pb-2")}>
+                    <AttachedList
+                        attachments={attachments}
+                        disabled={disabled}
+                        onChange={onChange}
+                    />
+                    <PendingList
+                        pending={uploader.pending}
+                        start={uploader.start}
+                        remove={uploader.remove}
+                        patch={uploader.patch}
+                    />
+                </div>
+            ) : null}
+            {renderFooter ? renderFooter(addButton) : addButton}
         </AttachmentDropZone>
     );
 }

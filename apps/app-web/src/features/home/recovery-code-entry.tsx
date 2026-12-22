@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { KeyRound, ShieldCheck } from "lucide-react";
 import { recoveryCodeIssueResponseSchema } from "@app-builder/contracts";
 import { Button } from "../../components/ui/button.js";
 import { Modal } from "../../components/ui/modal.js";
@@ -70,6 +71,45 @@ function RecoveryCodeValue({ code }: { code: string }) {
     );
 }
 
+function RecoveryCodeModal({
+    open,
+    hasCode,
+    issue,
+    onClose,
+}: {
+    open: boolean;
+    hasCode: boolean;
+    issue: ReturnType<typeof useRecoveryCode>;
+    onClose: () => void;
+}) {
+    const { t } = useI18n();
+    return (
+        <Modal
+            open={open}
+            onClose={onClose}
+            closeLabel={t.common.close}
+            title={t.home.recoveryCodeModalTitle}
+            description={
+                issue.code || !hasCode
+                    ? t.home.recoveryCodeOnceWarning
+                    : t.home.recoveryCodeRotationWarning
+            }
+        >
+            {issue.failure ? <p role="alert">{t.errors[issue.failure]}</p> : null}
+            {issue.code ? (
+                <div className="space-y-3">
+                    <RecoveryCodeValue code={issue.code} />
+                    <Button onClick={onClose}>{t.home.recoveryCodeDone}</Button>
+                </div>
+            ) : (
+                <Button disabled={issue.busy} onClick={() => void issue.issue()}>
+                    {issue.busy ? t.common.loading : t.common.confirm}
+                </Button>
+            )}
+        </Modal>
+    );
+}
+
 export function RecoveryCodeEntry({ delivered }: { delivered: boolean }) {
     const { t } = useI18n();
     const { status, session } = useSession();
@@ -83,40 +123,32 @@ export function RecoveryCodeEntry({ delivered }: { delivered: boolean }) {
     }
     return (
         <>
-            <Link to="/recover" className="text-sm hover:underline">
-                {t.common.recoveryCode}
+            <Link
+                to="/recover"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            >
+                <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>{t.home.recoverSpaceLink}</span>
             </Link>
             {status === "ready" && session ? (
-                <Button variant="secondary" onClick={() => setOpen(true)}>
-                    {t.home.recoveryCodeEntry}
+                <Button
+                    variant="ghost"
+                    className="gap-1.5 px-2.5 py-1.5 text-xs"
+                    onClick={() => setOpen(true)}
+                >
+                    <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>{t.home.recoveryCodeEntry}</span>
                 </Button>
             ) : null}
             {delivered && session && !session.workspace.hasRecoveryCode ? (
                 <RecoveryGuide key={session.workspace.id} workspaceId={session.workspace.id} />
             ) : null}
-            <Modal
+            <RecoveryCodeModal
                 open={open}
+                hasCode={!!session?.workspace.hasRecoveryCode}
+                issue={issue}
                 onClose={close}
-                closeLabel={t.common.close}
-                title={t.home.recoveryCodeModalTitle}
-                description={
-                    issue.code || !session?.workspace.hasRecoveryCode
-                        ? t.home.recoveryCodeOnceWarning
-                        : t.home.recoveryCodeRotationWarning
-                }
-            >
-                {issue.failure ? <p role="alert">{t.errors[issue.failure]}</p> : null}
-                {issue.code ? (
-                    <div className="space-y-3">
-                        <RecoveryCodeValue code={issue.code} />
-                        <Button onClick={close}>{t.home.recoveryCodeDone}</Button>
-                    </div>
-                ) : (
-                    <Button disabled={issue.busy} onClick={() => void issue.issue()}>
-                        {issue.busy ? t.common.loading : t.common.confirm}
-                    </Button>
-                )}
-            </Modal>
+            />
         </>
     );
 }

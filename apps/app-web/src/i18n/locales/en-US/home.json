@@ -3,6 +3,7 @@
     "heroSubtitle": "Full-stack persistence, custom permissions, image references, and automated regression checks",
     "promptPlaceholder": "Example: Build a personal task manager with categories, due dates, and login persistence...",
     "submitButton": "Start Build",
+    "submitPlanButton": "Generate Plan",
     "examplesLabel": "Quick Examples",
     "example1": "Personal task board (categories, search, user isolation)",
     "example2": "Mini e-commerce product and order admin (with image upload)",
@@ -20,6 +21,7 @@
     "deleteConfirmTitle": "Delete this project?",
     "deleteConfirmBody": "Deleting stops running tasks, revokes public shares, and moves the project to Trash for 7 days before permanent removal.",
     "trashRetentionNotice": "Trash items are permanently removed after 7 days",
+    "recoverSpaceLink": "Recover space",
     "recoveryCodeEntry": "Save a recovery code",
     "recoveryCodeModalTitle": "Issue workspace recovery code",
     "recoveryCodeOnceWarning": "The recovery code is shown only once. Save it securely now.",
@@ -39,5 +41,6 @@
     "projectStatusDeleted": "Deleted",
     "attachmentPending": "Wait for uploads to finish. Retry or remove any failed attachments before submitting.",
     "submitBusy": "Submitting…",
-    "recoveryCodeRotationWarning": "Issuing a new code invalidates the previous code. Save the new code securely."
+    "recoveryCodeRotationWarning": "Issuing a new code invalidates the previous code. Save the new code securely.",
+    "sessionBootstrapFailed": "Unable to connect to the server to initialize your workspace session. Check that the API is running and retry."
 }

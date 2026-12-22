@@ -3,6 +3,7 @@
     "heroSubtitle": "支持全栈数据持久化、账号权限、参考图风格与自动业务回归验证",
     "promptPlaceholder": "例如：帮我做一个个人任务管理应用，支持分类筛选、截止日期和登录后数据持久化...",
     "submitButton": "开始构建",
+    "submitPlanButton": "生成计划",
     "examplesLabel": "快速示例",
     "example1": "个人任务看板（含分类筛选、搜索与登录隔离）",
     "example2": "小型电商商品与订单后台（含图片上传）",
@@ -20,7 +21,8 @@
     "deleteConfirmTitle": "确认删除项目？",
     "deleteConfirmBody": "删除会停止进行中的任务、撤销公开分享，项目进入回收站保留 7 天，之后永久清除。",
     "trashRetentionNotice": "回收站项目 7 天后永久清除",
-    "recoveryCodeEntry": "保存恢复码",
+    "recoverSpaceLink": "找回空间",
+    "recoveryCodeEntry": "备份恢复码",
     "recoveryCodeModalTitle": "签发工作区恢复码",
     "recoveryCodeOnceWarning": "恢复码明文仅显示这一次，请立即妥善保存。",
     "recoveryCodeDone": "我已保存",
@@ -39,5 +41,6 @@
     "projectStatusDeleted": "已删除",
     "attachmentPending": "请等待附件上传完成。上传失败时，重试或移除该附件后再提交。",
     "submitBusy": "提交中…",
-    "recoveryCodeRotationWarning": "签发新恢复码会使上一枚恢复码失效。请妥善保存新恢复码。"
+    "recoveryCodeRotationWarning": "签发新恢复码会使上一枚恢复码失效。请妥善保存新恢复码。",
+    "sessionBootstrapFailed": "无法连接到应用服务，会话初始化失败。请确认后端 API 已启动后重试。"
 }
