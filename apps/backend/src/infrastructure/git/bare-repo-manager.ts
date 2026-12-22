@@ -1,0 +1,248 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+function resolveGitBinary(): string {
+    if (process.env.GIT_BIN) {
+        return process.env.GIT_BIN;
+    }
+    for (const candidate of ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]) {
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return "git";
+}
+
+const GIT_BIN = resolveGitBinary();
+
+const SQLITE_FILE_RE = /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3|db-wal|db-shm|db-journal)$/i;
+const ENV_SECRET_RE = /(?:^|\/)\.env(?:\.[^/]+)?$/i;
+const INSTRUMENTABLE_EXT_RE = /\.(?:tsx|jsx|ts|js|html|htm)$/i;
+const DATA_AB_SOURCE_ATTR_RE = /\s+data-ab-source=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g;
+const VISUAL_EDIT_BRIDGE_SCRIPT_RE =
+    /\s*<script[^>]*src=["']\/__ab\/visual-edit-bridge\.js["'][^>]*><\/script>\r?\n?/gi;
+
+export interface BareRepoFileEntry {
+    readonly path: string;
+    readonly content: string;
+}
+
+export interface CommitFilesOptions {
+    readonly repoDir: string;
+    readonly ref?: string;
+    readonly message: string;
+    readonly authorName?: string;
+    readonly authorEmail?: string;
+    readonly files: readonly BareRepoFileEntry[];
+}
+
+export interface CommitFilesResult {
+    readonly commitSha: string;
+    readonly ref: string;
+    readonly committedFiles: readonly string[];
+    readonly excludedFiles: readonly string[];
+}
+
+export interface ExportCleanProjectOptions {
+    readonly repoDir: string;
+    readonly ref?: string;
+    readonly targetDir?: string;
+}
+
+export interface ExportCleanProjectResult {
+    readonly files: Readonly<Record<string, string>>;
+    readonly exportedPaths: readonly string[];
+    readonly excludedPaths: readonly string[];
+    readonly strippedPaths: readonly string[];
+}
+
+function normalizeRepoPath(rawPath: string): string {
+    const normalized = path.posix.normalize(rawPath.replaceAll("\\", "/")).replace(/^\/+/, "");
+    if (
+        !normalized ||
+        normalized === "." ||
+        normalized.startsWith("../") ||
+        normalized.includes("/../")
+    ) {
+        throw new Error(`Invalid repository file path: ${rawPath}`);
+    }
+    return normalized;
+}
+
+export function isExcludedProjectPath(rawPath: string): boolean {
+    const rel = rawPath.replaceAll("\\", "/").replace(/^\/+/, "");
+    if (rel === ".git" || rel.startsWith(".git/") || rel.startsWith("node_modules/")) {
+        return true;
+    }
+    if (
+        rel === "data" ||
+        rel.startsWith("data/") ||
+        rel === "uploads" ||
+        rel.startsWith("uploads/")
+    ) {
+        return true;
+    }
+    if (rel.includes("/data/uploads/") || rel.endsWith("/data/uploads")) {
+        return true;
+    }
+    if (SQLITE_FILE_RE.test(rel)) {
+        return true;
+    }
+    if (ENV_SECRET_RE.test(rel) && !rel.endsWith(".env.example")) {
+        return true;
+    }
+    return false;
+}
+
+export function stripPreviewInstrumentation(filePath: string, content: string): string {
+    if (!INSTRUMENTABLE_EXT_RE.test(filePath)) {
+        return content;
+    }
+    return content.replace(DATA_AB_SOURCE_ATTR_RE, "").replace(VISUAL_EDIT_BRIDGE_SCRIPT_RE, "");
+}
+
+function buildIsolatedGitEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    return {
+        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        ...extra,
+    };
+}
+
+async function runGit(
+    repoDir: string,
+    args: readonly string[],
+    env?: NodeJS.ProcessEnv,
+): Promise<string> {
+    const { stdout } = await execFileAsync(GIT_BIN, ["--git-dir", repoDir, ...args], {
+        env: buildIsolatedGitEnv(env),
+        maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout;
+}
+
+async function resolveParentCommit(repoDir: string, ref: string): Promise<string | null> {
+    try {
+        const sha = await runGit(repoDir, ["rev-parse", "--verify", "--quiet", ref]);
+        return sha.trim() || null;
+    } catch {
+        return null;
+    }
+}
+
+export async function initBareRepo(repoDir: string): Promise<void> {
+    await mkdir(repoDir, { recursive: true });
+    await execFileAsync(GIT_BIN, ["init", "--bare", "--initial-branch=main", repoDir], {
+        env: buildIsolatedGitEnv(),
+    });
+}
+
+async function hashFileToBlob(repoDir: string, filePath: string): Promise<string> {
+    const stdout = await runGit(repoDir, ["hash-object", "-w", filePath]);
+    return stdout.trim();
+}
+
+export async function commitFilesToRef(options: CommitFilesOptions): Promise<CommitFilesResult> {
+    const ref = options.ref ?? "refs/heads/main";
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "ab-git-commit-"));
+    const indexFile = path.join(tempDir, "index");
+    const committedFiles: string[] = [];
+    const excludedFiles: string[] = [];
+    try {
+        for (const entry of options.files) {
+            const relPath = normalizeRepoPath(entry.path);
+            if (isExcludedProjectPath(relPath)) {
+                excludedFiles.push(relPath);
+                continue;
+            }
+            const blobTmp = path.join(tempDir, `blob-${committedFiles.length}`);
+            await writeFile(blobTmp, entry.content, "utf8");
+            const blobSha = await hashFileToBlob(options.repoDir, blobTmp);
+            await runGit(
+                options.repoDir,
+                ["update-index", "--add", "--cacheinfo", `100644,${blobSha},${relPath}`],
+                { GIT_INDEX_FILE: indexFile },
+            );
+            committedFiles.push(relPath);
+        }
+        const treeSha = (
+            await runGit(options.repoDir, ["write-tree"], { GIT_INDEX_FILE: indexFile })
+        ).trim();
+        const parentSha = await resolveParentCommit(options.repoDir, ref);
+        const commitArgs = ["commit-tree", treeSha, "-m", options.message];
+        if (parentSha) {
+            commitArgs.push("-p", parentSha);
+        }
+        const commitSha = (
+            await runGit(options.repoDir, commitArgs, {
+                GIT_AUTHOR_NAME: options.authorName ?? "App Builder",
+                GIT_AUTHOR_EMAIL: options.authorEmail ?? "builder@app-builder.local",
+                GIT_COMMITTER_NAME: options.authorName ?? "App Builder",
+                GIT_COMMITTER_EMAIL: options.authorEmail ?? "builder@app-builder.local",
+            })
+        ).trim();
+        await runGit(options.repoDir, ["update-ref", ref, commitSha]);
+        return { commitSha, ref, committedFiles, excludedFiles };
+    } finally {
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
+export async function listTree(
+    repoDir: string,
+    ref = "refs/heads/main",
+): Promise<readonly string[]> {
+    const stdout = await runGit(repoDir, ["ls-tree", "-r", "--name-only", ref]);
+    return stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+}
+
+export async function readFileContent(
+    repoDir: string,
+    ref: string,
+    filePath: string,
+): Promise<string> {
+    const relPath = normalizeRepoPath(filePath);
+    return runGit(repoDir, ["show", `${ref}:${relPath}`]);
+}
+
+export async function exportCleanProject(
+    options: ExportCleanProjectOptions,
+): Promise<ExportCleanProjectResult> {
+    const ref = options.ref ?? "refs/heads/main";
+    const paths = await listTree(options.repoDir, ref);
+    const files: Record<string, string> = {};
+    const exportedPaths: string[] = [];
+    const excludedPaths: string[] = [];
+    const strippedPaths: string[] = [];
+
+    for (const relPath of paths) {
+        if (isExcludedProjectPath(relPath)) {
+            excludedPaths.push(relPath);
+            continue;
+        }
+        const raw = await readFileContent(options.repoDir, ref, relPath);
+        const cleaned = stripPreviewInstrumentation(relPath, raw);
+        if (cleaned !== raw) {
+            strippedPaths.push(relPath);
+        }
+        files[relPath] = cleaned;
+        exportedPaths.push(relPath);
+        if (options.targetDir) {
+            const outputPath = path.join(options.targetDir, relPath);
+            await mkdir(path.dirname(outputPath), { recursive: true });
+            await writeFile(outputPath, cleaned, "utf8");
+        }
+    }
+
+    return { files, exportedPaths, excludedPaths, strippedPaths };
+}
