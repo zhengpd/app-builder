@@ -48,6 +48,7 @@ export type SessionStatus = "loading" | "ready" | "anonymous";
 export interface SessionContextValue {
     status: SessionStatus;
     session: SessionDto | null;
+    error: unknown;
     refresh: () => Promise<void>;
     setLocale: (next: SupportedLocale) => Promise<void>;
 }
@@ -58,6 +59,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const { locale, setLocale: setI18nLocale } = useI18n();
     const [status, setStatus] = useState<SessionStatus>("loading");
     const [session, setSession] = useState<SessionDto | null>(null);
+    const [error, setError] = useState<unknown>(null);
     const adoptedServerLocale = useRef(false);
     const localeRef = useRef(locale);
     localeRef.current = locale;
@@ -70,14 +72,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 schema: sessionResponseSchema,
             });
             setSession(data);
+            setError(null);
             setStatus("ready");
             if (!adoptedServerLocale.current) {
                 adoptedServerLocale.current = true;
-                if (data.user.locale !== localeRef.current) {
-                    setI18nLocale(data.user.locale);
-                }
+                if (data.user.locale !== localeRef.current) setI18nLocale(data.user.locale);
             }
-        } catch {
+        } catch (cause) {
+            setError(cause);
             setStatus("anonymous");
         }
     }, [setI18nLocale]);
@@ -102,8 +104,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     );
 
     const value = useMemo<SessionContextValue>(
-        () => ({ status, session, refresh, setLocale }),
-        [status, session, refresh, setLocale],
+        () => ({ status, session, error, refresh, setLocale }),
+        [status, session, error, refresh, setLocale],
     );
 
     return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
