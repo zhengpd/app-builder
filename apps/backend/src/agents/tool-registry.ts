@@ -113,7 +113,8 @@ export const DEFAULT_TOOL_REGISTRY: readonly ToolDefinition[] = [
         sideEffectLevel: "sandbox_write",
         allowedRoles: ["engineer"],
         allowedModes: ["build"],
-        description: "Run whitelisted verification command in sandbox.",
+        description:
+            "Run a whitelisted command in sandbox. Only prefixes pnpm build, pnpm typecheck, npm run build, npm run typecheck, npx tsc --noEmit, npx vite build, ls, cat, node are allowed; shell operators (&&, |, >, ;, $) are forbidden. Prefer repo_read_file/repo_list_files for reading files and pkg_add_dependency for installing packages.",
     },
     {
         name: "artifact_read",

@@ -86,6 +86,7 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | 单次 Build 最大自动修复轮次 | 3 轮 | 耗尽后 Operation 置 `failed`（`REPAIR_BUDGET_EXHAUSTED`），保留旧版，用户可按手动重试新建 Run |
 | 单次 Run 最大模型请求数 | Build 60 次 / Plan 15 次 | 超限优雅收口或置 `failed`（`BUDGET_EXCEEDED`） |
 | 单次 Execution 最大工具调用数 | 40 次 | 触发任务失败或阶段收口 |
+| 单次角色循环最大模型对话轮次 | Plan 8 轮（`AB_PLAN_MAX_MODEL_TURNS`）/ Build 30 轮（`AB_BUILD_MAX_MODEL_TURNS`）/ 修复 8 轮（`AB_REPAIR_MAX_MODEL_TURNS`），同时受单次 Run 模型请求数上限约束 | 超限未结束任务按预算耗尽收口（`BUDGET_EXCEEDED`） |
 | 单次 Execution 最大墙钟时间（不含用户等待） | 600,000 ms（10 分钟） | 技术超时中断，保留已落盘成果 |
 | Worker 租约 TTL / 心跳周期 | 60,000 ms / 15,000 ms | Operation claim（`worker_id` / `worker_lease_expires_at`）与 Execution 租约协同校验；到期且无活租约后恢复对账，技术重跑按任务签名累计并受 Task `max_attempts` 约束 |
 | 单次 Build 最大并行 Task 数 | 3 | 控制并发预算预留与单机沙箱负载 |

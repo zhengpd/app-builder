@@ -164,7 +164,7 @@ async function runPlanOperation(
             }),
             mode: "plan",
             role: "product_manager",
-            maxTurns: 8,
+            maxTurns: deps.env.AB_PLAN_MAX_MODEL_TURNS,
             messagesList: assembled.messagesList,
             breaker: new CircuitBreakerTracker(),
             contextWindowTokens: assembled.contextWindowTokens,
@@ -225,7 +225,7 @@ async function executeRepairRound(
             toolCtx: input.toolCtx,
             mode: "build",
             role: "engineer",
-            maxTurns: 8,
+            maxTurns: input.deps.env.AB_REPAIR_MAX_MODEL_TURNS,
             messagesList: input.messagesList,
             breaker: input.breaker,
             contextWindowTokens: input.contextWindowTokens,
@@ -529,7 +529,13 @@ async function runBuildInSandbox(
             title: "Implement Application Changes",
             goal: ctx.userPrompt,
         },
-        { db: deps.db, ...shared, mode: "build", role: "engineer", maxTurns: 15 },
+        {
+            db: deps.db,
+            ...shared,
+            mode: "build",
+            role: "engineer",
+            maxTurns: deps.env.AB_BUILD_MAX_MODEL_TURNS,
+        },
     );
     if (await checkLoopHaltedOrClarified(deps.db, ctx, loopRes, "Build loop aborted")) return;
     await verifyAndCommitSandboxBuild({

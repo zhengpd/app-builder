@@ -18,6 +18,20 @@ describe("backend env loader", () => {
         expect(env.AB_WORKER_HEALTH_PORT).toBe(4200);
         expect(env.AB_MAX_REPAIR_ROUNDS).toBe(3);
         expect(env.AB_DISK_MIN_FREE_MB).toBe(2048);
+        expect(env.AB_PLAN_MAX_MODEL_TURNS).toBe(8);
+        expect(env.AB_BUILD_MAX_MODEL_TURNS).toBe(30);
+        expect(env.AB_REPAIR_MAX_MODEL_TURNS).toBe(8);
+    });
+
+    it("coerces custom model turn budgets from environment strings", () => {
+        const env = loadBackendEnv({
+            AB_PLAN_MAX_MODEL_TURNS: "12",
+            AB_BUILD_MAX_MODEL_TURNS: "40",
+            AB_REPAIR_MAX_MODEL_TURNS: "10",
+        });
+        expect(env.AB_PLAN_MAX_MODEL_TURNS).toBe(12);
+        expect(env.AB_BUILD_MAX_MODEL_TURNS).toBe(40);
+        expect(env.AB_REPAIR_MAX_MODEL_TURNS).toBe(10);
     });
 
     it("rejects reused secrets across security boundaries", () => {
