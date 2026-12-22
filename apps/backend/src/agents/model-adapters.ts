@@ -4,6 +4,7 @@ import type {
     ModelProviderAdapter,
     ModelStreamChunk,
     RawDeepSeekUsage,
+    UnifiedMessage,
 } from "./model-gateway.js";
 import { ProviderRequestError } from "./model-gateway.js";
 
@@ -59,35 +60,79 @@ function* extractOpenAiChunks(payload: Record<string, unknown>): Generator<Model
     }
 }
 
-function buildOpenAiBody(
+function serializeSingleMessage(message: UnifiedMessage): Record<string, unknown>[] {
+    if (message.role === "tool") {
+        const results = message.content.filter((p) => p.type === "tool_result");
+        if (results.length > 0) {
+            return results.map((part) => ({
+                role: "tool",
+                tool_call_id: part.callId,
+                content: part.content,
+            }));
+        }
+    }
+    const textChunks: string[] = [];
+    const toolCalls: Array<Record<string, unknown>> = [];
+    let hasImage = false;
+    for (const part of message.content) {
+        if (part.type === "text") textChunks.push(part.text);
+        else if (part.type === "file") textChunks.push(`[File: ${part.path}]\n${part.content}`);
+        else if (part.type === "image") hasImage = true;
+        else if (part.type === "tool_call") {
+            toolCalls.push({
+                id: part.callId,
+                type: "function",
+                function: { name: part.name, arguments: part.argumentsJson },
+            });
+        }
+    }
+    if (message.role === "assistant" && toolCalls.length > 0) {
+        return [
+            {
+                role: "assistant",
+                content: textChunks.length > 0 ? textChunks.join("\n") : null,
+                tool_calls: toolCalls,
+            },
+        ];
+    }
+    if (hasImage && message.role === "user") {
+        const parts = message.content.map((part) => {
+            if (part.type === "text") return { type: "text", text: part.text };
+            if (part.type === "image") {
+                return { type: "image_url", image_url: { url: part.imageUrl } };
+            }
+            return { type: "text", text: JSON.stringify(part) };
+        });
+        return [{ role: message.role, content: parts }];
+    }
+    return [{ role: message.role, content: textChunks.join("\n") }];
+}
+
+export function buildOpenAiBody(
     endpoint: ModelEndpointConfig,
     request: ModelCompletionRequest,
 ): Record<string, unknown> {
-    return {
+    const body: Record<string, unknown> = {
         model: endpoint.modelName,
         stream: true,
         stream_options: { include_usage: true },
         max_tokens: request.maxOutputTokens ?? endpoint.maxOutputTokens,
-        temperature: request.temperature,
-        messages: request.messages.map((m) => ({
-            role: m.role,
-            content: m.content.map((part) => {
-                if (part.type === "text") return { type: "text", text: part.text };
-                if (part.type === "image") {
-                    return { type: "image_url", image_url: { url: part.imageUrl } };
-                }
-                return { type: "text", text: JSON.stringify(part) };
-            }),
-        })),
-        tools: request.tools?.map((tool) => ({
+        messages: request.messages.flatMap(serializeSingleMessage),
+    };
+    if (request.temperature !== undefined) {
+        body.temperature = request.temperature;
+    }
+    if (request.tools && request.tools.length > 0) {
+        body.tools = request.tools.map((tool) => ({
             type: "function",
             function: {
                 name: tool.name,
                 description: tool.description,
                 parameters: tool.parameters,
             },
-        })),
-    };
+        }));
+    }
+    return body;
 }
 
 async function* readSseResponseStream(
@@ -148,8 +193,9 @@ export class DeepSeekOpenAiCompatibleAdapter implements ModelProviderAdapter {
         });
         if (!response.ok || !response.body) {
             const retryAfterSec = Number(response.headers.get("retry-after"));
+            const detail = (await response.text().catch(() => "")).trim().slice(0, 400);
             throw new ProviderRequestError({
-                message: `Upstream provider HTTP ${response.status}`,
+                message: `Upstream provider HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
                 statusCode: response.status,
                 retryable: isRetryableHttpStatus(response.status),
                 retryAfterMs: Number.isFinite(retryAfterSec) ? retryAfterSec * 1000 : undefined,
