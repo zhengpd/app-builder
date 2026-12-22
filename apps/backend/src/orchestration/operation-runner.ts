@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import type { OperationPhase, OperationStatus } from "@app-builder/contracts";
 import { ModelGateway, type UnifiedMessage } from "../agents/model-gateway.js";
@@ -14,7 +13,12 @@ import {
     type SandboxProvider,
 } from "../infrastructure/sandbox/sandbox-provider.js";
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
-import { collectSandboxFiles, prepareSandboxWorkspace } from "./build-verifier.js";
+import {
+    collectSandboxFiles,
+    prepareSandboxWorkspace,
+    type BuildVerifyResult,
+} from "./build-verifier.js";
+import { evaluateRepairAbort, recordFailedBuildVerification } from "./verification-recorder.js";
 import { assembleInitialContext, type LoopCompactionState } from "./context-assembly.js";
 import {
     checkAndPauseForDeliveryApproval,
@@ -139,6 +143,7 @@ interface VerifyCycleResult {
     readonly durationMs: number;
     readonly errorCode?: string;
     readonly errorSummary?: string;
+    readonly verifyResult?: BuildVerifyResult;
 }
 
 interface RepairCycleInput {
@@ -207,31 +212,19 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
             workspaceRoot: WORKSPACE_ROOT,
             round,
         });
-        if (verifyRes.ok) return { ok: true, durationMs: Date.now() - startedAt };
+        const elapsed = Date.now() - startedAt;
+        if (verifyRes.ok) return { ok: true, durationMs: elapsed, verifyResult: verifyRes };
         if (round === maxRounds) {
             return {
                 ok: false,
-                durationMs: Date.now() - startedAt,
+                durationMs: elapsed,
                 errorCode: "BUILD_FAILED",
                 errorSummary: verifyRes.errorSummary ?? "Build verification failed.",
+                verifyResult: verifyRes,
             };
         }
-        const sig = createHash("sha256")
-            .update(verifyRes.errorSummary ?? "build-error")
-            .digest("hex")
-            .slice(0, 16);
-        const decision = input.breaker.recordRepairRound([sig]);
-        if (decision.decision === "abort") {
-            const detail = verifyRes.errorSummary
-                ? `${decision.reason ?? "Repair stalled"}\n\n${verifyRes.errorSummary}`
-                : (decision.reason ?? "Repair stalled");
-            return {
-                ok: false,
-                durationMs: Date.now() - startedAt,
-                errorCode: decision.code ?? "REPAIR_STALLED",
-                errorSummary: detail,
-            };
-        }
+        const aborted = evaluateRepairAbort(input.breaker, verifyRes, elapsed);
+        if (aborted) return aborted;
         const continued = await executeRepairRound({
             ...input,
             round,
@@ -287,12 +280,11 @@ async function commitSandboxBuildOutput(
     sandboxId: string,
     summary: string,
     durationMs: number,
+    verifyResult?: BuildVerifyResult,
 ): Promise<void> {
     const collected = await collectSandboxFiles(deps.sandboxProvider, sandboxId, WORKSPACE_ROOT);
     const repoDir = resolveRepoDir(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey);
-    if (!repoDirExists(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey)) {
-        await initBareRepo(repoDir);
-    }
+    if (!repoDirExists(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey)) await initBareRepo(repoDir);
     const commitRes = await commitFilesToRef({
         repoDir,
         ref: "refs/heads/main",
@@ -310,6 +302,7 @@ async function commitSandboxBuildOutput(
         imageDigest: deps.env.AB_SANDBOX_IMAGE,
         summary,
         buildDurationMs: durationMs,
+        verifyResult,
     });
     const paused = await checkAndPauseForDeliveryApproval(
         deps.db,
@@ -322,8 +315,9 @@ async function commitSandboxBuildOutput(
         },
         summary,
     );
-    if (paused) return;
-    await finalizeCommittedCandidate(deps, ctx, prepared.candidateId, summary, "keep_public");
+    if (!paused) {
+        await finalizeCommittedCandidate(deps, ctx, prepared.candidateId, summary, "keep_public");
+    }
 }
 
 async function verifyAndCommitSandboxBuild(
@@ -332,9 +326,16 @@ async function verifyAndCommitSandboxBuild(
     const verifyOutcome = await runBuildAndRepairCycle(input);
     if (!verifyOutcome.ok) {
         if (!verifyOutcome.errorCode) return;
-        throw Object.assign(new Error(verifyOutcome.errorSummary ?? "Build verification failed"), {
+        const summary = verifyOutcome.errorSummary ?? "Build verification failed";
+        await recordFailedBuildVerification(input.deps.db, input.deps.logger, {
+            ctx: input.ctx,
+            imageDigest: input.deps.env.AB_SANDBOX_IMAGE,
             errorCode: verifyOutcome.errorCode,
+            errorSummary: summary,
+            verifyResult: verifyOutcome.verifyResult,
+            durationMs: verifyOutcome.durationMs,
         });
+        throw Object.assign(new Error(summary), { errorCode: verifyOutcome.errorCode });
     }
     await commitSandboxBuildOutput(
         input.deps,
@@ -342,6 +343,7 @@ async function verifyAndCommitSandboxBuild(
         input.toolCtx.sandboxId,
         input.summary,
         verifyOutcome.durationMs,
+        verifyOutcome.verifyResult,
     );
 }
 
@@ -424,13 +426,15 @@ async function handleOperationFailure(
     error: unknown,
 ): Promise<void> {
     const { errorCode, userMessage, detail } = classifyOperationError(error);
-    const logFields = {
-        err: error,
-        project_id: ctx.project.publicId,
-        operation_id: ctx.operation.publicId,
-        error_code: errorCode,
-    };
-    deps.logger.error(logFields, "Agent operation failed");
+    deps.logger.error(
+        {
+            err: error,
+            project_id: ctx.project.publicId,
+            operation_id: ctx.operation.publicId,
+            error_code: errorCode,
+        },
+        "Agent operation failed",
+    );
     await recordOperationFailure(deps.db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
@@ -455,19 +459,18 @@ async function tryHandleInteractionResume(
         await handoffApprovedPlanToBuild(deps.db, ctx);
         return true;
     }
-    const deliveryAns = answered.find(
+    const ans = answered.find(
         (i) => i.kind === "delivery_confirmation" || i.kind === "delivery_approval",
     );
-    if (ctx.operation.kind !== "build" || !deliveryAns) return false;
+    if (ctx.operation.kind !== "build" || !ans) return false;
     const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
     if (!ready) return false;
     await setOpRunningPhase(deps.db, ctx, "delivering");
-    const decision = (deliveryAns.decisionPayload ?? {}) as Record<string, unknown>;
-    const visibility =
-        decision.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
-    const prompt = (deliveryAns.promptPayload ?? {}) as Record<string, unknown>;
+    const dec = (ans.decisionPayload ?? {}) as Record<string, unknown>;
+    const vis = dec.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
+    const prompt = (ans.promptPayload ?? {}) as Record<string, unknown>;
     const summary = String(prompt.summary ?? "Build delivery confirmed.");
-    await finalizeCommittedCandidate(deps, ctx, ready.id, summary, visibility);
+    await finalizeCommittedCandidate(deps, ctx, ready.id, summary, vis);
     return true;
 }
 
@@ -482,15 +485,11 @@ export async function executeAgentOperation(
     }
     const status = ctx.operation.status as OperationStatus;
     if (isTerminalOperationStatus(status) || SKIP_STATUSES.has(status)) return;
-
     const gateway = deps.modelGateway ?? createDefaultModelGateway(deps.env);
     try {
         if (await tryHandleInteractionResume(deps, ctx)) return;
-        if (ctx.operation.kind === "plan") {
-            await runPlanOperation(deps, ctx, gateway);
-        } else {
-            await runBuildOperation(deps, ctx, gateway);
-        }
+        if (ctx.operation.kind === "plan") await runPlanOperation(deps, ctx, gateway);
+        else await runBuildOperation(deps, ctx, gateway);
     } catch (error) {
         await handleOperationFailure(deps, ctx, error);
     }

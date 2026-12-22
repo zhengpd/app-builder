@@ -111,6 +111,7 @@ function createStreamFlusher(
     projectId: bigint,
     writeFrame: (frame: string) => void,
     isClosed: () => boolean,
+    log: FastifyRequest["log"],
 ) {
     let lastRowId = 0n;
     let flushing = false;
@@ -131,8 +132,8 @@ function createStreamFlusher(
                 lastRowId = row.id;
                 writeFrame(formatEventRow(row));
             }
-        } catch {
-            // Keep stream open on transient DB errors; next heartbeat or event will retry.
+        } catch (err) {
+            log.warn({ err, project_id: projectId.toString() }, "sse_flush_failed");
         } finally {
             flushing = false;
             if (pending && !isClosed()) {
@@ -154,7 +155,9 @@ function attachSseLifecycle(request: FastifyRequest, reply: FastifyReply, redisU
     let closed = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     const subscriber = new Redis(redisUrl, { maxRetriesPerRequest: null });
-    subscriber.on("error", () => {});
+    subscriber.on("error", (err) => {
+        request.log.warn({ err }, "sse_redis_subscriber_error");
+    });
 
     const writeFrame = (frame: string): void => {
         if (!closed && !reply.raw.writableEnded) {
@@ -197,7 +200,13 @@ async function handleLiveSseStream(
     reply.raw.writeHead(200, SSE_HEADERS);
 
     const stream = attachSseLifecycle(request, reply, deps.env.REDIS_URL);
-    const flusher = createStreamFlusher(deps, project.id, stream.writeFrame, stream.isClosed);
+    const flusher = createStreamFlusher(
+        deps,
+        project.id,
+        stream.writeFrame,
+        stream.isClosed,
+        request.log,
+    );
 
     const rows = await queryUserVisibleEvents(deps, project.id, { afterSeq });
     for (const row of rows) {

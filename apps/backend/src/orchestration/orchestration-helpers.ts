@@ -27,6 +27,8 @@ import {
     verificationRuns,
 } from "../infrastructure/db/schema/index.js";
 import { FULLSTACK_TEMPLATE_ID } from "../infrastructure/sandbox/template-scaffold.js";
+import type { BuildVerifyResult } from "./build-verifier.js";
+import { recordVerificationResults } from "./verification-recorder.js";
 
 const DEFAULT_PRICING: ModelPricingSnapshot = {
     inputPerMillionUsd: 0.27,
@@ -250,7 +252,7 @@ export async function ensureOwnerPreviewEnvironment(
     });
 }
 
-async function ensureDefaultAcceptanceSet(
+export async function ensureDefaultAcceptanceSet(
     db: AppDatabase,
     projectId: bigint,
     operationId: bigint,
@@ -282,6 +284,7 @@ export interface CommitVerifiedBuildInput {
     readonly imageDigest: string;
     readonly summary: string;
     readonly buildDurationMs?: number;
+    readonly verifyResult?: BuildVerifyResult;
 }
 
 async function insertProjectBuildRecord(
@@ -396,6 +399,12 @@ export async function prepareVerifiedBuildCandidate(
         .update(deliveryCandidates)
         .set({ latestVerificationRunId: vRun!.id, updatedAt: now })
         .where(eq(deliveryCandidates.id, created.candidateId));
+    await recordVerificationResults(db, {
+        projectId: input.projectId,
+        verificationRunId: vRun!.id,
+        verifyResult: input.verifyResult,
+        durationMs: input.buildDurationMs,
+    });
 
     return { ...created, commitOid: input.commitOid };
 }

@@ -158,6 +158,8 @@ export class ProviderRequestError extends Error {
     readonly retryable: boolean;
     readonly retryAfterMs?: number;
     readonly operationErrorCode?: OperationErrorCode;
+    endpointId?: string;
+    modelName?: string;
 
     constructor(options: {
         message: string;
@@ -165,6 +167,8 @@ export class ProviderRequestError extends Error {
         retryable: boolean;
         retryAfterMs?: number;
         operationErrorCode?: OperationErrorCode;
+        endpointId?: string;
+        modelName?: string;
     }) {
         super(options.message);
         this.name = "ProviderRequestError";
@@ -172,6 +176,8 @@ export class ProviderRequestError extends Error {
         this.retryable = options.retryable;
         this.retryAfterMs = options.retryAfterMs;
         this.operationErrorCode = options.operationErrorCode;
+        this.endpointId = options.endpointId;
+        this.modelName = options.modelName;
     }
 }
 
@@ -455,6 +461,10 @@ export class ModelGateway {
                 const stream = this.adapter.streamChat(endpoint, request, signal);
                 return await consumeModelStream(stream, endpoint, attempt, request.onTextDelta);
             } catch (error) {
+                if (error instanceof ProviderRequestError) {
+                    error.endpointId ??= endpoint.id;
+                    error.modelName ??= endpoint.modelName;
+                }
                 const canRetry =
                     error instanceof ProviderRequestError &&
                     error.retryable &&

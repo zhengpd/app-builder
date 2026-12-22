@@ -309,6 +309,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             this.cache.delete(record.subdomainLabel.toLowerCase());
             return endpointUrl;
         } catch (error) {
+            await this.captureFailureAndMarkFailed(instance.id, record, error);
             await this.sandboxProvider.terminate(instance.id).catch((termErr: unknown) => {
                 this.logger.warn(
                     { err: termErr, sandbox_id: instance.id },
@@ -317,6 +318,45 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             });
             throw error;
         }
+    }
+
+    private async captureFailureAndMarkFailed(
+        instanceId: string,
+        record: ResolvedPreviewRecord,
+        error: unknown,
+    ): Promise<void> {
+        let serverLogs = "";
+        try {
+            const logRes = await this.sandboxProvider.exec(
+                instanceId,
+                ["sh", "-c", "tail -c 4096 /tmp/ab-preview-server.log 2>/dev/null || true"],
+                { cwd: "/workspace", timeoutMs: 3_000 },
+            );
+            serverLogs = logRes.stdout.trim();
+        } catch {
+            // Sandbox may already be stopped; proceed with logging.
+        }
+        this.logger.error(
+            {
+                err: error,
+                preview_id: record.previewId,
+                project_id: record.projectPublicId,
+                sandbox_id: instanceId,
+                ...(serverLogs ? { server_logs: serverLogs } : {}),
+            },
+            "preview_runtime_start_failed",
+        );
+        this.cache.delete(record.subdomainLabel.toLowerCase());
+        await this.db
+            .update(projectPreviews)
+            .set({ status: "failed", updatedAt: new Date() })
+            .where(eq(projectPreviews.id, record.previewRowId))
+            .catch((dbErr: unknown) => {
+                this.logger.warn(
+                    { err: dbErr, preview_id: record.previewId },
+                    "preview_mark_failed_error",
+                );
+            });
     }
 
     private async prepareAndLaunchRuntime(
@@ -347,16 +387,20 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         if (buildRes.exitCode !== 0) {
             throw new Error(`Preview build failed: ${buildRes.stderr || buildRes.stdout}`);
         }
-        await this.sandboxProvider.exec(instanceId, ["node", "dist/server/runtime/server.js"], {
-            cwd: "/workspace",
-            background: true,
-            env: {
-                PORT: String(PREVIEW_INTERNAL_PORT),
-                HOST: "0.0.0.0",
-                APP_DATA_DIR: "/data",
-                APP_MODE: appMode,
+        await this.sandboxProvider.exec(
+            instanceId,
+            ["sh", "-c", "node dist/server/runtime/server.js >/tmp/ab-preview-server.log 2>&1"],
+            {
+                cwd: "/workspace",
+                background: true,
+                env: {
+                    PORT: String(PREVIEW_INTERNAL_PORT),
+                    HOST: "0.0.0.0",
+                    APP_DATA_DIR: "/data",
+                    APP_MODE: appMode,
+                },
             },
-        });
+        );
     }
 
     private async triggerShareDemoEnter(endpointUrl: string): Promise<void> {

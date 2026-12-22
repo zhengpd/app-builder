@@ -1,7 +1,12 @@
 import { eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, SupportedLocale } from "@app-builder/contracts";
-import type { ModelGateway, ModelPurpose, UnifiedMessage } from "../agents/model-gateway.js";
+import {
+    ProviderRequestError,
+    type ModelGateway,
+    type ModelPurpose,
+    type UnifiedMessage,
+} from "../agents/model-gateway.js";
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
@@ -221,26 +226,46 @@ async function completeAuxiliaryBrief(params: {
     readonly messages: UnifiedMessage[];
 }): Promise<string | null> {
     const startedAt = Date.now();
-    const res = await params.gateway.complete({
-        purpose: params.purpose,
-        messages: params.messages,
-        maxOutputTokens: 1200,
-    });
-    await recordModelRequestUsage(params.db, {
-        workspaceId: params.ctx.project.workspaceId,
-        projectId: params.ctx.project.id,
-        operationId: params.ctx.operation.id,
-        operationKind: params.ctx.operation.kind,
-        purpose: params.purpose,
-        provider: "deepseek",
-        endpointId: res.endpointId,
-        modelName: res.modelName,
-        status: "succeeded",
-        durationMs: Date.now() - startedAt,
-        usage: res.usage,
-    });
-    const text = res.text.trim();
-    return text.length > 0 ? text : null;
+    try {
+        const res = await params.gateway.complete({
+            purpose: params.purpose,
+            messages: params.messages,
+            maxOutputTokens: 1200,
+        });
+        await recordModelRequestUsage(params.db, {
+            workspaceId: params.ctx.project.workspaceId,
+            projectId: params.ctx.project.id,
+            operationId: params.ctx.operation.id,
+            operationKind: params.ctx.operation.kind,
+            purpose: params.purpose,
+            provider: "deepseek",
+            endpointId: res.endpointId,
+            modelName: res.modelName,
+            status: "succeeded",
+            durationMs: Date.now() - startedAt,
+            usage: res.usage,
+        });
+        const text = res.text.trim();
+        return text.length > 0 ? text : null;
+    } catch (error) {
+        const providerErr = error instanceof ProviderRequestError ? error : null;
+        await recordModelRequestUsage(params.db, {
+            workspaceId: params.ctx.project.workspaceId,
+            projectId: params.ctx.project.id,
+            operationId: params.ctx.operation.id,
+            operationKind: params.ctx.operation.kind,
+            purpose: params.purpose,
+            provider: "deepseek",
+            endpointId: providerErr?.endpointId ?? "unknown",
+            modelName: providerErr?.modelName ?? "unknown",
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            errorCode:
+                providerErr?.operationErrorCode ??
+                (providerErr?.statusCode ? `HTTP_${providerErr.statusCode}` : "MODEL_ERROR"),
+        });
+        throw error;
+    }
 }
 
 export async function runAuxiliaryRoleBrief(params: {
@@ -275,7 +300,12 @@ export async function runAuxiliaryRoleBrief(params: {
             },
             () => completeAuxiliaryBrief({ db, ctx, gateway, purpose, messages }),
         );
-    } catch {
+    } catch (err) {
+        console.warn("[role-orchestrator] auxiliary role brief failed", {
+            role,
+            operation_id: ctx.operation.publicId,
+            error: err instanceof Error ? err.message : String(err),
+        });
         return null;
     }
 }

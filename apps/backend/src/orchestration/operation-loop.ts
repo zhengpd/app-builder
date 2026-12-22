@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, OperationStatus, SubmitMode } from "@app-builder/contracts";
-import type { AssembledToolCall, ModelGateway, UnifiedMessage } from "../agents/model-gateway.js";
+import {
+    ProviderRequestError,
+    type AssembledToolCall,
+    type ModelGateway,
+    type UnifiedMessage,
+} from "../agents/model-gateway.js";
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import type { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import type { BackendEnv } from "../config/env.js";
@@ -340,6 +345,11 @@ async function completeWithObservability(
         });
         return completion;
     } catch (error) {
+        const providerErr = error instanceof ProviderRequestError ? error : null;
+        const errCode =
+            providerErr?.operationErrorCode ??
+            (providerErr?.statusCode ? `HTTP_${providerErr.statusCode}` : null) ??
+            (error instanceof Error ? error.name : "MODEL_ERROR");
         await recordModelRequestUsage(input.db, {
             workspaceId: input.ctx.project.workspaceId,
             projectId: input.ctx.project.id,
@@ -347,11 +357,11 @@ async function completeWithObservability(
             operationKind: input.ctx.operation.kind,
             purpose: input.purpose,
             provider: "deepseek",
-            endpointId: "unknown",
-            modelName: "unknown",
+            endpointId: providerErr?.endpointId ?? "unknown",
+            modelName: providerErr?.modelName ?? "unknown",
             status: "failed",
             durationMs: Date.now() - startedAt,
-            errorCode: error instanceof Error ? error.name : "MODEL_ERROR",
+            errorCode: errCode,
         });
         throw error;
     }

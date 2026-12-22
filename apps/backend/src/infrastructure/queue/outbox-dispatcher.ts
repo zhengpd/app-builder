@@ -1,6 +1,7 @@
 import { and, asc, eq, lt, lte, or } from "drizzle-orm";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
+import type { Logger } from "pino";
 import type { AppDatabase } from "../db/client.js";
 import { outboxEvents } from "../db/schema/index.js";
 
@@ -90,15 +91,40 @@ async function publishOutboxRow(
         .where(eq(outboxEvents.id, row.id));
 }
 
+function logOutboxFailure(
+    logger: Logger | undefined,
+    row: typeof outboxEvents.$inferSelect,
+    err: unknown,
+): void {
+    if (!logger) return;
+    const nextAttempt = row.attemptCount + 1;
+    const fields = {
+        err,
+        outbox_id: row.id.toString(),
+        topic: row.topic,
+        attempt: nextAttempt,
+    };
+    if (nextAttempt >= row.maxAttempts) {
+        logger.error(fields, "outbox_dispatch_exhausted");
+    } else {
+        logger.warn(fields, "outbox_dispatch_failed");
+    }
+}
+
 export function createOutboxDispatcher(
     db: AppDatabase,
     redisUrl: string,
     ownerId: string,
+    logger?: Logger,
 ): OutboxDispatcher {
     const publisher = new Redis(redisUrl, { maxRetriesPerRequest: 2 });
-    publisher.on("error", () => {});
+    publisher.on("error", (err) => {
+        logger?.warn({ err, component: "publisher" }, "outbox_redis_error");
+    });
     const queueConnection = new Redis(redisUrl, { maxRetriesPerRequest: null });
-    queueConnection.on("error", () => {});
+    queueConnection.on("error", (err) => {
+        logger?.warn({ err, component: "queue" }, "outbox_redis_error");
+    });
     const queues = new Map<string, Queue>();
 
     const getQueue = (topic: string): Queue => {
@@ -120,6 +146,7 @@ export function createOutboxDispatcher(
                     await publishOutboxRow(db, publisher, getQueue, row);
                     delivered += 1;
                 } catch (err) {
+                    logOutboxFailure(logger, row, err);
                     await recordOutboxFailure(db, row, err);
                 }
             }

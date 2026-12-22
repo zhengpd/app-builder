@@ -26,8 +26,24 @@ export interface HealthServerOptions {
     probes: readonly ReadinessProbe[];
 }
 
+function logAppError(request: FastifyRequest, error: AppError): void {
+    const logCtx = {
+        trace_id: request.id,
+        error_code: error.code,
+        status_code: error.statusCode,
+        method: request.method,
+        url: request.url,
+    };
+    if (error.statusCode >= 500) {
+        request.log.error({ ...logCtx, err: error }, "request_app_error");
+    } else {
+        request.log.warn(logCtx, "request_app_error");
+    }
+}
+
 function handleServerError(error: unknown, request: FastifyRequest, reply: FastifyReply): void {
     if (error instanceof AppError) {
+        logAppError(request, error);
         const envelope = createErrorEnvelope({
             code: error.code,
             message: error.message,
@@ -40,6 +56,10 @@ function handleServerError(error: unknown, request: FastifyRequest, reply: Fasti
         return;
     }
     if (error instanceof ZodError) {
+        request.log.warn(
+            { trace_id: request.id, method: request.method, url: request.url },
+            "request_validation_error",
+        );
         const envelope = createErrorEnvelope({
             code: "VALIDATION_ERROR",
             message: "Request validation failed",
@@ -50,14 +70,18 @@ function handleServerError(error: unknown, request: FastifyRequest, reply: Fasti
         reply.code(400).send(envelope);
         return;
     }
-    request.log.error({ err: error, trace_id: request.id }, "unhandled_request_error");
-    const envelope = createErrorEnvelope({
-        code: "INTERNAL_ERROR",
-        message: "Unexpected internal error",
-        traceId: request.id,
-        retryable: false,
-    });
-    reply.code(500).send(envelope);
+    request.log.error(
+        { err: error, trace_id: request.id, method: request.method, url: request.url },
+        "unhandled_request_error",
+    );
+    reply.code(500).send(
+        createErrorEnvelope({
+            code: "INTERNAL_ERROR",
+            message: "Unexpected internal error",
+            traceId: request.id,
+            retryable: false,
+        }),
+    );
 }
 
 export function createBaseServer(options: HealthServerOptions): AppServer {
@@ -79,6 +103,11 @@ export function createBaseServer(options: HealthServerOptions): AppServer {
         const results = await Promise.all(options.probes.map((probe) => probe()));
         const payload = healthReadySchema.parse(evaluateReadiness(options.service, results));
         reply.code(payload.status === "ok" ? 200 : 503);
+        return payload;
+    });
+
+    app.addHook("onSend", async (request, reply, payload) => {
+        reply.header("X-Request-Id", request.id);
         return payload;
     });
 

@@ -21,6 +21,13 @@ export function runServer(logger: Logger, app: AppServer, port: number, host = "
 
     process.once("SIGINT", () => void shutdown("SIGINT"));
     process.once("SIGTERM", () => void shutdown("SIGTERM"));
+    process.on("unhandledRejection", (reason) => {
+        logger.fatal({ err: reason }, "unhandled_promise_rejection");
+    });
+    process.on("uncaughtException", (error) => {
+        logger.fatal({ err: error }, "uncaught_exception");
+        process.exit(1);
+    });
 
     app.listen({ host, port }).catch((error: unknown) => {
         logger.fatal({ err: error, host, port }, "server_start_failed");
