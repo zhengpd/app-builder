@@ -1,0 +1,475 @@
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import { evaluateMergeApprovalGate } from "../domains/delivery/delivery-gate-service.js";
+import { appendOperationEvent } from "../domains/operations/operation-service.js";
+import type { AppDatabase } from "../infrastructure/db/client.js";
+import {
+    agentRuns,
+    deliveryCandidates,
+    operationInteractions,
+    outboxEvents,
+    projectMemories,
+    projectOperations,
+    projectShares,
+    projectVersions,
+} from "../infrastructure/db/schema/index.js";
+import type { DatabaseTransaction } from "../infrastructure/db/tx.js";
+import type { LoadedOpContext, LoopRunResult } from "./operation-loop.js";
+import { appendAssistantMessage, transitionOperationStatus } from "./orchestration-helpers.js";
+import { persistClarificationInteraction, persistPlanApprovalRecords } from "./tool-executor.js";
+
+const DELIVERY_INTERACTION_KINDS = ["delivery_confirmation", "delivery_approval"] as const;
+const INTERACTION_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function emitInteractionRequestedEvent(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    payload: {
+        readonly interactionId: string;
+        readonly kind: "plan_approval" | "clarification";
+        readonly promptPayload: Record<string, unknown>;
+    },
+): Promise<void> {
+    await db.transaction(async (tx) => {
+        await appendOperationEvent(tx, {
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            operationPublicId: ctx.operation.publicId,
+            eventType: "interaction.requested",
+            visibility: "user",
+            payload: {
+                operationId: ctx.operation.publicId,
+                interactionId: payload.interactionId,
+                kind: payload.kind,
+                blockingScope: "operation",
+                status: "pending",
+                promptPayload: payload.promptPayload,
+            },
+        });
+    });
+}
+
+export async function finalizeClarificationRequest(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    loopRes: LoopRunResult,
+): Promise<void> {
+    const question = loopRes.finished?.summary || loopRes.finalText || "Could you clarify?";
+    const options = loopRes.finished?.options;
+    const reason = loopRes.finished?.reason;
+    const interactionId =
+        loopRes.finished?.interactionId ??
+        (
+            await persistClarificationInteraction(db, {
+                projectId: ctx.project.id,
+                operationId: ctx.operation.id,
+                question,
+                options,
+                reason,
+            })
+        ).interactionId;
+    const promptPayload = {
+        question,
+        ...(options && options.length > 0 ? { options } : {}),
+        ...(reason ? { reason } : {}),
+    };
+    await appendAssistantMessage(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        conversationId: ctx.conversation.id,
+        conversationPublicId: ctx.conversation.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        type: "chat",
+        content: question,
+        metadata: { interactionId, ...promptPayload },
+    });
+    await emitInteractionRequestedEvent(db, ctx, {
+        interactionId,
+        kind: "clarification",
+        promptPayload,
+    });
+    await transitionOperationStatus(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        kind: ctx.operation.kind,
+        status: "waiting_for_user",
+        phase: ctx.operation.kind === "plan" ? "planning" : "analyzing",
+    });
+}
+
+export async function finalizePlanApproval(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    loopRes: LoopRunResult,
+): Promise<void> {
+    const summary = loopRes.finished?.summary || loopRes.finalText || "Plan ready for your review.";
+    const criteria = loopRes.finished?.acceptanceCriteria ?? [];
+    const persisted = loopRes.finished?.interactionId
+        ? {
+              interactionId: loopRes.finished.interactionId,
+              planArtifactId: loopRes.finished.planArtifactId,
+          }
+        : await persistPlanApprovalRecords(db, {
+              projectId: ctx.project.id,
+              operationId: ctx.operation.id,
+              summary,
+              acceptanceCriteria: criteria,
+          });
+    await appendAssistantMessage(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        conversationId: ctx.conversation.id,
+        conversationPublicId: ctx.conversation.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        type: "plan_card",
+        content: summary,
+        metadata: { ...persisted, acceptanceCriteria: criteria },
+    });
+    await emitInteractionRequestedEvent(db, ctx, {
+        interactionId: persisted.interactionId,
+        kind: "plan_approval",
+        promptPayload: {
+            summary,
+            acceptanceCriteria: criteria,
+            artifactId: persisted.planArtifactId,
+        },
+    });
+    await transitionOperationStatus(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        kind: ctx.operation.kind,
+        status: "waiting_for_user",
+        phase: "planning",
+    });
+}
+
+export async function loadAnsweredInteractions(db: AppDatabase, operationId: bigint) {
+    return db
+        .select()
+        .from(operationInteractions)
+        .where(
+            and(
+                eq(operationInteractions.operationId, operationId),
+                eq(operationInteractions.status, "answered"),
+            ),
+        );
+}
+
+export async function findReadyDeliveryCandidate(
+    db: AppDatabase,
+    projectId: bigint,
+    operationId: bigint,
+) {
+    const [cand] = await db
+        .select()
+        .from(deliveryCandidates)
+        .where(
+            and(
+                eq(deliveryCandidates.projectId, projectId),
+                eq(deliveryCandidates.operationId, operationId),
+                eq(deliveryCandidates.status, "ready"),
+            ),
+        )
+        .orderBy(desc(deliveryCandidates.createdAt))
+        .limit(1);
+    return cand ?? null;
+}
+
+async function enqueueBuildOperationEvents(
+    tx: DatabaseTransaction,
+    ctx: LoadedOpContext,
+    buildOp: { readonly id: bigint; readonly publicId: string },
+): Promise<void> {
+    await appendOperationEvent(tx, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        operationId: buildOp.id,
+        operationPublicId: buildOp.publicId,
+        eventType: "operation.status_changed",
+        visibility: "user",
+        payload: {
+            operationId: buildOp.publicId,
+            kind: "build",
+            status: "queued",
+            phase: "analyzing",
+        },
+    });
+    await tx.insert(outboxEvents).values({
+        eventId: nanoid(24),
+        aggregateType: "project_operation",
+        aggregateId: buildOp.id,
+        topic: "queue:agent-execution",
+        eventType: "operation.queued",
+        payload: {
+            projectPublicId: ctx.project.publicId,
+            operationPublicId: buildOp.publicId,
+        },
+    });
+}
+
+async function insertQueuedBuildOperation(
+    tx: DatabaseTransaction,
+    ctx: LoadedOpContext,
+): Promise<string> {
+    const [buildOp] = await tx
+        .insert(projectOperations)
+        .values({
+            publicId: nanoid(21),
+            projectId: ctx.project.id,
+            initiatedByUserId: ctx.operation.initiatedByUserId,
+            kind: "build",
+            status: "queued",
+            phase: "analyzing",
+            baseVersionId: ctx.project.currentVersionId,
+            expectedCurrentVersionId: ctx.project.currentVersionId,
+        })
+        .returning();
+    await tx.insert(agentRuns).values({
+        operationId: buildOp!.id,
+        projectId: ctx.project.id,
+        conversationId: ctx.conversation.id,
+        inputMessageId: ctx.run.inputMessageId,
+        orchestratorVersion: "v1",
+        runtimeVersion: "v1",
+    });
+    await enqueueBuildOperationEvents(tx, ctx, buildOp!);
+    return buildOp!.publicId;
+}
+
+export async function handoffApprovedPlanToBuild(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+): Promise<{ buildOperationPublicId: string | null }> {
+    const now = new Date();
+    return db.transaction(async (tx) => {
+        await tx
+            .update(projectOperations)
+            .set({ status: "succeeded", phase: null, finishedAt: now, updatedAt: now })
+            .where(eq(projectOperations.id, ctx.operation.id));
+        await appendOperationEvent(tx, {
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            operationPublicId: ctx.operation.publicId,
+            eventType: "operation.status_changed",
+            visibility: "user",
+            payload: {
+                operationId: ctx.operation.publicId,
+                kind: ctx.operation.kind,
+                status: "succeeded",
+                phase: null,
+                finishedAt: now.toISOString(),
+            },
+        });
+        const [activeWriter] = await tx
+            .select({ publicId: projectOperations.publicId })
+            .from(projectOperations)
+            .where(
+                and(
+                    eq(projectOperations.projectId, ctx.project.id),
+                    inArray(projectOperations.kind, ["build", "restore"]),
+                    isNull(projectOperations.finishedAt),
+                ),
+            )
+            .limit(1);
+        if (activeWriter) return { buildOperationPublicId: activeWriter.publicId };
+        const buildOperationPublicId = await insertQueuedBuildOperation(tx, ctx);
+        return { buildOperationPublicId };
+    });
+}
+
+async function insertDeliveryInteractionTx(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    candidate: { readonly id: bigint; readonly publicId: string; readonly commitOid: string },
+    nextHadPublicGate: boolean,
+    interactionId: string,
+    promptPayload: Record<string, unknown>,
+): Promise<void> {
+    await db.transaction(async (tx) => {
+        await tx
+            .update(deliveryCandidates)
+            .set({
+                requiresConfirmation: true,
+                hadPublicConfirmationGate: nextHadPublicGate,
+                updatedAt: new Date(),
+            })
+            .where(eq(deliveryCandidates.id, candidate.id));
+        await tx.insert(operationInteractions).values({
+            publicId: interactionId,
+            projectId: ctx.project.id,
+            operationId: ctx.operation.id,
+            kind: "delivery_confirmation",
+            blockingScope: "operation",
+            status: "pending",
+            promptPayload,
+            bindingSnapshot: { candidateId: candidate.publicId, commitOid: candidate.commitOid },
+            expiresAt: new Date(Date.now() + INTERACTION_TTL_MS),
+        });
+        await appendOperationEvent(tx, {
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            operationPublicId: ctx.operation.publicId,
+            eventType: "interaction.requested",
+            visibility: "user",
+            payload: {
+                operationId: ctx.operation.publicId,
+                interactionId,
+                kind: "delivery_confirmation",
+                blockingScope: "operation",
+                status: "pending",
+                promptPayload,
+            },
+        });
+    });
+}
+
+async function persistDeliveryApprovalPause(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    candidate: { readonly id: bigint; readonly publicId: string; readonly commitOid: string },
+    gate: { readonly nextHadPublicGate: boolean; readonly reason: string | null },
+    hasActivePublicShare: boolean,
+    summary: string,
+): Promise<void> {
+    const interactionId = nanoid(21);
+    const promptPayload = {
+        summary,
+        candidateId: candidate.publicId,
+        reason: gate.reason,
+        hasActivePublicShare,
+    };
+    await insertDeliveryInteractionTx(
+        db,
+        ctx,
+        candidate,
+        gate.nextHadPublicGate,
+        interactionId,
+        promptPayload,
+    );
+    await appendAssistantMessage(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        conversationId: ctx.conversation.id,
+        conversationPublicId: ctx.conversation.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        type: "chat",
+        content: `Build verified. Please confirm delivery before updating the active public share.\n\n${summary}`,
+        metadata: { interactionId, candidateId: candidate.publicId, reason: gate.reason },
+    });
+    await transitionOperationStatus(db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        kind: ctx.operation.kind,
+        status: "waiting_for_user",
+        phase: "delivering",
+    });
+}
+
+export async function checkAndPauseForDeliveryApproval(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    candidate: {
+        readonly id: bigint;
+        readonly publicId: string;
+        readonly commitOid: string;
+        readonly hadPublicConfirmationGate: boolean;
+    },
+    summary: string,
+): Promise<boolean> {
+    const [activeShare] = await db
+        .select({ id: projectShares.id })
+        .from(projectShares)
+        .where(and(eq(projectShares.projectId, ctx.project.id), isNull(projectShares.revokedAt)))
+        .limit(1);
+    const gate = evaluateMergeApprovalGate({
+        impactLevel: "low",
+        hasActivePublicShare: Boolean(activeShare),
+        hadPublicConfirmationGate: candidate.hadPublicConfirmationGate,
+    });
+    if (!gate.requiresConfirmation) return false;
+    const answered = await loadAnsweredInteractions(db, ctx.operation.id);
+    if (answered.some((i) => (DELIVERY_INTERACTION_KINDS as readonly string[]).includes(i.kind))) {
+        return false;
+    }
+    await persistDeliveryApprovalPause(db, ctx, candidate, gate, Boolean(activeShare), summary);
+    return true;
+}
+
+function buildPostCommitBackgroundJobs(
+    ctx: LoadedOpContext,
+    committed: { readonly versionId: string; readonly versionNumber: number },
+    versionDbId: bigint | undefined,
+) {
+    return [
+        {
+            eventId: nanoid(24),
+            aggregateType: "project_operation",
+            aggregateId: ctx.operation.id,
+            topic: "queue:background",
+            eventType: "conversation.summarize",
+            payload: {
+                projectPublicId: ctx.project.publicId,
+                conversationPublicId: ctx.conversation.publicId,
+                versionId: committed.versionId,
+            },
+        },
+        {
+            eventId: nanoid(24),
+            aggregateType: "project_version",
+            aggregateId: versionDbId ?? ctx.operation.id,
+            topic: "queue:background",
+            eventType: "version.thumbnail",
+            payload: {
+                projectPublicId: ctx.project.publicId,
+                versionPublicId: committed.versionId,
+                versionId: committed.versionId,
+                versionNumber: committed.versionNumber,
+            },
+        },
+    ];
+}
+
+export async function recordPostCommitArtifacts(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    committed: { readonly versionId: string; readonly versionNumber: number },
+    summary: string,
+): Promise<void> {
+    const [ver] = await db
+        .select({ id: projectVersions.id })
+        .from(projectVersions)
+        .where(eq(projectVersions.publicId, committed.versionId))
+        .limit(1);
+    await db.transaction(async (tx) => {
+        if (ver) {
+            await tx.insert(projectMemories).values({
+                publicId: nanoid(21),
+                projectId: ctx.project.id,
+                versionId: ver.id,
+                category: "delivery_summary",
+                sourceType: "operation",
+                sourceRef: {
+                    operationPublicId: ctx.operation.publicId,
+                    versionId: committed.versionId,
+                    versionNumber: committed.versionNumber,
+                },
+                content: summary.slice(0, 2000),
+            });
+        }
+        await tx
+            .insert(outboxEvents)
+            .values(buildPostCommitBackgroundJobs(ctx, committed, ver?.id));
+    });
+}

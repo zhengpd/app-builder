@@ -91,6 +91,28 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
             additionalProperties: false,
         },
     },
+    request_clarification: {
+        name: "request_clarification",
+        description:
+            "Ask the user a blocking clarification question when requirements or choices are ambiguous.",
+        parameters: {
+            type: "object",
+            properties: {
+                question: { type: "string", description: "Clear question for the user." },
+                options: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Optional suggested choices for the user.",
+                },
+                reason: {
+                    type: "string",
+                    description: "Brief explanation of why clarification is needed.",
+                },
+            },
+            required: ["question"],
+            additionalProperties: false,
+        },
+    },
     finish_plan: {
         name: "finish_plan",
         description: "Submit the structured plan summary and acceptance criteria for approval.",
@@ -125,14 +147,21 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
 export function buildToolSchemas(mode: SubmitMode, role: AgentRole): ModelToolSchema[] {
     const effective = resolveEffectiveTools(DEFAULT_TOOL_REGISTRY, { mode, role });
     const schemas: ModelToolSchema[] = [];
+    const seen = new Set<string>();
     for (const def of effective) {
         const schema = TOOL_SCHEMAS[def.name];
-        if (schema) {
+        if (schema && !seen.has(schema.name)) {
             schemas.push(schema);
+            seen.add(schema.name);
         }
     }
+    const clarification = TOOL_SCHEMAS.request_clarification;
+    if (clarification && !seen.has(clarification.name)) {
+        schemas.push(clarification);
+        seen.add(clarification.name);
+    }
     const finishSchema = mode === "plan" ? TOOL_SCHEMAS.finish_plan : TOOL_SCHEMAS.finish_build;
-    if (finishSchema) {
+    if (finishSchema && !seen.has(finishSchema.name)) {
         schemas.push(finishSchema);
     }
     return schemas;

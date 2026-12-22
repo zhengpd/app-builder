@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
+import { nanoid } from "nanoid";
 import type { AgentRole, OperationStatus, SubmitMode } from "@app-builder/contracts";
 import type { AssembledToolCall, ModelGateway, UnifiedMessage } from "../agents/model-gateway.js";
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import type { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import type { BackendEnv } from "../config/env.js";
+import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
@@ -21,6 +23,7 @@ import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import type { SandboxFileEntry } from "../infrastructure/sandbox/sandbox-provider.js";
 import { generateFullstackTemplateFiles } from "../infrastructure/sandbox/template-scaffold.js";
+import { maybeCompactLoopMessages, type LoopCompactionState } from "./context-assembly.js";
 import { transitionOperationStatus } from "./orchestration-helpers.js";
 import {
     buildToolSchemas,
@@ -201,6 +204,30 @@ export async function checkOperationControlState(
     return { stopped: false, steerMessages };
 }
 
+async function emitUserLoopEvent(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    eventType: "step.updated" | "message.delta",
+    payload: Record<string, unknown>,
+): Promise<void> {
+    await db.transaction(async (tx) => {
+        await appendOperationEvent(tx, {
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            operationPublicId: ctx.operation.publicId,
+            eventType,
+            visibility: "user",
+            payload,
+        });
+    });
+}
+
+function summarizeToolBatchAction(calls: readonly AssembledToolCall[]): string {
+    const names = [...new Set(calls.map((c) => c.name))];
+    return `Executing ${calls.length} action(s): ${names.join(", ")}`;
+}
+
 async function runToolBatch(
     calls: readonly AssembledToolCall[],
     toolCtx: ToolExecutionContext,
@@ -241,6 +268,99 @@ async function runToolBatch(
     return null;
 }
 
+function appendAssistantCompletionMessage(
+    messagesList: UnifiedMessage[],
+    text: string,
+    toolCalls: readonly AssembledToolCall[],
+): void {
+    messagesList.push({
+        role: "assistant",
+        content: [
+            ...(text ? [{ type: "text" as const, text }] : []),
+            ...toolCalls.map((tc) => ({
+                type: "tool_call" as const,
+                callId: tc.id,
+                name: tc.name,
+                argumentsJson: tc.argumentsJson,
+            })),
+        ],
+    });
+}
+
+interface SingleTurnInput {
+    readonly db: AppDatabase;
+    readonly ctx: LoadedOpContext;
+    readonly gateway: ModelGateway;
+    readonly toolCtx: ToolExecutionContext;
+    readonly mode: SubmitMode;
+    readonly role: AgentRole;
+    readonly purpose: "planning" | "coding";
+    readonly tools: ReturnType<typeof buildToolSchemas>;
+    readonly messagesList: UnifiedMessage[];
+    readonly breaker: CircuitBreakerTracker;
+    readonly contextWindow: number;
+    readonly compactionState?: LoopCompactionState;
+    readonly streamMessageId: string;
+    readonly turn: number;
+}
+
+function compactMessagesInPlace(
+    messagesList: UnifiedMessage[],
+    contextWindow: number,
+    compactionState?: LoopCompactionState,
+): void {
+    const compacted = maybeCompactLoopMessages(messagesList, contextWindow, compactionState);
+    if (compacted.action !== "none") {
+        messagesList.splice(0, messagesList.length, ...compacted.messages);
+    }
+}
+
+async function executeSingleModelTurn(
+    input: SingleTurnInput,
+): Promise<{ done: boolean; result?: LoopRunResult; textDelta: string }> {
+    compactMessagesInPlace(input.messagesList, input.contextWindow, input.compactionState);
+    const turnTitle =
+        input.mode === "plan"
+            ? `Planning step ${input.turn + 1}`
+            : `Building step ${input.turn + 1}`;
+    await emitUserLoopEvent(input.db, input.ctx, "step.updated", {
+        operationId: input.ctx.operation.publicId,
+        role: input.role,
+        stepId: `turn-${input.turn + 1}`,
+        title: turnTitle,
+        status: "running",
+    });
+    const completion = await input.gateway.complete({
+        purpose: input.purpose,
+        messages: input.messagesList,
+        tools: input.tools,
+    });
+    if (completion.text) {
+        await emitUserLoopEvent(input.db, input.ctx, "message.delta", {
+            conversationId: input.ctx.conversation.publicId,
+            messageId: input.streamMessageId,
+            deltaText: completion.text,
+        });
+    }
+    appendAssistantCompletionMessage(input.messagesList, completion.text, completion.toolCalls);
+    if (completion.toolCalls.length === 0) return { done: true, textDelta: completion.text };
+    await emitUserLoopEvent(input.db, input.ctx, "step.updated", {
+        operationId: input.ctx.operation.publicId,
+        role: input.role,
+        stepId: `tools-${input.turn + 1}`,
+        title: summarizeToolBatchAction(completion.toolCalls),
+        status: "running",
+    });
+    const early = await runToolBatch(
+        completion.toolCalls,
+        input.toolCtx,
+        input.messagesList,
+        input.breaker,
+        completion.text,
+    );
+    return { done: early !== null, result: early ?? undefined, textDelta: completion.text };
+}
+
 export async function runModelToolLoop(input: {
     readonly db: AppDatabase;
     readonly ctx: LoadedOpContext;
@@ -251,9 +371,13 @@ export async function runModelToolLoop(input: {
     readonly maxTurns: number;
     readonly messagesList: UnifiedMessage[];
     readonly breaker: CircuitBreakerTracker;
+    readonly contextWindowTokens?: number;
+    readonly compactionState?: LoopCompactionState;
 }): Promise<LoopRunResult> {
     const tools = buildToolSchemas(input.mode, input.role);
     const purpose = input.mode === "plan" ? "planning" : "coding";
+    const contextWindow = input.contextWindowTokens ?? 64_000;
+    const streamMessageId = `stream-${nanoid(16)}`;
     let finalText = "";
 
     for (let turn = 0; turn < input.maxTurns; turn += 1) {
@@ -262,33 +386,18 @@ export async function runModelToolLoop(input: {
         for (const steer of control.steerMessages) {
             input.messagesList.push({ role: "user", content: [{ type: "text", text: steer }] });
         }
-        const completion = await input.gateway.complete({
+        const outcome = await executeSingleModelTurn({
+            ...input,
             purpose,
-            messages: input.messagesList,
             tools,
+            contextWindow,
+            streamMessageId,
+            turn,
         });
-        if (completion.text) finalText = completion.text;
-        input.messagesList.push({
-            role: "assistant",
-            content: [
-                ...(completion.text ? [{ type: "text" as const, text: completion.text }] : []),
-                ...completion.toolCalls.map((tc) => ({
-                    type: "tool_call" as const,
-                    callId: tc.id,
-                    name: tc.name,
-                    argumentsJson: tc.argumentsJson,
-                })),
-            ],
-        });
-        if (completion.toolCalls.length === 0) return { stopped: false, finalText };
-        const early = await runToolBatch(
-            completion.toolCalls,
-            input.toolCtx,
-            input.messagesList,
-            input.breaker,
-            finalText,
-        );
-        if (early) return early;
+        if (outcome.textDelta) finalText = outcome.textDelta;
+        if (outcome.done) {
+            return outcome.result ?? { stopped: false, finalText };
+        }
     }
     return { stopped: false, finalText };
 }

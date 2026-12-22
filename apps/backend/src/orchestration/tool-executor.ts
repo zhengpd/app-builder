@@ -1,17 +1,15 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
-import { eq } from "drizzle-orm";
-import { nanoid } from "nanoid";
 import type { AgentRole, SubmitMode } from "@app-builder/contracts";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import {
-    artifacts,
-    operationInteractions,
-    projectOperations,
-} from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
+import {
+    persistClarificationInteraction,
+    persistPlanApprovalRecords,
+    recordAgentToolCallBestEffort,
+} from "./tool-persistence.js";
 
 export { buildToolSchemas } from "./tool-schemas.js";
+export { persistClarificationInteraction, persistPlanApprovalRecords } from "./tool-persistence.js";
 
 export const DEFAULT_LOCKED_PATHS: ReadonlySet<string> = new Set([
     "tsconfig.json",
@@ -35,6 +33,8 @@ export interface ToolExecutionContext {
     readonly projectId?: bigint;
     readonly operationId?: bigint;
     readonly runId?: bigint;
+    readonly taskId?: bigint;
+    readonly executionId?: bigint;
 }
 
 export interface ToolCallRequest {
@@ -45,11 +45,13 @@ export interface ToolCallRequest {
 }
 
 export interface ToolFinishedSignal {
-    readonly kind: "plan" | "build";
+    readonly kind: "plan" | "build" | "clarification";
     readonly summary: string;
     readonly acceptanceCriteria?: readonly string[];
     readonly planArtifactId?: string;
     readonly interactionId?: string;
+    readonly options?: readonly string[];
+    readonly reason?: string;
 }
 
 export interface ToolExecutionResult {
@@ -326,74 +328,38 @@ async function handleSandboxExec(
     };
 }
 
-async function insertPlanArtifact(
-    db: AppDatabase,
-    projectId: bigint,
-    operationId: bigint,
-    contentJson: { summary: string; acceptanceCriteria: string[] },
-): Promise<{ planPublicId: string; inputRevision: number }> {
-    const sha256 = createHash("sha256").update(JSON.stringify(contentJson)).digest("hex");
-    const [op] = await db
-        .select({
-            baseVersionId: projectOperations.baseVersionId,
-            inputRevision: projectOperations.inputRevision,
-        })
-        .from(projectOperations)
-        .where(eq(projectOperations.id, operationId))
-        .limit(1);
-    const existing = await db
-        .select({ revision: artifacts.revision })
-        .from(artifacts)
-        .where(eq(artifacts.projectId, projectId));
-    const nextRevision = existing.reduce((max, row) => Math.max(max, row.revision), 0) + 1;
-    const planPublicId = nanoid(21);
-    await db.insert(artifacts).values({
-        publicId: planPublicId,
-        projectId,
-        logicalKey: `plan-${operationId.toString()}`,
-        revision: nextRevision,
-        kind: "plan",
-        sourceOperationId: operationId,
-        baseVersionId: op?.baseVersionId ?? null,
-        inputRevision: op?.inputRevision ?? 1,
-        contentJson,
-        sha256,
-    });
-    return { planPublicId, inputRevision: op?.inputRevision ?? 1 };
-}
-
-export async function persistPlanApprovalRecords(
-    db: AppDatabase,
-    input: {
-        readonly projectId: bigint;
-        readonly operationId: bigint;
-        readonly summary: string;
-        readonly acceptanceCriteria: readonly string[];
-    },
-): Promise<{ planArtifactId: string; interactionId: string }> {
-    const contentJson = {
-        summary: input.summary,
-        acceptanceCriteria: [...input.acceptanceCriteria],
+async function handleRequestClarification(
+    ctx: ToolExecutionContext,
+    args: Record<string, unknown>,
+): Promise<ToolExecutionResult> {
+    const question = String(args.question ?? "").trim();
+    if (!question) return { ok: false, output: "Clarification question is required." };
+    const options = Array.isArray(args.options)
+        ? args.options.map((o) => String(o).trim()).filter(Boolean)
+        : undefined;
+    const reason =
+        typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : undefined;
+    const persisted =
+        ctx.db && ctx.projectId && ctx.operationId
+            ? await persistClarificationInteraction(ctx.db, {
+                  projectId: ctx.projectId,
+                  operationId: ctx.operationId,
+                  question,
+                  options,
+                  reason,
+              })
+            : undefined;
+    return {
+        ok: true,
+        output: "Clarification requested.",
+        finished: {
+            kind: "clarification",
+            summary: question,
+            interactionId: persisted?.interactionId,
+            options,
+            reason,
+        },
     };
-    const { planPublicId, inputRevision } = await insertPlanArtifact(
-        db,
-        input.projectId,
-        input.operationId,
-        contentJson,
-    );
-    const interactionPublicId = nanoid(21);
-    await db.insert(operationInteractions).values({
-        publicId: interactionPublicId,
-        projectId: input.projectId,
-        operationId: input.operationId,
-        kind: "plan_approval",
-        blockingScope: "operation",
-        status: "pending",
-        promptPayload: { ...contentJson, artifactId: planPublicId },
-        bindingSnapshot: { planArtifactId: planPublicId, inputRevision },
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-    });
-    return { planArtifactId: planPublicId, interactionId: interactionPublicId };
 }
 
 async function handleFinishPlan(
@@ -427,12 +393,12 @@ async function handleFinishPlan(
     };
 }
 
-export async function executeToolCall(
+async function dispatchToolCall(
     ctx: ToolExecutionContext,
-    call: ToolCallRequest,
+    name: string,
+    args: Record<string, unknown>,
 ): Promise<ToolExecutionResult> {
-    const args = call.parsedArguments ?? call.arguments ?? {};
-    switch (call.name) {
+    switch (name) {
         case "repo_list_files": {
             const sub = typeof args.subpath === "string" && args.subpath ? args.subpath : "";
             const target = sub ? resolveSafeWorkspacePath(ctx.workspaceRoot, sub) : null;
@@ -455,6 +421,8 @@ export async function executeToolCall(
             return handleFsDeleteFile(ctx, args);
         case "sandbox_exec":
             return handleSandboxExec(ctx, args);
+        case "request_clarification":
+            return handleRequestClarification(ctx, args);
         case "finish_plan":
             return handleFinishPlan(ctx, args);
         case "finish_build": {
@@ -466,6 +434,29 @@ export async function executeToolCall(
             };
         }
         default:
-            return { ok: false, output: `Unknown tool: ${call.name}` };
+            return { ok: false, output: `Unknown tool: ${name}` };
     }
+}
+
+export async function executeToolCall(
+    ctx: ToolExecutionContext,
+    call: ToolCallRequest,
+): Promise<ToolExecutionResult> {
+    const args = call.parsedArguments ?? call.arguments ?? {};
+    const startedAt = Date.now();
+    const result = await dispatchToolCall(ctx, call.name, args);
+    await recordAgentToolCallBestEffort({
+        db: ctx.db,
+        operationId: ctx.operationId,
+        runId: ctx.runId,
+        taskId: ctx.taskId,
+        executionId: ctx.executionId,
+        toolName: call.name,
+        modelToolCallId: call.id,
+        args,
+        ok: result.ok,
+        outputPreview: result.output,
+        durationMs: Date.now() - startedAt,
+    });
+    return result;
 }

@@ -5,6 +5,7 @@ import type { OperationPhase, OperationStatus } from "@app-builder/contracts";
 import {
     DeepSeekOpenAiCompatibleAdapter,
     ModelGateway,
+    ProviderRequestError,
     type ModelEndpointConfig,
     type ModelPricingSnapshot,
     type ModelProfile,
@@ -283,12 +284,11 @@ export interface CommitVerifiedBuildInput {
     readonly buildDurationMs?: number;
 }
 
-async function insertBuildAndCandidate(
+async function insertProjectBuildRecord(
     db: AppDatabase,
     input: CommitVerifiedBuildInput,
-    acceptanceSetId: bigint,
     now: Date,
-): Promise<{ buildId: bigint; candidateId: bigint }> {
+): Promise<bigint> {
     const [build] = await db
         .insert(projectBuilds)
         .values({
@@ -309,7 +309,21 @@ async function insertBuildAndCandidate(
             finishedAt: now,
         })
         .returning({ id: projectBuilds.id });
+    return build!.id;
+}
 
+async function insertBuildAndCandidate(
+    db: AppDatabase,
+    input: CommitVerifiedBuildInput,
+    acceptanceSetId: bigint,
+    now: Date,
+): Promise<{
+    buildId: bigint;
+    candidateId: bigint;
+    candidatePublicId: string;
+    hadPublicConfirmationGate: boolean;
+}> {
+    const buildId = await insertProjectBuildRecord(db, input, now);
     const [candidate] = await db
         .insert(deliveryCandidates)
         .values({
@@ -321,20 +335,37 @@ async function insertBuildAndCandidate(
             gitRef: input.gitRef,
             baseVersionId: input.baseVersionId,
             expectedCurrentVersionId: input.expectedCurrentVersionId,
-            buildId: build!.id,
+            buildId,
             acceptanceSetId,
             impactLevel: "low",
             status: "ready",
         })
-        .returning({ id: deliveryCandidates.id });
+        .returning({
+            id: deliveryCandidates.id,
+            publicId: deliveryCandidates.publicId,
+            hadPublicConfirmationGate: deliveryCandidates.hadPublicConfirmationGate,
+        });
 
-    return { buildId: build!.id, candidateId: candidate!.id };
+    return {
+        buildId,
+        candidateId: candidate!.id,
+        candidatePublicId: candidate!.publicId,
+        hadPublicConfirmationGate: candidate!.hadPublicConfirmationGate,
+    };
 }
 
-export async function commitVerifiedBuildToVersion(
+export interface PreparedBuildCandidate {
+    readonly buildId: bigint;
+    readonly candidateId: bigint;
+    readonly candidatePublicId: string;
+    readonly commitOid: string;
+    readonly hadPublicConfirmationGate: boolean;
+}
+
+export async function prepareVerifiedBuildCandidate(
     db: AppDatabase,
     input: CommitVerifiedBuildInput,
-): Promise<{ versionId: string; versionNumber: number }> {
+): Promise<PreparedBuildCandidate> {
     const now = new Date();
     const acceptanceSetId = await ensureDefaultAcceptanceSet(
         db,
@@ -342,7 +373,7 @@ export async function commitVerifiedBuildToVersion(
         input.operationId,
     );
     await ensureOwnerPreviewEnvironment(db, input.projectId);
-    const { buildId, candidateId } = await insertBuildAndCandidate(db, input, acceptanceSetId, now);
+    const created = await insertBuildAndCandidate(db, input, acceptanceSetId, now);
 
     const [vRun] = await db
         .insert(verificationRuns)
@@ -350,8 +381,8 @@ export async function commitVerifiedBuildToVersion(
             publicId: nanoid(21),
             projectId: input.projectId,
             operationId: input.operationId,
-            candidateId,
-            buildId,
+            candidateId: created.candidateId,
+            buildId: created.buildId,
             acceptanceSetId,
             executionStatus: "completed",
             verdict: "passed",
@@ -364,18 +395,85 @@ export async function commitVerifiedBuildToVersion(
     await db
         .update(deliveryCandidates)
         .set({ latestVerificationRunId: vRun!.id, updatedAt: now })
-        .where(eq(deliveryCandidates.id, candidateId));
+        .where(eq(deliveryCandidates.id, created.candidateId));
 
+    return { ...created, commitOid: input.commitOid };
+}
+
+export function buildDefaultRuntimeManifest(): Record<string, unknown> {
+    return {
+        templateVersion: FULLSTACK_TEMPLATE_ID,
+        entryCommand: ["node", "dist/server/runtime/server.js"],
+        port: 3000,
+    };
+}
+
+export async function commitVerifiedBuildToVersion(
+    db: AppDatabase,
+    input: CommitVerifiedBuildInput,
+): Promise<{ versionId: string; versionNumber: number }> {
+    const prepared = await prepareVerifiedBuildCandidate(db, input);
     return commitDeliveryCandidate(db, {
         projectId: input.projectId,
         operationId: input.operationId,
-        candidateId,
+        candidateId: prepared.candidateId,
         summary: input.summary,
-        runtimeManifest: {
-            templateVersion: FULLSTACK_TEMPLATE_ID,
-            entryCommand: ["node", "dist/server/runtime/server.js"],
-            port: 3000,
-        },
+        runtimeManifest: buildDefaultRuntimeManifest(),
         deliveryVisibility: "keep_public",
+    });
+}
+
+export function classifyOperationError(error: unknown): {
+    errorCode: string;
+    userMessage: string;
+} {
+    if (error instanceof ProviderRequestError) {
+        return {
+            errorCode: error.operationErrorCode ?? "MODEL_UNAVAILABLE",
+            userMessage: `Model service unavailable: ${error.message}`,
+        };
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    if (error && typeof error === "object" && "errorCode" in error) {
+        return { errorCode: String((error as { errorCode: unknown }).errorCode), userMessage: msg };
+    }
+    return { errorCode: "INTERNAL_ERROR", userMessage: `Operation failed: ${msg}` };
+}
+
+export async function recordOperationFailure(
+    db: AppDatabase,
+    input: {
+        readonly projectId: bigint;
+        readonly projectPublicId: string;
+        readonly conversationId: bigint;
+        readonly conversationPublicId: string;
+        readonly operationId: bigint;
+        readonly operationPublicId: string;
+        readonly kind: string;
+        readonly errorCode: string;
+        readonly userMessage: string;
+    },
+): Promise<void> {
+    await transitionOperationStatus(db, {
+        projectId: input.projectId,
+        projectPublicId: input.projectPublicId,
+        operationId: input.operationId,
+        operationPublicId: input.operationPublicId,
+        kind: input.kind,
+        status: "failed",
+        phase: null,
+        errorCode: input.errorCode,
+        markFinished: true,
+    });
+    await appendAssistantMessage(db, {
+        projectId: input.projectId,
+        projectPublicId: input.projectPublicId,
+        conversationId: input.conversationId,
+        conversationPublicId: input.conversationPublicId,
+        operationId: input.operationId,
+        operationPublicId: input.operationPublicId,
+        type: "error_notice",
+        content: input.userMessage,
+        metadata: { errorCode: input.errorCode },
     });
 }

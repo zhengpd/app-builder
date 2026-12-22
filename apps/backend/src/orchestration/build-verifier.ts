@@ -10,9 +10,21 @@ export interface BuildVerifyResult {
     readonly buildLogs: string;
     readonly healthOk: boolean;
     readonly errorSummary?: string;
+    readonly migrationChecked?: boolean;
+    readonly migrationCompatible?: boolean;
+}
+
+export interface MigrationCompatibilityResult {
+    readonly compatible: boolean;
+    readonly violations: string[];
+}
+
+export interface BuildVerifyOptions {
+    readonly acceptanceChecks?: readonly string[];
 }
 
 const DEFAULT_WORKSPACE_ROOT = "/workspace";
+const MIGRATION_FILE_PATTERN = /(?:^|\/)src\/database\/migrations\/[^/]+\.sql$/i;
 
 function normalizeRoot(workspaceRoot: string): string {
     return path.posix.normalize(workspaceRoot).replace(/\/+$/, "") || DEFAULT_WORKSPACE_ROOT;
@@ -98,46 +110,131 @@ export async function prepareSandboxWorkspace(
     await provider.exec(sandboxId, linkCmd, { cwd: root, timeoutMs: 15_000 });
 }
 
+function stripSqlComments(sqlText: string): string {
+    return sqlText.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+}
+
+function inspectMigrationStatement(filePath: string, statement: string): string[] {
+    const violations: string[] = [];
+    if (/\bDROP\s+TABLE\b/i.test(statement)) {
+        violations.push(`${filePath}: Destructive DROP TABLE is not allowed`);
+    }
+    if (/\bDROP\s+COLUMN\b/i.test(statement)) {
+        violations.push(`${filePath}: Destructive DROP COLUMN is not allowed`);
+    }
+    const isAddNotNull =
+        /\bALTER\s+TABLE\b[\s\S]*?\bADD\s+(?:COLUMN\s+)?[\s\S]*?\bNOT\s+NULL\b/i.test(statement);
+    if (isAddNotNull && !/\bDEFAULT\b/i.test(statement)) {
+        violations.push(
+            `${filePath}: ALTER TABLE ADD COLUMN NOT NULL requires an explicit DEFAULT`,
+        );
+    }
+    return violations;
+}
+
+export function checkSqlMigrationCompatibility(
+    files: readonly SandboxFileEntry[],
+): MigrationCompatibilityResult {
+    const violations: string[] = [];
+    for (const file of files) {
+        const normalized = file.path.replaceAll("\\", "/");
+        if (!MIGRATION_FILE_PATTERN.test(normalized)) {
+            continue;
+        }
+        const statements = stripSqlComments(file.content)
+            .split(";")
+            .map((part) => part.trim())
+            .filter(Boolean);
+        for (const stmt of statements) {
+            violations.push(...inspectMigrationStatement(file.path, stmt));
+        }
+    }
+    return { compatible: violations.length === 0, violations };
+}
+
+const MIGRATION_VERIFY_SCRIPT = [
+    "rm -rf /tmp/verify-data && mkdir -p /tmp/verify-data",
+    "DATA_DIR=/tmp/verify-data DATABASE_URL=file:/tmp/verify-data/app.db npx drizzle-kit migrate",
+].join(" && ");
+
 const HEALTH_VERIFY_SCRIPT = [
-    "PORT=3000 HOST=127.0.0.1 APP_MODE=preview_owner node dist/server/runtime/server.js >/tmp/ab-verify-server.log 2>&1 &",
+    "mkdir -p /tmp/verify-data",
+    "PORT=3000 HOST=127.0.0.1 APP_MODE=preview_owner DATA_DIR=/tmp/verify-data node dist/server/runtime/server.js >/tmp/ab-verify-server.log 2>&1 &",
     "SERVER_PID=$!",
-    "OK=0",
+    "HEALTH_OK=0",
     "for i in 1 2 3 4 5 6 7 8 9 10; do",
-    "    if curl -sf http://127.0.0.1:3000/__ab/health >/dev/null 2>&1; then",
-    "        OK=1",
+    "    BODY=$(curl -sf http://127.0.0.1:3000/__ab/health 2>/dev/null || true)",
+    '    if [ -n "$BODY" ] && node -e \'const d = JSON.parse(process.argv[1]); process.exit(d && d.status === "ok" ? 0 : 1);\' "$BODY" 2>/dev/null; then',
+    "        HEALTH_OK=1",
     "        break",
     "    fi",
     "    sleep 0.5",
     "done",
+    "ROOT_OK=0",
+    'if [ "$HEALTH_OK" -eq 1 ]; then',
+    "    ROOT_CODE=$(curl -s -o /tmp/ab-verify-root.html -w '%{http_code}' http://127.0.0.1:3000/ 2>/dev/null || echo 000)",
+    '    if [ "$ROOT_CODE" = "200" ] && grep -qiE "<!doctype|<html" /tmp/ab-verify-root.html 2>/dev/null; then',
+    "        ROOT_OK=1",
+    "    fi",
+    "fi",
     "kill $SERVER_PID 2>/dev/null || true",
     "wait $SERVER_PID 2>/dev/null || true",
-    'if [ "$OK" -ne 1 ]; then',
+    'if [ "$HEALTH_OK" -ne 1 ] || [ "$ROOT_OK" -ne 1 ]; then',
     "    cat /tmp/ab-verify-server.log 2>/dev/null || true",
     "    exit 1",
     "fi",
 ].join("\n");
 
-export async function runBuildAndVerify(
+async function collectMigrationSqlFiles(
     provider: SandboxProvider,
     sandboxId: string,
-    workspaceRoot = DEFAULT_WORKSPACE_ROOT,
-): Promise<BuildVerifyResult> {
-    const root = normalizeRoot(workspaceRoot);
-    const buildRes = await provider.exec(sandboxId, ["npm", "run", "build"], {
+    root: string,
+): Promise<SandboxFileEntry[]> {
+    const rawPaths = await listAllPaths(provider, sandboxId, root);
+    const entries: SandboxFileEntry[] = [];
+    for (const rawPath of rawPaths) {
+        const relPath = toRelativePath(root, rawPath);
+        if (!MIGRATION_FILE_PATTERN.test(relPath)) {
+            continue;
+        }
+        const content = await readSingleFile(provider, sandboxId, toContainerPath(root, relPath));
+        entries.push({ path: relPath, content });
+    }
+    entries.sort((a, b) => a.path.localeCompare(b.path));
+    return entries;
+}
+
+async function verifyMigrationsInSandbox(
+    provider: SandboxProvider,
+    sandboxId: string,
+    root: string,
+    buildLogs: string,
+): Promise<BuildVerifyResult | null> {
+    const res = await provider.exec(sandboxId, ["sh", "-c", MIGRATION_VERIFY_SCRIPT], {
         cwd: root,
-        env: { AB_PREVIEW_INSTRUMENT: "1" },
-        timeoutMs: 120_000,
+        timeoutMs: 60_000,
     });
-    const buildLogs = [buildRes.stdout, buildRes.stderr].filter(Boolean).join("\n").trim();
-    if (buildRes.exitCode !== 0) {
+    const logs = [buildLogs, res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+    if (res.exitCode !== 0) {
         return {
             ok: false,
-            buildLogs,
+            buildLogs: logs,
             healthOk: false,
-            errorSummary: buildLogs.slice(-2000) || `Build exited with code ${buildRes.exitCode}`,
+            migrationChecked: true,
+            migrationCompatible: false,
+            errorSummary: logs.slice(-2000) || `Migration failed with exit code ${res.exitCode}`,
         };
     }
+    return null;
+}
 
+async function verifyServerHealthAndRoot(
+    provider: SandboxProvider,
+    sandboxId: string,
+    root: string,
+    buildLogs: string,
+    hasMigrations: boolean,
+): Promise<BuildVerifyResult> {
     const healthRes = await provider.exec(sandboxId, ["sh", "-c", HEALTH_VERIFY_SCRIPT], {
         cwd: root,
         timeoutMs: 20_000,
@@ -149,12 +246,71 @@ export async function runBuildAndVerify(
             ok: false,
             buildLogs: combinedLogs,
             healthOk: false,
+            migrationChecked: hasMigrations,
+            migrationCompatible: hasMigrations ? true : undefined,
             errorSummary:
-                healthLogs.slice(-2000) || "Server failed to respond to /__ab/health on port 3000",
+                healthLogs.slice(-2000) ||
+                "Server failed /__ab/health JSON status=ok or GET / 200 HTML verification",
+        };
+    }
+    return {
+        ok: true,
+        buildLogs: combinedLogs,
+        healthOk: true,
+        migrationChecked: hasMigrations,
+        migrationCompatible: hasMigrations ? true : undefined,
+    };
+}
+
+export async function runBuildAndVerify(
+    provider: SandboxProvider,
+    sandboxId: string,
+    workspaceRoot = DEFAULT_WORKSPACE_ROOT,
+    options?: BuildVerifyOptions,
+): Promise<BuildVerifyResult> {
+    void options?.acceptanceChecks;
+    const root = normalizeRoot(workspaceRoot);
+    const migrationFiles = await collectMigrationSqlFiles(provider, sandboxId, root);
+    const hasMigrations = migrationFiles.length > 0;
+    if (hasMigrations) {
+        const compat = checkSqlMigrationCompatibility(migrationFiles);
+        if (!compat.compatible) {
+            return {
+                ok: false,
+                buildLogs: "",
+                healthOk: false,
+                migrationChecked: true,
+                migrationCompatible: false,
+                errorSummary: `Incompatible SQL migration detected: ${compat.violations.join("; ")}`,
+            };
+        }
+    }
+
+    const buildRes = await provider.exec(sandboxId, ["npm", "run", "build"], {
+        cwd: root,
+        env: { AB_PREVIEW_INSTRUMENT: "1" },
+        timeoutMs: 120_000,
+    });
+    const buildLogs = [buildRes.stdout, buildRes.stderr].filter(Boolean).join("\n").trim();
+    if (buildRes.exitCode !== 0) {
+        return {
+            ok: false,
+            buildLogs,
+            healthOk: false,
+            migrationChecked: hasMigrations,
+            migrationCompatible: hasMigrations ? true : undefined,
+            errorSummary: buildLogs.slice(-2000) || `Build exited with code ${buildRes.exitCode}`,
         };
     }
 
-    return { ok: true, buildLogs: combinedLogs, healthOk: true };
+    if (hasMigrations) {
+        const migrationFail = await verifyMigrationsInSandbox(provider, sandboxId, root, buildLogs);
+        if (migrationFail) {
+            return migrationFail;
+        }
+    }
+
+    return verifyServerHealthAndRoot(provider, sandboxId, root, buildLogs, hasMigrations);
 }
 
 async function listAllPaths(

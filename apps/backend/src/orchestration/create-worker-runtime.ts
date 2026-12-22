@@ -9,6 +9,10 @@ import { outboxEvents, projectOperations, projects } from "../infrastructure/db/
 import { createOutboxDispatcher } from "../infrastructure/queue/outbox-dispatcher.js";
 import type { ReadinessProbe } from "../infrastructure/readiness.js";
 import { createBaseServer, type AppServer } from "../api/create-base-server.js";
+import type {
+    ConversationSummaryJobPayload,
+    ThumbnailCaptureJobPayload,
+} from "./background-jobs.js";
 
 const OUTBOX_POLL_MS = 400;
 const OUTBOX_BATCH_SIZE = 50;
@@ -29,6 +33,8 @@ export interface WorkerRuntimeOptions {
     onExecuteOperation: (payload: WorkerJobPayload) => Promise<void>;
     onExecuteRestore: (payload: WorkerJobPayload) => Promise<void>;
     onReconcileSandboxes?: () => Promise<void>;
+    onUpdateConversationSummary?: (payload: ConversationSummaryJobPayload) => Promise<void>;
+    onCaptureThumbnail?: (payload: ThumbnailCaptureJobPayload) => Promise<void>;
 }
 
 export interface WorkerRuntimeHandle {
@@ -181,6 +187,61 @@ async function scanAndRecoverOperations(
     }
 }
 
+function extractSummaryPayload(job: Job): ConversationSummaryJobPayload | null {
+    const data = job.data as Partial<ConversationSummaryJobPayload> | undefined;
+    if (
+        typeof data?.projectPublicId !== "string" ||
+        typeof data?.conversationPublicId !== "string"
+    ) {
+        return null;
+    }
+    return {
+        projectPublicId: data.projectPublicId,
+        conversationPublicId: data.conversationPublicId,
+        versionId: typeof data.versionId === "string" ? data.versionId : undefined,
+    };
+}
+
+function extractThumbnailPayload(job: Job): ThumbnailCaptureJobPayload | null {
+    const data = job.data as Partial<ThumbnailCaptureJobPayload> | undefined;
+    if (typeof data?.projectPublicId !== "string" || typeof data?.versionPublicId !== "string") {
+        return null;
+    }
+    return {
+        projectPublicId: data.projectPublicId,
+        versionPublicId: data.versionPublicId,
+    };
+}
+
+async function dispatchBackgroundJob(options: WorkerRuntimeOptions, job: Job): Promise<void> {
+    if (job.name === "restore.queued") {
+        const payload = extractJobPayload(job);
+        if (!payload) {
+            options.logger.warn({ jobId: job.id }, "Skipping malformed restore job");
+            return;
+        }
+        await options.onExecuteRestore(payload);
+        return;
+    }
+    if (job.name === "conversation.summarize" && options.onUpdateConversationSummary) {
+        const payload = extractSummaryPayload(job);
+        if (!payload) {
+            options.logger.warn({ jobId: job.id }, "Skipping malformed conversation summary job");
+            return;
+        }
+        await options.onUpdateConversationSummary(payload);
+        return;
+    }
+    if (job.name === "version.thumbnail" && options.onCaptureThumbnail) {
+        const payload = extractThumbnailPayload(job);
+        if (!payload) {
+            options.logger.warn({ jobId: job.id }, "Skipping malformed thumbnail capture job");
+            return;
+        }
+        await options.onCaptureThumbnail(payload);
+    }
+}
+
 function createRuntimeWorkers(options: WorkerRuntimeOptions) {
     const { env, logger } = options;
     const agentConn = createBullConnection(env.REDIS_URL, logger);
@@ -207,15 +268,7 @@ function createRuntimeWorkers(options: WorkerRuntimeOptions) {
         bgConn,
         logger,
         async (job) => {
-            if (job.name !== "restore.queued") {
-                return;
-            }
-            const payload = extractJobPayload(job);
-            if (!payload) {
-                logger.warn({ jobId: job.id }, "Skipping malformed restore job");
-                return;
-            }
-            await options.onExecuteRestore(payload);
+            await dispatchBackgroundJob(options, job);
         },
     );
 

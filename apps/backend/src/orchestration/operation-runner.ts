@@ -1,48 +1,58 @@
 import { createHash } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
 import type { Logger } from "pino";
-import type { OperationStatus } from "@app-builder/contracts";
-import {
-    ModelGateway,
-    ProviderRequestError,
-    type UnifiedMessage,
-} from "../agents/model-gateway.js";
+import type { OperationPhase, OperationStatus } from "@app-builder/contracts";
+import { ModelGateway, type UnifiedMessage } from "../agents/model-gateway.js";
 import { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import type { BackendEnv } from "../config/env.js";
-import { appendOperationEvent } from "../domains/operations/operation-service.js";
+import { commitDeliveryCandidate } from "../domains/delivery/delivery-gate-service.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import { messages } from "../infrastructure/db/schema/index.js";
 import { commitFilesToRef, initBareRepo } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import {
     InMemorySandboxProvider,
     type SandboxProvider,
 } from "../infrastructure/sandbox/sandbox-provider.js";
+import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import {
     collectSandboxFiles,
     prepareSandboxWorkspace,
     runBuildAndVerify,
 } from "./build-verifier.js";
+import { assembleInitialContext, type LoopCompactionState } from "./context-assembly.js";
 import {
-    buildInitialMessages,
+    checkAndPauseForDeliveryApproval,
+    finalizeClarificationRequest,
+    finalizePlanApproval,
+    findReadyDeliveryCandidate,
+    handoffApprovedPlanToBuild,
+    loadAnsweredInteractions,
+    recordPostCommitArtifacts,
+} from "./delivery-approval-helper.js";
+import {
     loadOperationContext,
     loadWorkspaceSeedFiles,
     runModelToolLoop,
     type LoadedOpContext,
-    type LoopRunResult,
 } from "./operation-loop.js";
 import {
     appendAssistantMessage,
-    commitVerifiedBuildToVersion,
+    buildDefaultRuntimeManifest,
+    classifyOperationError,
     createDefaultModelGateway,
+    prepareVerifiedBuildCandidate,
+    recordOperationFailure,
     transitionOperationStatus,
 } from "./orchestration-helpers.js";
-import {
-    DEFAULT_LOCKED_PATHS,
-    persistPlanApprovalRecords,
-    type ToolExecutionContext,
-} from "./tool-executor.js";
+import { DEFAULT_LOCKED_PATHS, type ToolExecutionContext } from "./tool-executor.js";
+
+export interface HandoverCommitContext {
+    readonly projectId: bigint;
+    readonly projectPublicId: string;
+    readonly operationId: bigint;
+    readonly versionId: string;
+    readonly versionNumber: number;
+}
 
 export interface OperationRunnerDeps {
     readonly env: BackendEnv;
@@ -50,80 +60,28 @@ export interface OperationRunnerDeps {
     readonly logger: Logger;
     readonly sandboxProvider: SandboxProvider;
     readonly modelGateway?: ModelGateway;
+    readonly objectStore?: ObjectStore;
+    readonly onHandoverCommit?: (ctx: HandoverCommitContext) => Promise<void>;
 }
 
 const SKIP_STATUSES = new Set<string>(["paused", "waiting_for_user", "cancelling"]);
 const WORKSPACE_ROOT = "/workspace";
 
-async function emitPlanInteractionRequested(
-    deps: OperationRunnerDeps,
+function setOpRunningPhase(
+    db: AppDatabase,
     ctx: LoadedOpContext,
-    persisted: { interactionId: string; planArtifactId?: string },
-    summary: string,
-    criteria: readonly string[],
+    phase: OperationPhase,
+    markStarted = false,
 ): Promise<void> {
-    await deps.db.transaction(async (tx) => {
-        await appendOperationEvent(tx, {
-            projectId: ctx.project.id,
-            projectPublicId: ctx.project.publicId,
-            operationId: ctx.operation.id,
-            operationPublicId: ctx.operation.publicId,
-            eventType: "interaction.requested",
-            visibility: "user",
-            payload: {
-                operationId: ctx.operation.publicId,
-                interactionId: persisted.interactionId,
-                kind: "plan_approval",
-                blockingScope: "operation",
-                status: "pending",
-                promptPayload: {
-                    summary,
-                    acceptanceCriteria: criteria,
-                    artifactId: persisted.planArtifactId,
-                },
-            },
-        });
-    });
-}
-
-async function finalizePlanApproval(
-    deps: OperationRunnerDeps,
-    ctx: LoadedOpContext,
-    loopRes: LoopRunResult,
-): Promise<void> {
-    const summary = loopRes.finished?.summary || loopRes.finalText || "Plan ready for your review.";
-    const criteria = loopRes.finished?.acceptanceCriteria ?? [];
-    const persisted = loopRes.finished?.interactionId
-        ? {
-              interactionId: loopRes.finished.interactionId,
-              planArtifactId: loopRes.finished.planArtifactId,
-          }
-        : await persistPlanApprovalRecords(deps.db, {
-              projectId: ctx.project.id,
-              operationId: ctx.operation.id,
-              summary,
-              acceptanceCriteria: criteria,
-          });
-    await appendAssistantMessage(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        conversationId: ctx.conversation.id,
-        conversationPublicId: ctx.conversation.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        type: "plan_card",
-        content: summary,
-        metadata: { ...persisted, acceptanceCriteria: criteria },
-    });
-    await emitPlanInteractionRequested(deps, ctx, persisted, summary, criteria);
-    await transitionOperationStatus(deps.db, {
+    return transitionOperationStatus(db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         kind: ctx.operation.kind,
-        status: "waiting_for_user",
-        phase: "planning",
+        status: "running",
+        phase,
+        markStarted,
     });
 }
 
@@ -152,18 +110,8 @@ async function runPlanOperation(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
     gateway: ModelGateway,
-    history: readonly { role: string; content: string }[],
 ): Promise<void> {
-    await transitionOperationStatus(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        kind: ctx.operation.kind,
-        status: "running",
-        phase: "planning",
-        markStarted: !ctx.operation.startedAt,
-    });
+    await setOpRunningPhase(deps.db, ctx, "planning", !ctx.operation.startedAt);
     const memProvider = new InMemorySandboxProvider();
     const sbx = await memProvider.provision({
         name: `plan-${ctx.operation.publicId}`,
@@ -172,6 +120,7 @@ async function runPlanOperation(
     });
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
     await prepareSandboxWorkspace(memProvider, sbx.id, seed, WORKSPACE_ROOT);
+    const assembled = await assembleInitialContext(deps, ctx, "plan", "product_manager");
     const loopRes = await runModelToolLoop({
         db: deps.db,
         ctx,
@@ -180,8 +129,9 @@ async function runPlanOperation(
         mode: "plan",
         role: "product_manager",
         maxTurns: 8,
-        messagesList: buildInitialMessages(ctx, "plan", "product_manager", history),
+        messagesList: assembled.messagesList,
         breaker: new CircuitBreakerTracker(),
+        contextWindowTokens: assembled.contextWindowTokens,
     });
     if (loopRes.stopped) return;
     if (loopRes.abortErrorCode) {
@@ -189,7 +139,11 @@ async function runPlanOperation(
             errorCode: loopRes.abortErrorCode,
         });
     }
-    await finalizePlanApproval(deps, ctx, loopRes);
+    if (loopRes.finished?.kind === "clarification") {
+        await finalizeClarificationRequest(deps.db, ctx, loopRes);
+        return;
+    }
+    await finalizePlanApproval(deps.db, ctx, loopRes);
 }
 
 interface VerifyCycleResult {
@@ -199,26 +153,25 @@ interface VerifyCycleResult {
     readonly errorSummary?: string;
 }
 
-async function executeRepairRound(input: {
+interface RepairCycleInput {
     readonly deps: OperationRunnerDeps;
     readonly ctx: LoadedOpContext;
     readonly gateway: ModelGateway;
     readonly toolCtx: ToolExecutionContext;
     readonly messagesList: UnifiedMessage[];
     readonly breaker: CircuitBreakerTracker;
-    readonly round: number;
-    readonly maxRounds: number;
-    readonly errorLogs: string;
-}): Promise<boolean> {
-    await transitionOperationStatus(input.deps.db, {
-        projectId: input.ctx.project.id,
-        projectPublicId: input.ctx.project.publicId,
-        operationId: input.ctx.operation.id,
-        operationPublicId: input.ctx.operation.publicId,
-        kind: input.ctx.operation.kind,
-        status: "running",
-        phase: "repairing",
-    });
+    readonly contextWindowTokens: number;
+    readonly compactionState: LoopCompactionState;
+}
+
+async function executeRepairRound(
+    input: RepairCycleInput & {
+        readonly round: number;
+        readonly maxRounds: number;
+        readonly errorLogs: string;
+    },
+): Promise<boolean> {
+    await setOpRunningPhase(input.deps.db, input.ctx, "repairing");
     input.messagesList.push({
         role: "user",
         content: [
@@ -238,18 +191,13 @@ async function executeRepairRound(input: {
         maxTurns: 8,
         messagesList: input.messagesList,
         breaker: input.breaker,
+        contextWindowTokens: input.contextWindowTokens,
+        compactionState: input.compactionState,
     });
     return !repairRes.stopped;
 }
 
-async function runBuildAndRepairCycle(input: {
-    readonly deps: OperationRunnerDeps;
-    readonly ctx: LoadedOpContext;
-    readonly gateway: ModelGateway;
-    readonly toolCtx: ToolExecutionContext;
-    readonly messagesList: UnifiedMessage[];
-    readonly breaker: CircuitBreakerTracker;
-}): Promise<VerifyCycleResult> {
+async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCycleResult> {
     const startedAt = Date.now();
     const maxRounds = input.deps.env.AB_MAX_REPAIR_ROUNDS;
 
@@ -292,6 +240,44 @@ async function runBuildAndRepairCycle(input: {
     return { ok: false, durationMs: Date.now() - startedAt, errorCode: "BUILD_FAILED" };
 }
 
+async function finalizeCommittedCandidate(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+    candidateId: bigint,
+    summary: string,
+    deliveryVisibility: "keep_public" | "make_private",
+): Promise<void> {
+    const committed = await commitDeliveryCandidate(deps.db, {
+        projectId: ctx.project.id,
+        operationId: ctx.operation.id,
+        candidateId,
+        summary,
+        runtimeManifest: buildDefaultRuntimeManifest(),
+        deliveryVisibility,
+    });
+    if (deps.onHandoverCommit) {
+        await deps.onHandoverCommit({
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            versionId: committed.versionId,
+            versionNumber: committed.versionNumber,
+        });
+    }
+    await recordPostCommitArtifacts(deps.db, ctx, committed, summary);
+    await appendAssistantMessage(deps.db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        conversationId: ctx.conversation.id,
+        conversationPublicId: ctx.conversation.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        type: "delivery_result",
+        content: `${summary}\n\nVersion v${committed.versionNumber} is now ready.`,
+        metadata: { versionId: committed.versionId, versionNumber: committed.versionNumber },
+    });
+}
+
 async function commitSandboxBuildOutput(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
@@ -310,7 +296,7 @@ async function commitSandboxBuildOutput(
         message: summary.slice(0, 200),
         files: collected,
     });
-    const committed = await commitVerifiedBuildToVersion(deps.db, {
+    const prepared = await prepareVerifiedBuildCandidate(deps.db, {
         projectId: ctx.project.id,
         operationId: ctx.operation.id,
         repositoryId: ctx.repo.id,
@@ -322,17 +308,38 @@ async function commitSandboxBuildOutput(
         summary,
         buildDurationMs: durationMs,
     });
-    await appendAssistantMessage(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        conversationId: ctx.conversation.id,
-        conversationPublicId: ctx.conversation.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        type: "delivery_result",
-        content: `${summary}\n\nVersion v${committed.versionNumber} is now ready.`,
-        metadata: { versionId: committed.versionId, versionNumber: committed.versionNumber },
-    });
+    const paused = await checkAndPauseForDeliveryApproval(
+        deps.db,
+        ctx,
+        {
+            id: prepared.candidateId,
+            publicId: prepared.candidatePublicId,
+            commitOid: prepared.commitOid,
+            hadPublicConfirmationGate: prepared.hadPublicConfirmationGate,
+        },
+        summary,
+    );
+    if (paused) return;
+    await finalizeCommittedCandidate(deps, ctx, prepared.candidateId, summary, "keep_public");
+}
+
+async function verifyAndCommitSandboxBuild(
+    input: RepairCycleInput & { readonly summary: string },
+): Promise<void> {
+    const verifyOutcome = await runBuildAndRepairCycle(input);
+    if (!verifyOutcome.ok) {
+        if (!verifyOutcome.errorCode) return;
+        throw Object.assign(new Error(verifyOutcome.errorSummary ?? "Build verification failed"), {
+            errorCode: verifyOutcome.errorCode,
+        });
+    }
+    await commitSandboxBuildOutput(
+        input.deps,
+        input.ctx,
+        input.toolCtx.sandboxId,
+        input.summary,
+        verifyOutcome.durationMs,
+    );
 }
 
 async function runBuildInSandbox(
@@ -340,23 +347,34 @@ async function runBuildInSandbox(
     ctx: LoadedOpContext,
     gateway: ModelGateway,
     sandboxId: string,
-    history: readonly { role: string; content: string }[],
 ): Promise<void> {
+    const assembled = await assembleInitialContext(deps, ctx, "build", "engineer");
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
-    await prepareSandboxWorkspace(deps.sandboxProvider, sandboxId, seed, WORKSPACE_ROOT);
+    await prepareSandboxWorkspace(
+        deps.sandboxProvider,
+        sandboxId,
+        [...seed, ...assembled.webAssetFiles],
+        WORKSPACE_ROOT,
+    );
     const toolCtx = buildToolContext(deps, ctx, deps.sandboxProvider, sandboxId, "build");
-    const messagesList = buildInitialMessages(ctx, "build", "engineer", history);
     const breaker = new CircuitBreakerTracker({ maxRepairRounds: deps.env.AB_MAX_REPAIR_ROUNDS });
-    const loopRes = await runModelToolLoop({
-        db: deps.db,
+    const compactionState: LoopCompactionState = { compactions: 0 };
+    const shared = {
+        deps,
         ctx,
         gateway,
         toolCtx,
+        messagesList: assembled.messagesList,
+        breaker,
+        contextWindowTokens: assembled.contextWindowTokens,
+        compactionState,
+    };
+    const loopRes = await runModelToolLoop({
+        db: deps.db,
+        ...shared,
         mode: "build",
         role: "engineer",
         maxTurns: 15,
-        messagesList,
-        breaker,
     });
     if (loopRes.stopped) return;
     if (loopRes.abortErrorCode) {
@@ -364,40 +382,22 @@ async function runBuildInSandbox(
             errorCode: loopRes.abortErrorCode,
         });
     }
-    const verifyOutcome = await runBuildAndRepairCycle({
-        deps,
-        ctx,
-        gateway,
-        toolCtx,
-        messagesList,
-        breaker,
-    });
-    if (!verifyOutcome.ok) {
-        if (!verifyOutcome.errorCode) return;
-        throw Object.assign(new Error(verifyOutcome.errorSummary ?? "Build verification failed"), {
-            errorCode: verifyOutcome.errorCode,
-        });
+    if (loopRes.finished?.kind === "clarification") {
+        await finalizeClarificationRequest(deps.db, ctx, loopRes);
+        return;
     }
-    const summary = loopRes.finished?.summary || loopRes.finalText || "Build succeeded.";
-    await commitSandboxBuildOutput(deps, ctx, sandboxId, summary, verifyOutcome.durationMs);
+    await verifyAndCommitSandboxBuild({
+        ...shared,
+        summary: loopRes.finished?.summary || loopRes.finalText || "Build succeeded.",
+    });
 }
 
 async function runBuildOperation(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
     gateway: ModelGateway,
-    history: readonly { role: string; content: string }[],
 ): Promise<void> {
-    await transitionOperationStatus(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        kind: ctx.operation.kind,
-        status: "running",
-        phase: "building",
-        markStarted: !ctx.operation.startedAt,
-    });
+    await setOpRunningPhase(deps.db, ctx, "building", !ctx.operation.startedAt);
     const sandbox = await deps.sandboxProvider.provision({
         name: `build-${ctx.operation.publicId}`,
         kind: "build",
@@ -406,26 +406,12 @@ async function runBuildOperation(
         labels: { projectId: ctx.project.publicId, operationId: ctx.operation.publicId },
     });
     try {
-        await runBuildInSandbox(deps, ctx, gateway, sandbox.id, history);
+        await runBuildInSandbox(deps, ctx, gateway, sandbox.id);
     } finally {
         await deps.sandboxProvider.terminate(sandbox.id).catch((err) => {
             deps.logger.warn({ err, sandboxId: sandbox.id }, "Failed to terminate build sandbox");
         });
     }
-}
-
-function classifyOperationError(error: unknown): { errorCode: string; userMessage: string } {
-    if (error instanceof ProviderRequestError) {
-        return {
-            errorCode: error.operationErrorCode ?? "MODEL_UNAVAILABLE",
-            userMessage: `Model service unavailable: ${error.message}`,
-        };
-    }
-    const msg = error instanceof Error ? error.message : String(error);
-    if (error && typeof error === "object" && "errorCode" in error) {
-        return { errorCode: String((error as { errorCode: unknown }).errorCode), userMessage: msg };
-    }
-    return { errorCode: "INTERNAL_ERROR", userMessage: `Operation failed: ${msg}` };
 }
 
 async function handleOperationFailure(
@@ -443,28 +429,45 @@ async function handleOperationFailure(
         },
         "Agent operation failed",
     );
-    await transitionOperationStatus(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        kind: ctx.operation.kind,
-        status: "failed",
-        phase: null,
-        errorCode,
-        markFinished: true,
-    });
-    await appendAssistantMessage(deps.db, {
+    await recordOperationFailure(deps.db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
         conversationId: ctx.conversation.id,
         conversationPublicId: ctx.conversation.publicId,
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
-        type: "error_notice",
-        content: userMessage,
-        metadata: { errorCode },
+        kind: ctx.operation.kind,
+        errorCode,
+        userMessage,
     });
+}
+
+async function tryHandleInteractionResume(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+): Promise<boolean> {
+    const answered = await loadAnsweredInteractions(deps.db, ctx.operation.id);
+    if (ctx.operation.kind === "plan" && answered.some((i) => i.kind === "plan_approval")) {
+        await handoffApprovedPlanToBuild(deps.db, ctx);
+        return true;
+    }
+    const deliveryAns = answered.find(
+        (i) => i.kind === "delivery_confirmation" || i.kind === "delivery_approval",
+    );
+    if (ctx.operation.kind === "build" && deliveryAns) {
+        const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
+        if (ready) {
+            await setOpRunningPhase(deps.db, ctx, "delivering");
+            const decision = (deliveryAns.decisionPayload ?? {}) as Record<string, unknown>;
+            const visibility =
+                decision.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
+            const prompt = (deliveryAns.promptPayload ?? {}) as Record<string, unknown>;
+            const summary = String(prompt.summary ?? "Build delivery confirmed.");
+            await finalizeCommittedCandidate(deps, ctx, ready.id, summary, visibility);
+            return true;
+        }
+    }
+    return false;
 }
 
 export async function executeAgentOperation(
@@ -479,20 +482,13 @@ export async function executeAgentOperation(
     const status = ctx.operation.status as OperationStatus;
     if (isTerminalOperationStatus(status) || SKIP_STATUSES.has(status)) return;
 
-    const recentMessages = await deps.db
-        .select({ role: messages.role, content: messages.content })
-        .from(messages)
-        .where(eq(messages.conversationId, ctx.conversation.id))
-        .orderBy(desc(messages.sequence))
-        .limit(20);
-    const history = recentMessages.reverse();
     const gateway = deps.modelGateway ?? createDefaultModelGateway(deps.env);
-
     try {
+        if (await tryHandleInteractionResume(deps, ctx)) return;
         if (ctx.operation.kind === "plan") {
-            await runPlanOperation(deps, ctx, gateway, history);
+            await runPlanOperation(deps, ctx, gateway);
         } else {
-            await runBuildOperation(deps, ctx, gateway, history);
+            await runBuildOperation(deps, ctx, gateway);
         }
     } catch (error) {
         await handleOperationFailure(deps, ctx, error);
