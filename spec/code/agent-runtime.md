@@ -80,12 +80,12 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 
 | 控制项 | 推荐默认值 | 触发动作 |
 |---|---|---|
-| 相同 `(tool_name, canonical_args_hash)` 重复 | 3 次警告 / 4 次中止 | 第 3 次注入纠偏提示；第 4 次终止 Execution（`LOOP_DETECTED`） |
+| 相同 `(tool_name, canonical_args_hash)` 重复（自上次有效文件内容变更以来） | 3 次警告 / 4 次中止 | 有效文件变更后清零重复计数（重复写相同内容不算有效变更，不重置计数）；第 3 次注入纠偏提示；第 4 次终止 Execution（`LOOP_DETECTED`） |
 | 连续工具错误（无有效文件改动或方案切换） | 5 次 | 终止当前 Execution（`CONSECUTIVE_TOOL_ERRORS`） |
 | 同一 `blocking` 验收条件连续相同错误签名 | 连续 2 轮修复无改善 | 提前停止修复（`REPAIR_STALLED`） |
 | 单次 Build 最大自动修复轮次 | 3 轮 | 耗尽后 Operation 置 `failed`（`REPAIR_BUDGET_EXHAUSTED`），保留旧版，用户可按手动重试新建 Run |
-| 单次 Run 最大模型请求数 | Build 60 次 / Plan 15 次 | 超限优雅收口或置 `failed`（`BUDGET_EXCEEDED`） |
-| 单次 Execution 最大工具调用数 | 40 次 | 触发任务失败或阶段收口 |
+| 单次 Run 最大模型请求数 | Build 60 次（`AB_RUN_MAX_MODEL_REQUESTS_BUILD`）/ Plan 15 次（`AB_RUN_MAX_MODEL_REQUESTS_PLAN`） | 超限优雅收口或置 `failed`（`BUDGET_EXCEEDED`）；调整角色循环轮次时需同步核对总请求上限与修复轮次开销 |
+| 单次角色循环护栏组成 | 由模型对话轮次、无进展循环检测与连续工具错误熔断共同约束（无独立固定 40 次工具调用硬顶） | 按对应护栏触发动作收口 |
 | 单次角色循环最大模型对话轮次 | Plan 8 轮（`AB_PLAN_MAX_MODEL_TURNS`）/ Build 30 轮（`AB_BUILD_MAX_MODEL_TURNS`）/ 修复 8 轮（`AB_REPAIR_MAX_MODEL_TURNS`），同时受单次 Run 模型请求数上限约束 | 超限未结束任务按预算耗尽收口（`BUDGET_EXCEEDED`） |
 | 单次 Execution 最大墙钟时间（不含用户等待） | 600,000 ms（10 分钟） | 技术超时中断，保留已落盘成果 |
 | Worker 租约 TTL / 心跳周期 | 60,000 ms / 15,000 ms | Operation claim（`worker_id` / `worker_lease_expires_at`）与 Execution 租约协同校验；到期且无活租约后恢复对账，技术重跑按任务签名累计并受 Task `max_attempts` 约束 |

@@ -75,6 +75,8 @@ import {
     releaseFinishedWorkspaceCheckpoints,
     saveWorkspaceCheckpoint,
 } from "./workspace-checkpoint.js";
+import type { ModelRequestCeilings } from "./model-attempt-ledger.js";
+import { redactSensitiveToolText } from "./tool-executor.js";
 import type { ToolExecutionContext } from "./tool-executor.js";
 
 export interface HandoverCommitContext {
@@ -141,7 +143,13 @@ async function runPlanOperation(
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
     await prepareSandboxWorkspace(memProvider, sbx.id, seed, WORKSPACE_ROOT);
     const assembled = await assembleInitialContext(deps, ctx, "plan", "product_manager");
-    await maybeAppendArchitectBrief(deps.db, ctx, gateway, assembled.messagesList);
+    await maybeAppendArchitectBrief(
+        deps.db,
+        ctx,
+        gateway,
+        assembled.messagesList,
+        modelRequestCeilings(deps.env),
+    );
     const loopRes = await runTrackedRoleLoop(
         {
             role: "product_manager",
@@ -165,6 +173,7 @@ async function runPlanOperation(
             mode: "plan",
             role: "product_manager",
             maxTurns: deps.env.AB_PLAN_MAX_MODEL_TURNS,
+            requestCeilings: modelRequestCeilings(deps.env),
             messagesList: assembled.messagesList,
             breaker: new CircuitBreakerTracker(),
             contextWindowTokens: assembled.contextWindowTokens,
@@ -226,6 +235,7 @@ async function executeRepairRound(
             mode: "build",
             role: "engineer",
             maxTurns: input.deps.env.AB_REPAIR_MAX_MODEL_TURNS,
+            requestCeilings: modelRequestCeilings(input.deps.env),
             messagesList: input.messagesList,
             breaker: input.breaker,
             contextWindowTokens: input.contextWindowTokens,
@@ -241,9 +251,27 @@ async function executeRepairRound(
     ));
 }
 
+function modelRequestCeilings(env: BackendEnv): ModelRequestCeilings {
+    return { plan: env.AB_RUN_MAX_MODEL_REQUESTS_PLAN, build: env.AB_RUN_MAX_MODEL_REQUESTS_BUILD };
+}
+
+export function enrichRepairFailureWithFirstVerify(
+    error: unknown,
+    firstFailureLogs: string | undefined,
+): unknown {
+    if (!(error instanceof Error) || !firstFailureLogs) return error;
+    if (typeof (error as { errorCode?: unknown }).errorCode !== "string") return error;
+    const flat = redactSensitiveToolText(firstFailureLogs).replace(/\s+/g, " ").trim();
+    if (!flat) return error;
+    const reason = error.message.slice(0, 400);
+    error.message = `${reason}\nFirst QA verification failure (summary): ${flat.slice(0, 500)}`;
+    return error;
+}
+
 async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCycleResult> {
     const startedAt = Date.now();
     const maxRounds = input.deps.env.AB_MAX_REPAIR_ROUNDS;
+    let firstFailureLogs: string | undefined;
 
     for (let round = 0; round <= maxRounds; round += 1) {
         await setOpRunningPhase(input.deps.db, input.ctx, "verifying");
@@ -268,12 +296,18 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
         }
         const aborted = evaluateRepairAbort(input.breaker, verifyRes, elapsed);
         if (aborted) return aborted;
-        const continued = await executeRepairRound({
-            ...input,
-            round,
-            maxRounds,
-            errorLogs: verifyRes.errorSummary ?? verifyRes.buildLogs,
-        });
+        firstFailureLogs ??= verifyRes.errorSummary ?? verifyRes.buildLogs;
+        let continued: boolean;
+        try {
+            continued = await executeRepairRound({
+                ...input,
+                round,
+                maxRounds,
+                errorLogs: verifyRes.errorSummary ?? verifyRes.buildLogs,
+            });
+        } catch (err) {
+            throw enrichRepairFailureWithFirstVerify(err, firstFailureLogs);
+        }
         if (!continued) return { ok: false, durationMs: Date.now() - startedAt };
     }
     return { ok: false, durationMs: Date.now() - startedAt, errorCode: "BUILD_FAILED" };
@@ -459,7 +493,16 @@ async function runBuildInSandbox(
 ): Promise<void> {
     const assembled = await assembleInitialContext(deps, ctx, "build", "engineer");
     const briefOffset = assembled.messagesList.length;
-    if (await maybeAppendDesignerBrief(deps.db, ctx, gateway, assembled.messagesList)) {
+    if (
+        await maybeAppendDesignerBrief(
+            deps.db,
+            ctx,
+            gateway,
+            assembled.messagesList,
+            false,
+            modelRequestCeilings(deps.env),
+        )
+    ) {
         await setOpRunningPhase(deps.db, ctx, "implementing");
     }
     const briefMessages = assembled.messagesList.slice(briefOffset);
@@ -535,6 +578,7 @@ async function runBuildInSandbox(
             mode: "build",
             role: "engineer",
             maxTurns: deps.env.AB_BUILD_MAX_MODEL_TURNS,
+            requestCeilings: modelRequestCeilings(deps.env),
         },
     );
     if (await checkLoopHaltedOrClarified(deps.db, ctx, loopRes, "Build loop aborted")) return;

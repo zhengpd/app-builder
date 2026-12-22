@@ -104,6 +104,59 @@ describe("runtime-engine", () => {
         ).toMatchObject({ action: "require_reconciliation", canAutoReplay: false });
     });
 
+    it("resets loop repeat counts only on hadEffectiveProgress and keeps anti-bypass thresholds", () => {
+        const tracker = new CircuitBreakerTracker();
+        const runBuild = () =>
+            tracker.recordToolCall({
+                toolName: "sandbox_exec",
+                canonicalArgsHash: "build-cmd",
+                succeeded: true,
+            });
+
+        runBuild();
+        runBuild();
+        expect(runBuild()).toMatchObject({ decision: "warn", code: "LOOP_DETECTED" });
+
+        expect(
+            tracker.recordToolCall({
+                toolName: "fs_write_file",
+                canonicalArgsHash: "identical-write",
+                succeeded: true,
+                hadEffectiveProgress: false,
+            }).decision,
+        ).toBe("continue");
+        expect(runBuild()).toMatchObject({ decision: "abort", code: "LOOP_DETECTED" });
+
+        const progressTracker = new CircuitBreakerTracker();
+        const runCheck = () =>
+            progressTracker.recordToolCall({
+                toolName: "sandbox_exec",
+                canonicalArgsHash: "typecheck-cmd",
+                succeeded: true,
+            });
+        runCheck();
+        runCheck();
+        runCheck();
+        progressTracker.recordToolCall({
+            toolName: "fs_patch_file",
+            canonicalArgsHash: "real-change-1",
+            succeeded: true,
+            hadEffectiveProgress: true,
+        });
+        for (let i = 0; i < 3; i += 1) {
+            expect(runCheck()).toMatchObject({
+                decision: i === 2 ? "warn" : "continue",
+            });
+        }
+        progressTracker.recordToolCall({
+            toolName: "fs_write_file",
+            canonicalArgsHash: "real-change-2",
+            succeeded: true,
+            hadEffectiveProgress: true,
+        });
+        expect(runCheck().decision).toBe("continue");
+    });
+
     it("triggers LOOP_DETECTED, CONSECUTIVE_TOOL_ERRORS, REPAIR_STALLED, and REPAIR_BUDGET_EXHAUSTED", () => {
         const loopTracker = new CircuitBreakerTracker();
         expect(

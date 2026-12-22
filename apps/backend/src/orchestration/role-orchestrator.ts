@@ -21,7 +21,7 @@ import {
     renewExecutionLease,
 } from "./execution-fence.js";
 import { projectOperations } from "../infrastructure/db/schema/index.js";
-import { trackModelAttempt } from "./model-attempt-ledger.js";
+import { trackModelAttempt, type ModelRequestCeilings } from "./model-attempt-ledger.js";
 
 export interface RoleTaskSpec {
     readonly role: AgentRole;
@@ -305,6 +305,7 @@ async function completeAuxiliaryBrief(params: {
     readonly messages: UnifiedMessage[];
     readonly taskId: bigint;
     readonly executionId: bigint;
+    readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<string | null> {
     const res = await params.gateway.complete({
         purpose: params.purpose,
@@ -323,6 +324,7 @@ export async function runAuxiliaryRoleBrief(params: {
     readonly purpose: ModelPurpose;
     readonly title: string;
     readonly instruction: string;
+    readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<string | null> {
     const { db, ctx, gateway, role, purpose, title, instruction } = params;
     const prompt = assembleAgentPrompt({
@@ -357,6 +359,7 @@ export async function runAuxiliaryRoleBrief(params: {
                     messages,
                     taskId: handles.taskId,
                     executionId: handles.executionId,
+                    requestCeilings: params.requestCeilings,
                 });
             },
         );
@@ -381,6 +384,7 @@ export async function maybeAppendArchitectBrief(
     ctx: LoadedOpContext,
     gateway: ModelGateway,
     messagesList: UnifiedMessage[],
+    requestCeilings?: ModelRequestCeilings,
 ): Promise<void> {
     if (!shouldRunArchitect(ctx.userPrompt, Boolean(ctx.project.currentVersionId))) return;
     const brief = await runAuxiliaryRoleBrief({
@@ -391,6 +395,7 @@ export async function maybeAppendArchitectBrief(
         purpose: "planning",
         title: "Architecture & Data Contract Review",
         instruction: `Summarize data schema, auth boundaries, and high-impact risks in <=6 bullets for: ${ctx.userPrompt}`,
+        requestCeilings,
     });
     if (brief) {
         messagesList.push({
@@ -406,6 +411,7 @@ export async function maybeAppendDesignerBrief(
     gateway: ModelGateway,
     messagesList: UnifiedMessage[],
     hasStyleReference = false,
+    requestCeilings?: ModelRequestCeilings,
 ): Promise<boolean> {
     if (
         !shouldRunDesigner(ctx.userPrompt, Boolean(ctx.project.currentVersionId), hasStyleReference)
@@ -420,6 +426,7 @@ export async function maybeAppendDesignerBrief(
         purpose: "designVision",
         title: "UI Layout & Visual Constraints",
         instruction: `Provide concise light-mode UI layout, hierarchy, and responsive rules in <=6 bullets for: ${ctx.userPrompt}`,
+        requestCeilings,
     });
     if (brief) {
         messagesList.push({

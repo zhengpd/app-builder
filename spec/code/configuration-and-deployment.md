@@ -51,7 +51,7 @@ ${AB_DATA_ROOT}/
 | 独立密钥（严禁复用） | `AB_SESSION_SECRET`、`AB_RECOVERY_KDF_SECRET`、`AB_SHARE_CREDENTIAL_KEY_V1`、`AB_SHARE_CREDENTIAL_ACTIVE_VERSION`、`AB_PREVIEW_COOKIE_SECRET` | 是 | 分别用于平台会话、D8 两步恢复结果派生加密、D7 分享链接跨设备 AEAD 加密（带版本轮换）与预览子域短期 Cookie；须独立随机 ≥ 32 字节 |
 | 模型与路由 | `DEEPSEEK_API_KEY`、`AB_MODEL_ENDPOINTS_JSON`、`AB_MODEL_ROUTING_JSON` | 是 | DeepSeek 服务端凭据、端点能力/价格快照清单与 `ModelProfile` 用途路由配置（预留 `fallbackEndpointIds`） |
 | Sandbox | `AB_SANDBOX_PROVIDER`（`opensandbox` / `local-docker`）、`AB_OPENSANDBOX_URL`、`AB_OPENSANDBOX_TOKEN`、`AB_SANDBOX_IMAGE` | 是 | 沙箱适配器选择、管理端点、鉴权令牌与固定基础镜像摘要 |
-| 限流与预算 | `AB_RATE_LIMIT_SUBMIT_PER_MIN`、`AB_RATE_LIMIT_IP_PER_HOUR`、`AB_MAX_CONCURRENT_BUILDS`、`AB_DEFAULT_RUN_MAX_COST_USD`、`AB_MAX_REPAIR_ROUNDS`（`3`）、`AB_PLAN_MAX_MODEL_TURNS`（`8`）、`AB_BUILD_MAX_MODEL_TURNS`（`30`）、`AB_REPAIR_MAX_MODEL_TURNS`（`8`） | 否 | 匿名纯服务端多级频控、全局并发、默认单次 Run 成本预算、最大自动修复轮次与各角色循环模型对话轮次上限 |
+| 限流与预算 | `AB_RATE_LIMIT_SUBMIT_PER_MIN`、`AB_RATE_LIMIT_IP_PER_HOUR`、`AB_MAX_CONCURRENT_BUILDS`、`AB_DEFAULT_RUN_MAX_COST_USD`、`AB_MAX_REPAIR_ROUNDS`（`3`）、`AB_PLAN_MAX_MODEL_TURNS`（`8`）、`AB_BUILD_MAX_MODEL_TURNS`（`30`）、`AB_REPAIR_MAX_MODEL_TURNS`（`8`）、`AB_RUN_MAX_MODEL_REQUESTS_BUILD`（`60`）、`AB_RUN_MAX_MODEL_REQUESTS_PLAN`（`15`） | 否 | 匿名纯服务端多级频控、全局并发、默认单次 Run 成本预算、最大自动修复轮次、各角色循环模型对话轮次上限与单次 Run 模型请求数上限 |
 | 保留与配额 | `AB_SESSION_TTL_DAYS`（`90`）、`AB_APPROVAL_TTL_HOURS`（`24`）、`AB_DISK_MIN_FREE_MB`（`2048`）、`AB_APP_UPLOAD_MAX_FILE_MB`（`10`）、`AB_APP_UPLOAD_MAX_ENV_MB`（`200`） | 否 | 会话滑动期、审批卡有效期、磁盘保护水位与应用上传配额 |
 
 ## 4. 密钥轮换与本地开发约定

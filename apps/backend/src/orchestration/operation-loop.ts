@@ -43,11 +43,12 @@ import {
     type ContextEpochState,
 } from "./context-epoch.js";
 import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
-import { trackModelAttempt } from "./model-attempt-ledger.js";
+import { trackModelAttempt, type ModelRequestCeilings } from "./model-attempt-ledger.js";
 import {
     boundedToolOutput,
     buildToolSchemas,
     executeToolCall,
+    redactSensitiveToolText,
     type ToolExecutionContext,
     type ToolFinishedSignal,
 } from "./tool-executor.js";
@@ -294,15 +295,22 @@ function appendSkippedToolResults(
     }
 }
 
-function appendBatchWarnings(
-    messagesList: UnifiedMessage[],
-    warnings: readonly string[],
-): void {
+function appendBatchWarnings(messagesList: UnifiedMessage[], warnings: readonly string[]): void {
     if (warnings.length === 0) return;
     messagesList.push({
         role: "user",
         content: [{ type: "text", text: `Warning: ${warnings.join("\n")}` }],
     });
+}
+
+function formatLoopAbortReason(
+    reason: string | undefined,
+    call: AssembledToolCall,
+): string | undefined {
+    if (!reason || call.name !== "sandbox_exec") return reason;
+    const command = call.parsedArguments.command;
+    if (typeof command !== "string") return reason;
+    return `${reason} (command: ${JSON.stringify(redactSensitiveToolText(command).slice(0, 80))})`;
 }
 
 async function runToolBatch(
@@ -321,6 +329,7 @@ async function runToolBatch(
             toolName: call.name,
             canonicalArgsHash: argsHash,
             succeeded: res.ok,
+            hadEffectiveProgress: res.ok && res.effectiveProgress === true,
         });
         input.messagesList.push({
             role: "tool",
@@ -342,7 +351,7 @@ async function runToolBatch(
                       stopped: false,
                       finalText,
                       abortErrorCode: decision.code ?? "LOOP_DETECTED",
-                      abortReason: decision.reason,
+                      abortReason: formatLoopAbortReason(decision.reason, call),
                   };
         }
         if (decision.decision === "warn" && decision.reason) {
@@ -388,6 +397,7 @@ interface SingleTurnInput {
     readonly turn: number;
     readonly journal?: { scope: ContextEpochScope; state: ContextEpochState };
     readonly checkpointWorkspace?: () => Promise<void>;
+    readonly requestCeilings?: ModelRequestCeilings;
 }
 
 function measureTurn(input: SingleTurnInput) {
@@ -411,6 +421,7 @@ function completeTrackedTurn(input: SingleTurnInput, onTextDelta?: (delta: strin
             taskId: input.toolCtx.taskId,
             executionId: input.toolCtx.executionId,
             epochId: input.journal?.state.id,
+            requestCeilings: input.requestCeilings,
         }),
     });
 }
@@ -501,6 +512,7 @@ export async function runModelToolLoop(input: {
     readonly contextWindowTokens?: number;
     readonly compactionState?: LoopCompactionState;
     readonly saveWorkspace?: (executionId: bigint) => Promise<void>;
+    readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<LoopRunResult> {
     const tools = buildToolSchemas(input.mode, input.role);
     const purpose = input.mode === "plan" ? "planning" : "coding";
@@ -510,7 +522,14 @@ export async function runModelToolLoop(input: {
     const { taskId, executionId } = input.toolCtx;
     const scope =
         taskId !== undefined && executionId !== undefined
-            ? { db: input.db, ctx: input.ctx, gateway: input.gateway, taskId, executionId }
+            ? {
+                  db: input.db,
+                  ctx: input.ctx,
+                  gateway: input.gateway,
+                  taskId,
+                  executionId,
+                  requestCeilings: input.requestCeilings,
+              }
             : null;
     const journal = scope
         ? {

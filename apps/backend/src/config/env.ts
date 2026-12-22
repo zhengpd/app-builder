@@ -58,6 +58,8 @@ const backendEnvSchema = z.object({
     AB_PLAN_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(8),
     AB_BUILD_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(30),
     AB_REPAIR_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(8),
+    AB_RUN_MAX_MODEL_REQUESTS_BUILD: z.coerce.number().int().min(1).max(2000).default(60),
+    AB_RUN_MAX_MODEL_REQUESTS_PLAN: z.coerce.number().int().min(1).max(1000).default(15),
     AB_SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(90),
     AB_APPROVAL_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
     AB_DISK_MIN_FREE_MB: z.coerce.number().int().min(128).default(2048),

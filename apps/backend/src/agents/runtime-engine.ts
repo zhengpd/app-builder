@@ -293,6 +293,10 @@ export class CircuitBreakerTracker {
         readonly succeeded: boolean;
         readonly hadEffectiveProgress?: boolean;
     }): CircuitBreakerDecision {
+        // Identical rewrites must pass hadEffectiveProgress=false so they cannot reset repeat history.
+        if (input.hadEffectiveProgress) {
+            this.callCounts.clear();
+        }
         const key = `${input.toolName}:${input.canonicalArgsHash}`;
         const repeatCount = (this.callCounts.get(key) ?? 0) + 1;
         this.callCounts.set(key, repeatCount);

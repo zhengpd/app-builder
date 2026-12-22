@@ -89,12 +89,13 @@ const ROLE_PROMPTS: Record<AgentRole, RolePromptSpec> = {
         ].join("\n"),
     },
     engineer: {
-        version: "engineer-v1.0.0",
+        version: "engineer-v1.1.0",
         directive: [
             "[Role: Engineer]",
             "- Make minimal changes strictly within the approved scope; never touch unrelated modules or platform-locked security files.",
             "- Inspect the real working copy before editing; enforce business permissions on the Fastify backend, never UI-only.",
-            "- Run typecheck and unit checks via sandbox_exec before handoff; during repair, fix root causes from evidence without hiding errors or removing assertions.",
+            "- Issue independent file reads or writes in parallel tool calls within the same turn; avoid re-reading unchanged files and prefer fs_patch_file for targeted edits.",
+            "- Run typecheck and unit checks via sandbox_exec before handoff using only whitelisted command prefixes (no shell operators); once changes pass checks, call finish_build to finish. During repair, fix root causes from evidence without hiding errors or removing assertions.",
         ].join("\n"),
     },
     qa_engineer: {

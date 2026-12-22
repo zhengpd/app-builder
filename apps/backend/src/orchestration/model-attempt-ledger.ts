@@ -20,6 +20,16 @@ import type { LoadedOpContext } from "./operation-loop.js";
 type AttemptTracker = NonNullable<ModelCompletionRequest["trackAttempt"]>;
 type AttemptSettlement = Awaited<ReturnType<AttemptTracker>>;
 
+export interface ModelRequestCeilings {
+    readonly plan: number;
+    readonly build: number;
+}
+
+export const DEFAULT_MODEL_REQUEST_CEILINGS: ModelRequestCeilings = {
+    plan: 15,
+    build: 60,
+};
+
 interface AttemptScope {
     readonly db: AppDatabase;
     readonly ctx: LoadedOpContext;
@@ -27,6 +37,7 @@ interface AttemptScope {
     readonly taskId?: bigint;
     readonly executionId?: bigint;
     readonly epochId?: bigint;
+    readonly requestCeilings?: ModelRequestCeilings;
 }
 
 function ensureRunBudget(
@@ -34,8 +45,9 @@ function ensureRunBudget(
     kind: string,
     used: { count: number; total: string } | undefined,
     reserved: string,
+    ceilings: ModelRequestCeilings = DEFAULT_MODEL_REQUEST_CEILINGS,
 ) {
-    const ceiling = kind === "plan" ? 15 : 60;
+    const ceiling = kind === "plan" ? ceilings.plan : ceilings.build;
     if (
         (used?.count ?? 0) >= ceiling ||
         (typeof cap === "number" && Number(used?.total ?? "0") + Number(reserved) > cap)
@@ -95,6 +107,7 @@ export function trackModelAttempt(scope: AttemptScope): AttemptTracker {
                 operation.kind,
                 used,
                 reserved,
+                scope.requestCeilings,
             );
             const [request] = await tx
                 .insert(modelRequests)

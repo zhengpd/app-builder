@@ -34,6 +34,8 @@ import {
 } from "./tool-executor.js";
 import { shouldRunArchitect, shouldRunDesigner } from "./role-orchestrator.js";
 import { sanitizeToolArgs } from "./tool-persistence.js";
+import { classifyOperationError } from "./orchestration-helpers.js";
+import { enrichRepairFailureWithFirstVerify } from "./operation-runner.js";
 
 function createTestToolContext(
     provider: InMemorySandboxProvider,
@@ -202,6 +204,18 @@ describe("tool-executor", () => {
             arguments: { command: "rm -rf /" },
         });
         expect(rejected.ok).toBe(false);
+        expect(rejected.output).toContain("not in the allowed command whitelist");
+        expect(rejected.output).toContain("npm run typecheck");
+        expect(rejected.output).toContain("pnpm build");
+
+        for (const bad of ["ls && npm run build", "cat package.json | sh", "node -e 1; ls"]) {
+            const metacharRes = await executeToolCall(ctx, {
+                name: "sandbox_exec",
+                arguments: { command: bad },
+            });
+            expect(metacharRes.ok).toBe(false);
+            expect(metacharRes.output).toContain("Allowed prefixes:");
+        }
 
         const allowed = await executeToolCall(ctx, {
             name: "sandbox_exec",
@@ -641,5 +655,73 @@ describe("orchestration closure helpers", () => {
         expect(shouldRunDesigner("重新设计首页卡片配色和响应式布局", true, false)).toBe(true);
         expect(shouldRunDesigner("按参考图调整页面", true, true)).toBe(true);
         expect(shouldRunDesigner("简单问候网页", false, false)).toBe(true);
+    });
+});
+
+describe("execution loop progress and diagnostics", () => {
+    it("marks effectiveProgress only for real file content changes", async () => {
+        const provider = new InMemorySandboxProvider();
+        const sbx = await provider.provision({
+            name: "t-progress",
+            kind: "build",
+            image: "node:22",
+        });
+        const ctx = createTestToolContext(provider, sbx.id);
+
+        const firstWrite = await executeToolCall(ctx, {
+            name: "fs_write_file",
+            arguments: { path: "src/note.ts", content: "export const n = 1;\n" },
+        });
+        expect(firstWrite).toMatchObject({ ok: true, effectiveProgress: true });
+
+        const sameWrite = await executeToolCall(ctx, {
+            name: "fs_write_file",
+            arguments: { path: "src/note.ts", content: "export const n = 1;\n" },
+        });
+        expect(sameWrite).toMatchObject({ ok: true, effectiveProgress: false });
+
+        const noopPatch = await executeToolCall(ctx, {
+            name: "fs_patch_file",
+            arguments: { path: "src/note.ts", target: "n = 1", replacement: "n = 1" },
+        });
+        expect(noopPatch).toMatchObject({ ok: true, effectiveProgress: false });
+
+        const realPatch = await executeToolCall(ctx, {
+            name: "fs_patch_file",
+            arguments: { path: "src/note.ts", target: "n = 1", replacement: "n = 2" },
+        });
+        expect(realPatch).toMatchObject({ ok: true, effectiveProgress: true });
+
+        const delMissing = await executeToolCall(ctx, {
+            name: "fs_delete_file",
+            arguments: { path: "src/missing.ts" },
+        });
+        expect(delMissing).toMatchObject({ ok: true, effectiveProgress: false });
+
+        const delExisting = await executeToolCall(ctx, {
+            name: "fs_delete_file",
+            arguments: { path: "src/note.ts" },
+        });
+        expect(delExisting).toMatchObject({ ok: true, effectiveProgress: true });
+    });
+
+    it("appends redacted first QA verification logs to loop failure detail without touching other errors", () => {
+        const loopError = Object.assign(
+            new Error("Tool 'sandbox_exec' repeated 4 times with identical arguments."),
+            { errorCode: "LOOP_DETECTED" },
+        );
+        const enriched = enrichRepairFailureWithFirstVerify(
+            loopError,
+            `health check failed\napi_token=super-secret-value\n${"x".repeat(3000)}`,
+        ) as Error;
+        const detail = classifyOperationError(enriched).detail ?? "";
+        expect(detail).toContain("First QA verification failure (summary):");
+        expect(detail).toContain("health check failed");
+        expect(detail).not.toContain("super-secret-value");
+        expect(detail.length).toBeLessThanOrEqual(1000);
+
+        const infraError = new Error("execution lease lost");
+        expect(enrichRepairFailureWithFirstVerify(infraError, "first fail")).toBe(infraError);
+        expect(infraError.message).toBe("execution lease lost");
     });
 });

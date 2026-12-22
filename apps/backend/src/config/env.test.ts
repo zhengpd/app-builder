@@ -21,6 +21,8 @@ describe("backend env loader", () => {
         expect(env.AB_PLAN_MAX_MODEL_TURNS).toBe(8);
         expect(env.AB_BUILD_MAX_MODEL_TURNS).toBe(30);
         expect(env.AB_REPAIR_MAX_MODEL_TURNS).toBe(8);
+        expect(env.AB_RUN_MAX_MODEL_REQUESTS_BUILD).toBe(60);
+        expect(env.AB_RUN_MAX_MODEL_REQUESTS_PLAN).toBe(15);
     });
 
     it("coerces custom model turn budgets from environment strings", () => {
@@ -28,10 +30,16 @@ describe("backend env loader", () => {
             AB_PLAN_MAX_MODEL_TURNS: "12",
             AB_BUILD_MAX_MODEL_TURNS: "40",
             AB_REPAIR_MAX_MODEL_TURNS: "10",
+            AB_RUN_MAX_MODEL_REQUESTS_BUILD: "90",
+            AB_RUN_MAX_MODEL_REQUESTS_PLAN: "25",
         });
         expect(env.AB_PLAN_MAX_MODEL_TURNS).toBe(12);
         expect(env.AB_BUILD_MAX_MODEL_TURNS).toBe(40);
         expect(env.AB_REPAIR_MAX_MODEL_TURNS).toBe(10);
+        expect(env.AB_RUN_MAX_MODEL_REQUESTS_BUILD).toBe(90);
+        expect(env.AB_RUN_MAX_MODEL_REQUESTS_PLAN).toBe(25);
+        expect(() => loadBackendEnv({ AB_RUN_MAX_MODEL_REQUESTS_BUILD: "0" })).toThrow();
+        expect(() => loadBackendEnv({ AB_RUN_MAX_MODEL_REQUESTS_PLAN: "0" })).toThrow();
     });
 
     it("rejects reused secrets across security boundaries", () => {

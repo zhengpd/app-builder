@@ -80,6 +80,7 @@ export interface ToolFinishedSignal {
 export interface ToolExecutionResult {
     readonly ok: boolean;
     readonly output: string;
+    readonly effectiveProgress?: boolean;
     readonly finished?: ToolFinishedSignal;
 }
 
@@ -152,6 +153,17 @@ async function readWorkspaceFile(ctx: ToolExecutionContext, absPath: string): Pr
         throw new Error(res.stderr || `Failed to read ${absPath}`);
     }
     return res.stdout;
+}
+
+async function tryReadWorkspaceFile(
+    ctx: ToolExecutionContext,
+    absPath: string,
+): Promise<string | undefined> {
+    try {
+        return await readWorkspaceFile(ctx, absPath);
+    } catch {
+        return undefined;
+    }
 }
 
 async function writeWorkspaceFile(
@@ -279,8 +291,13 @@ async function handleFsWriteFile(
         };
     }
     const content = typeof args.content === "string" ? args.content : "";
+    const before = await tryReadWorkspaceFile(ctx, resolved.absPath);
     await writeWorkspaceFile(ctx, resolved.absPath, content);
-    return { ok: true, output: `Wrote ${resolved.relPath} (${content.length} bytes).` };
+    return {
+        ok: true,
+        output: `Wrote ${resolved.relPath} (${content.length} bytes).`,
+        effectiveProgress: before !== content,
+    };
 }
 
 async function handleFsPatchFile(
@@ -303,8 +320,13 @@ async function handleFsPatchFile(
         if (!current.includes(target)) {
             return { ok: false, output: `Target snippet not found in ${resolved.relPath}.` };
         }
-        await writeWorkspaceFile(ctx, resolved.absPath, current.replace(target, replacement));
-        return { ok: true, output: `Patched ${resolved.relPath}.` };
+        const next = current.replace(target, replacement);
+        await writeWorkspaceFile(ctx, resolved.absPath, next);
+        return {
+            ok: true,
+            output: `Patched ${resolved.relPath}.`,
+            effectiveProgress: next !== current,
+        };
     } catch (error) {
         return { ok: false, output: error instanceof Error ? error.message : String(error) };
     }
@@ -322,6 +344,7 @@ async function handleFsDeleteFile(
             output: `File '${resolved.relPath}' is a platform-locked template file and cannot be deleted.`,
         };
     }
+    const before = await tryReadWorkspaceFile(ctx, resolved.absPath);
     if (ctx.sandboxProvider.deleteFiles) {
         await ctx.sandboxProvider.deleteFiles(ctx.sandboxId, [resolved.absPath]);
     } else {
@@ -329,7 +352,11 @@ async function handleFsDeleteFile(
             cwd: ctx.workspaceRoot,
         });
     }
-    return { ok: true, output: `Deleted ${resolved.relPath}.` };
+    return {
+        ok: true,
+        output: `Deleted ${resolved.relPath}.`,
+        effectiveProgress: before !== undefined,
+    };
 }
 
 async function handleSandboxExec(
@@ -338,7 +365,10 @@ async function handleSandboxExec(
 ): Promise<ToolExecutionResult> {
     const tokens = parseWhitelistedCommand(String(args.command ?? ""));
     if (!tokens) {
-        return { ok: false, output: "Command rejected: not in the allowed command whitelist." };
+        return {
+            ok: false,
+            output: `Command rejected: not in the allowed command whitelist. Allowed prefixes: ${ALLOWED_EXEC_PREFIXES.map((p) => p.join(" ")).join(", ")}. Shell operators (&&, |, >, ;, $) are forbidden. Use repo_read_file or repo_list_files to read files.`,
+        };
     }
     const res = await ctx.sandboxProvider.exec(ctx.sandboxId, tokens, {
         cwd: ctx.workspaceRoot,

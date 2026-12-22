@@ -22,7 +22,7 @@ import {
     projectOperations,
     operationCheckpoints,
 } from "../infrastructure/db/schema/index.js";
-import { trackModelAttempt } from "./model-attempt-ledger.js";
+import { trackModelAttempt, type ModelRequestCeilings } from "./model-attempt-ledger.js";
 import type { LoadedOpContext } from "./operation-loop.js";
 import { redactSensitiveToolText } from "./tool-persistence.js";
 
@@ -43,6 +43,7 @@ export interface ContextEpochScope {
     readonly taskId: bigint;
     readonly executionId: bigint;
     readonly gateway: ModelGateway;
+    readonly requestCeilings?: ModelRequestCeilings;
 }
 
 type RequestView = Pick<ModelCompletionRequest, "messages" | "purpose" | "tools">;
