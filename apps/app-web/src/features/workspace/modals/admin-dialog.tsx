@@ -11,6 +11,7 @@ import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { errorCode } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 
 type AdminRequest = { email: string; password: string } | { newPassword: string; confirmed: true };
 
@@ -20,7 +21,7 @@ function useAdminAction(projectId: string, reset: boolean, onClose: () => void) 
     const path = `/api/v1/projects/${encodeURIComponent(projectId)}/app-admin/${reset ? "reset" : "bootstrap"}`;
     return useMutation({
         mutationFn: async (body: AdminRequest) => {
-            key.current ??= crypto.randomUUID();
+            key.current ??= randomUuid();
             return (
                 await apiRequest(path, {
                     method: "POST",

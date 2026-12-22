@@ -13,6 +13,7 @@ import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { errorCode } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 
 type ShareCommand =
     | { kind: "create"; expiresIn: ShareExpiryPreset }
@@ -84,7 +85,7 @@ function useShareDialog(projectId: string, versionId: string) {
         mutationFn: (command: ShareCommand) => {
             const payload = JSON.stringify(command);
             if (retry.current?.command !== payload) {
-                retry.current = { command: payload, key: crypto.randomUUID() };
+                retry.current = { command: payload, key: randomUuid() };
             }
             return executeShareCommand(state.path, versionId, command, retry.current.key);
         },

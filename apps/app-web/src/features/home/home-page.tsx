@@ -9,6 +9,7 @@ import {
 import { apiRequest } from "../../lib/api-client.js";
 import { errorCode } from "../../lib/error-messages.js";
 import { useRateLimit } from "../../lib/use-rate-limit.js";
+import { randomUuid } from "../../lib/uuid.js";
 import { RecoveryCodeEntry } from "./recovery-code-entry.js";
 import { ProjectLibrary } from "./project-library.js";
 import { useSession } from "../session/session-context.js";
@@ -73,7 +74,7 @@ function useProjectSubmit() {
         try {
             const payload = JSON.stringify(validated.data);
             if (retry.current?.payload !== payload) {
-                retry.current = { payload, key: crypto.randomUUID() };
+                retry.current = { payload, key: randomUuid() };
             }
             const { data } = await apiRequest<{ projectId: string }>("/api/v1/projects/submit", {
                 method: "POST",

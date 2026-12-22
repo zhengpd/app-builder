@@ -9,6 +9,7 @@ import { Button } from "../../../components/ui/button.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { errorCode } from "../../../lib/error-messages.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
 import {
     useVisualEditChannel,
@@ -108,7 +109,7 @@ function useScreenshotUpload(
     onUploaded: () => void,
 ) {
     const { t } = useI18n();
-    const key = useRef(crypto.randomUUID());
+    const key = useRef(randomUuid());
     const [pending, setPending] = useState(false);
     const [error, setError] = useState<string | null>(null);
     async function submit() {

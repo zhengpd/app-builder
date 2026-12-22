@@ -15,6 +15,7 @@ import { apiRequest } from "../../../lib/api-client.js";
 import { apiDownload } from "../../../lib/api-transfer.js";
 import { errorCode } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import { useSession } from "../../session/session-context.js";
 import { AdminDialog } from "../modals/admin-dialog.js";
 import { ShareDialog } from "../modals/share-dialog.js";
@@ -31,7 +32,7 @@ interface ProjectContext {
 function useProjectAction({ snapshot, versionId }: ProjectContext, close: () => void) {
     const client = useQueryClient();
     const navigate = useNavigate();
-    const key = useRef(crypto.randomUUID());
+    const key = useRef(randomUuid());
     const url = `/api/v1/projects/${encodeURIComponent(snapshot.id)}`;
     return useMutation({
         mutationFn: async ({ action, name }: { action: ProjectAction; name?: string }) => {

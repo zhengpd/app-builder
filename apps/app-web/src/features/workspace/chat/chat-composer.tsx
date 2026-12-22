@@ -13,6 +13,7 @@ import { SegmentedControl } from "../../../components/ui/tabs.js";
 import { AttachmentTray } from "../../../components/attachments/attachment-tray.js";
 import { useDraft } from "../../../stores/draft-store.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import { projectChatPath } from "./chat-data.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
 import type { ChatMutation } from "./chat-mutations.js";
@@ -41,7 +42,7 @@ function useSubmissionId() {
     const get = (payload: unknown) => {
         const fingerprint = JSON.stringify(payload);
         if (sendKey.current?.fingerprint !== fingerprint) {
-            sendKey.current = { fingerprint, id: crypto.randomUUID() };
+            sendKey.current = { fingerprint, id: randomUuid() };
         }
         return sendKey.current.id;
     };

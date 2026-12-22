@@ -7,6 +7,7 @@ import { Modal } from "../../../components/ui/modal.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { errorCode } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import { workspaceProjectPath } from "./version-queries.js";
 
 function useRestoreVersion(
@@ -26,7 +27,7 @@ function useRestoreVersion(
         setSaving(true);
         setError(null);
         try {
-            key.current ??= crypto.randomUUID();
+            key.current ??= randomUuid();
             await apiRequest(`${workspaceProjectPath(projectId)}/restores`, {
                 method: "POST",
                 body: createRestoreRequestSchema.parse({

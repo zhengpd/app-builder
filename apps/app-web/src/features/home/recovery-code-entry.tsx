@@ -8,6 +8,7 @@ import { Popover } from "../../components/ui/popover.js";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
 import { errorCode } from "../../lib/error-messages.js";
+import { randomUuid } from "../../lib/uuid.js";
 import { useSession } from "../session/session-context.js";
 
 function useRecoveryCode() {
@@ -23,7 +24,7 @@ function useRecoveryCode() {
         setBusy(true);
         setFailure(null);
         try {
-            key.current ??= crypto.randomUUID();
+            key.current ??= randomUuid();
             const { data } = await apiRequest("/api/v1/workspace/recovery-code", {
                 method: "POST",
                 idempotencyKey: key.current,

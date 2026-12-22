@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { randomUuid } from "../../../lib/uuid.js";
 import type { visualEditRefSchema } from "@app-builder/contracts";
 
 export type LocatedElement = ReturnType<typeof visualEditRefSchema.parse>;
@@ -63,7 +64,7 @@ interface ChannelOptions {
 export function useVisualEditChannel({ iframe, origin, previewId, onLocate }: ChannelOptions) {
     const [mode, setMode] = useState(false);
     const [capture, setCapture] = useState<CaptureResult | null>(null);
-    const nonce = useRef(crypto.randomUUID());
+    const nonce = useRef(randomUuid());
     const requested = useRef(false);
     const modeEnabled = useRef(false);
     useEffect(() => {

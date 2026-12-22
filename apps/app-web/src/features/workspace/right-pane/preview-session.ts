@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { previewDetailResponseSchema, previewSessionResponseSchema } from "@app-builder/contracts";
 import { apiRequest } from "../../../lib/api-client.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import { workspaceProjectPath, type VersionRef } from "./version-queries.js";
 
 function previewRequest(version: VersionRef, currentVersionId: string | null) {
@@ -70,7 +71,7 @@ export function usePreviewSession(
         queryKey: [...queryKeys.project(projectId), "preview-session", requested, generation],
         queryFn: async ({ signal }) => {
             if (requestKey.current?.generation !== generation) {
-                requestKey.current = { generation, id: crypto.randomUUID() };
+                requestKey.current = { generation, id: randomUuid() };
             }
             return (
                 await apiRequest(`${projectPath}/previews/session`, {

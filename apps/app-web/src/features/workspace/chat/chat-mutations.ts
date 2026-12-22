@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, apiRequest } from "../../../lib/api-client.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 
 interface ChatRequest {
     path: string;
@@ -23,7 +24,7 @@ export function useChatMutation(projectId: string) {
         setBusy(true);
         setError(null);
         const fingerprint = JSON.stringify([path, method, body, key]);
-        const token = key ?? outstandingKeys.current.get(fingerprint) ?? crypto.randomUUID();
+        const token = key ?? outstandingKeys.current.get(fingerprint) ?? randomUuid();
         outstandingKeys.current.set(fingerprint, token);
         try {
             const result = await apiRequest<T>(path, { method, body, idempotencyKey: token });

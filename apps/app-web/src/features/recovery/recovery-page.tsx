@@ -7,6 +7,7 @@ import {
 } from "@app-builder/contracts";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { ApiClientError, apiRequest } from "../../lib/api-client.js";
+import { randomUuid } from "../../lib/uuid.js";
 import { useSession } from "../session/session-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
@@ -215,7 +216,7 @@ async function runInitiateRecovery(
             idempotencyKey,
             schema: recoveryInitiateResponseSchema,
         });
-        state.setAttempt({ ...res.data, confirmationKey: crypto.randomUUID() });
+        state.setAttempt({ ...res.data, confirmationKey: randomUuid() });
         state.setStage("step2");
     } catch (err) {
         const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
@@ -423,7 +424,7 @@ function useRecoveryFlow() {
     function verify(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (submitting) return;
-        initiateKey.current ??= crypto.randomUUID();
+        initiateKey.current ??= randomUuid();
         void runInitiateRecovery(stateBag, t.errors, oldCode, initiateKey.current);
     }
 

@@ -5,6 +5,7 @@ import type { TranslationBundle } from "../../i18n/index.js";
 import { apiRequestWithProgress } from "../../lib/api-transfer.js";
 import { errorMessage } from "../../lib/error-messages.js";
 import { cn } from "../../lib/cn.js";
+import { randomUuid } from "../../lib/uuid.js";
 import { Select } from "../ui/select.js";
 
 export type AttachmentUsageKind = "style_reference" | "web_asset" | "issue_screenshot";
@@ -92,7 +93,7 @@ async function uploadAsset(
 function createPendingItems(files: readonly File[], room: number): PendingItem[] {
     return files.slice(0, Math.max(0, room)).map((file) => {
         return {
-            localId: crypto.randomUUID(),
+            localId: randomUuid(),
             file,
             usageKind: defaultUsageFor(file),
             status: "reading",

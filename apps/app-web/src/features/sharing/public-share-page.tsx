@@ -7,6 +7,7 @@ import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
 import { errorCode } from "../../lib/error-messages.js";
 import { queryKeys } from "../../lib/query-keys.js";
+import { randomUuid } from "../../lib/uuid.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { EmptyState } from "../../components/ui/empty-state.js";
@@ -38,7 +39,7 @@ function usePublicShare(shareToken: string) {
         setFailure(null);
         try {
             if (retry.current?.version !== version) {
-                retry.current = { version, key: crypto.randomUUID() };
+                retry.current = { version, key: randomUuid() };
             }
             const { data } = await apiRequest<{ projectId: string }>(`${path}/remix`, {
                 method: "POST",
