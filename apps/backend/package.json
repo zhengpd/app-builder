@@ -1,0 +1,29 @@
+{
+    "name": "@app-builder/backend",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev:api": "tsx watch src/entrypoints/api.ts",
+        "dev:preview-proxy": "tsx watch src/entrypoints/preview-proxy.ts",
+        "dev:worker": "tsx watch src/entrypoints/worker.ts",
+        "typecheck": "tsc --noEmit",
+        "build": "tsc -p tsconfig.json"
+    },
+    "dependencies": {
+        "@app-builder/contracts": "workspace:*",
+        "bullmq": "^5.49.2",
+        "drizzle-orm": "^0.41.0",
+        "fastify": "^5.3.2",
+        "ioredis": "^5.6.1",
+        "nanoid": "^5.1.5",
+        "pg": "^8.15.6",
+        "pino": "^9.6.0",
+        "zod": "^3.24.2"
+    },
+    "devDependencies": {
+        "@types/pg": "^8.11.14",
+        "drizzle-kit": "^0.30.6",
+        "tsx": "^4.19.4"
+    }
+}

@@ -1,0 +1,97 @@
+import { z } from "zod";
+
+const DEV_SECRET_PREFIX = "dev-only-";
+
+function isValidJson(raw: string): boolean {
+    try {
+        JSON.parse(raw);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const jsonStringSchema = (fallback: string) =>
+    z.string().default(fallback).refine(isValidJson, "Must be valid JSON");
+
+const backendEnvSchema = z.object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    AB_APP_ORIGIN: z.string().url().default("http://localhost:5173"),
+    AB_PREVIEW_BASE_DOMAIN: z.string().min(1).default("localhost"),
+    AB_DATA_ROOT: z.string().min(1).default("./tmp/app-builder-data"),
+    AB_API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    AB_PREVIEW_PROXY_PORT: z.coerce.number().int().min(1).max(65535).default(4100),
+    AB_WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4200),
+    DATABASE_URL: z
+        .string()
+        .min(1)
+        .default("postgres://app_builder:app_builder@127.0.0.1:5432/app_builder"),
+    REDIS_URL: z.string().min(1).default("redis://127.0.0.1:6379"),
+    AB_SESSION_SECRET: z.string().min(32).default("dev-only-session-secret-change-me-32bytes-min"),
+    AB_RECOVERY_KDF_SECRET: z
+        .string()
+        .min(32)
+        .default("dev-only-recovery-kdf-secret-change-me-32b"),
+    AB_SHARE_CREDENTIAL_KEY_V1: z
+        .string()
+        .min(32)
+        .default("dev-only-share-credential-key-v1-32bytes"),
+    AB_SHARE_CREDENTIAL_ACTIVE_VERSION: z.string().min(1).default("v1"),
+    AB_PREVIEW_COOKIE_SECRET: z
+        .string()
+        .min(32)
+        .default("dev-only-preview-cookie-secret-change-32b"),
+    DEEPSEEK_API_KEY: z.string().default(""),
+    AB_MODEL_ENDPOINTS_JSON: jsonStringSchema("[]"),
+    AB_MODEL_ROUTING_JSON: jsonStringSchema("{}"),
+    AB_SANDBOX_PROVIDER: z.enum(["opensandbox", "local-docker"]).default("local-docker"),
+    AB_OPENSANDBOX_URL: z.string().url().default("http://127.0.0.1:8080"),
+    AB_OPENSANDBOX_TOKEN: z.string().default(""),
+    AB_SANDBOX_IMAGE: z.string().min(1).default("node:22-bookworm-slim"),
+    AB_RATE_LIMIT_SUBMIT_PER_MIN: z.coerce.number().int().min(1).default(10),
+    AB_RATE_LIMIT_IP_PER_HOUR: z.coerce.number().int().min(1).default(60),
+    AB_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).default(4),
+    AB_DEFAULT_RUN_MAX_COST_USD: z.coerce.number().positive().default(2.0),
+    AB_MAX_REPAIR_ROUNDS: z.coerce.number().int().min(1).max(10).default(3),
+    AB_SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+    AB_APPROVAL_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+    AB_DISK_MIN_FREE_MB: z.coerce.number().int().min(128).default(2048),
+    AB_APP_UPLOAD_MAX_FILE_MB: z.coerce.number().int().min(1).default(10),
+    AB_APP_UPLOAD_MAX_ENV_MB: z.coerce.number().int().min(10).default(200),
+});
+
+export type BackendEnv = z.infer<typeof backendEnvSchema>;
+
+const SECRET_KEYS = [
+    "AB_SESSION_SECRET",
+    "AB_RECOVERY_KDF_SECRET",
+    "AB_SHARE_CREDENTIAL_KEY_V1",
+    "AB_PREVIEW_COOKIE_SECRET",
+] as const;
+
+function assertProductionSecurity(parsed: BackendEnv, source: NodeJS.ProcessEnv): void {
+    if (parsed.NODE_ENV !== "production") {
+        return;
+    }
+    for (const key of SECRET_KEYS) {
+        const raw = source[key];
+        if (!raw || raw.startsWith(DEV_SECRET_PREFIX)) {
+            throw new Error(`Production requires an explicit non-dev secret for ${key}.`);
+        }
+    }
+    if (parsed.AB_DATA_ROOT === "/tmp" || parsed.AB_DATA_ROOT.startsWith("/tmp/")) {
+        throw new Error("Production AB_DATA_ROOT must not reside under /tmp.");
+    }
+}
+
+export function loadBackendEnv(source: NodeJS.ProcessEnv = process.env): BackendEnv {
+    const parsed = backendEnvSchema.parse(source);
+    assertProductionSecurity(parsed, source);
+    const uniqueSecrets = new Set(SECRET_KEYS.map((key) => parsed[key]));
+    if (uniqueSecrets.size < SECRET_KEYS.length) {
+        throw new Error(
+            "Security keys must be distinct across session, recovery, share, and preview.",
+        );
+    }
+    return parsed;
+}

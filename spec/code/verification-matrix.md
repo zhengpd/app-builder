@@ -28,10 +28,12 @@
 | 命令 | 验证内容 |
 |---|---|
 | `pnpm typecheck` | 全 Monorepo 严格 TypeScript 检查，含 `zh-CN` / `en-US` 双语键 100% 对等校验 |
-| `pnpm lint` | 代码规范、单文件 ≤ 500 行与手写函数 ≤ 50 行约束检查 |
-| `pnpm test:unit` | 状态机转换、上下文压缩、脱敏管道、DeepSeek 用量归一化、权限交集、迁移静态检查 |
-| `pnpm test:integration` | 真实 PostgreSQL + Redis + SQLite + Git Bare Repo 约束、事务与故障注入测试 |
-| `pnpm test:e2e` | Playwright 浏览器全主流程（Home、Workspace、Preview、Visual Edit、Share、Remix、Recovery、Export） |
+| `pnpm check` | Vite+ 统一静态门禁（Oxfmt 4 空格格式 + Oxlint 代码规范 + 单文件 ≤ 500 行 / 手写函数 ≤ 50 行 / 模块边界检查） |
+| `pnpm test` | 默认仅执行单元测试层（`*.test.{ts,tsx}`）：状态机转换、上下文压缩、脱敏管道、用量归一化、权限交集、双语键与错误码覆盖、HTTP 契约路由 |
+| `pnpm test -- --infra` | 显式执行外部基础设施测试层（`*.infra.test.ts`）：真实 PostgreSQL + Redis + SQLite + Git Bare Repo 约束、事务与故障注入测试 |
+| `pnpm test -- --browser` | 显式执行浏览器组件与页面测试层（`*.browser.test.{ts,tsx}`，Vite+ Browser Mode / Chromium）：工作台交互、双语无感切换与草稿保留、Visual Edit DOM 标记与选区行为 |
+| `pnpm test -- --all` | 一次性执行全部分层测试（`unit` + `infra` + `browser`） |
+| `pnpm test:e2e` | 原生 Playwright 多上下文/跨 Origin 全栈端到端主流程（泛域名隔离、多标签并发、Share/Remix、Recovery、Export 独立启动） |
 | `pnpm test:live` | 可选（需真实 `DEEPSEEK_API_KEY`），执行固定评估集并输出脱敏实测报告 |
 
 ## 3. 自主实施阶段依赖顺序与停止边界

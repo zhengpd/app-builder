@@ -1,0 +1,11 @@
+{
+    "heroTitle": "Describe the app you want to build",
+    "heroSubtitle": "Full-stack persistence, custom permissions, image references, and automated regression checks",
+    "promptPlaceholder": "Example: Build a personal task manager with categories, due dates, and login persistence...",
+    "submitButton": "Start Build",
+    "examplesLabel": "Quick Examples",
+    "example1": "Personal task board (categories, search, user isolation)",
+    "example2": "Mini e-commerce product and order admin (with image upload)",
+    "example3": "Personal portfolio website (public, responsive)",
+    "example4": "Team leave approval app (custom role permissions)"
+}

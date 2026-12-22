@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vite-plus/test";
+import { loadBackendEnv } from "./env.js";
+
+const validProdSecrets = {
+    NODE_ENV: "production",
+    AB_DATA_ROOT: "/var/lib/app-builder",
+    AB_SESSION_SECRET: "prod-session-secret-000000000000000000000001",
+    AB_RECOVERY_KDF_SECRET: "prod-recovery-kdf-secret-0000000000000000002",
+    AB_SHARE_CREDENTIAL_KEY_V1: "prod-share-credential-key-v1-000000000000003",
+    AB_PREVIEW_COOKIE_SECRET: "prod-preview-cookie-secret-00000000000000004",
+};
+
+describe("backend env loader", () => {
+    it("loads valid defaults for development", () => {
+        const env = loadBackendEnv({});
+        expect(env.AB_API_PORT).toBe(4000);
+        expect(env.AB_PREVIEW_PROXY_PORT).toBe(4100);
+        expect(env.AB_WORKER_HEALTH_PORT).toBe(4200);
+        expect(env.AB_MAX_REPAIR_ROUNDS).toBe(3);
+        expect(env.AB_DISK_MIN_FREE_MB).toBe(2048);
+    });
+
+    it("rejects reused secrets across security boundaries", () => {
+        const shared = "same-secret-value-repeated-at-least-32-chars";
+        expect(() =>
+            loadBackendEnv({
+                AB_SESSION_SECRET: shared,
+                AB_RECOVERY_KDF_SECRET: shared,
+            }),
+        ).toThrow("distinct");
+    });
+
+    it("rejects missing or dev-prefixed secrets and /tmp data root in production", () => {
+        expect(() => loadBackendEnv({ NODE_ENV: "production" })).toThrow("AB_SESSION_SECRET");
+        expect(() =>
+            loadBackendEnv({
+                ...validProdSecrets,
+                AB_SESSION_SECRET: "dev-only-session-secret-0000000000000000001",
+            }),
+        ).toThrow("AB_SESSION_SECRET");
+        expect(() =>
+            loadBackendEnv({
+                ...validProdSecrets,
+                AB_DATA_ROOT: "/tmp/app-builder",
+            }),
+        ).toThrow("/tmp");
+        expect(loadBackendEnv(validProdSecrets).NODE_ENV).toBe("production");
+    });
+
+    it("rejects malformed model JSON configuration", () => {
+        expect(() => loadBackendEnv({ AB_MODEL_ENDPOINTS_JSON: "{bad json" })).toThrow();
+    });
+});

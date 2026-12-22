@@ -1,0 +1,7 @@
+{
+    "workspaceTitle": "Project Workspace",
+    "steerMode": "Steer Now",
+    "appendMode": "Queue at Safe Point",
+    "interruptButton": "Interrupt",
+    "stopButton": "Stop"
+}

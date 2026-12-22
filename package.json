@@ -1,0 +1,32 @@
+{
+    "name": "app-builder",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev:web": "pnpm --filter @app-builder/app-web dev",
+        "dev:api": "pnpm --filter @app-builder/backend dev:api",
+        "dev:preview-proxy": "pnpm --filter @app-builder/backend dev:preview-proxy",
+        "dev:worker": "pnpm --filter @app-builder/backend dev:worker",
+        "check": "vp check",
+        "lint": "vp lint",
+        "fmt": "vp fmt",
+        "fmt:check": "vp fmt --check",
+        "typecheck": "pnpm -r typecheck",
+        "test": "node scripts/test-runner.mjs",
+        "test:e2e": "playwright test",
+        "build": "pnpm --filter @app-builder/contracts build && pnpm --filter @app-builder/backend build && pnpm --filter @app-builder/app-web build"
+    },
+    "devDependencies": {
+        "@playwright/test": "^1.52.0",
+        "@types/node": "^22.15.0",
+        "@vitejs/plugin-react": "^4.5.0",
+        "@vitest/browser-playwright": "latest",
+        "playwright": "^1.52.0",
+        "typescript": "^5.8.3",
+        "vite-plus": "latest"
+    },
+    "engines": {
+        "node": ">=22.0.0"
+    },
+    "packageManager": "pnpm@10.32.1"
+}
