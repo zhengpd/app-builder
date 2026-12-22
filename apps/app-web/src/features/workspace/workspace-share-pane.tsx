@@ -5,7 +5,7 @@ import { useI18n } from "../../i18n/i18n-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { Card } from "../../components/ui/card.js";
-import type { WorkspaceState } from "./workspace-types.js";
+import type { WorkspaceState } from "./types/workspace-model.js";
 
 function ShareLinkRow({ url }: { url: string }) {
     const { t } = useI18n();

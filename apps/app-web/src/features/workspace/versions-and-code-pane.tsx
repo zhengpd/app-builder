@@ -4,7 +4,7 @@ import { useI18n } from "../../i18n/i18n-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { Card } from "../../components/ui/card.js";
-import type { CodeFileNode, WorkspaceVersionItem } from "./workspace-types.js";
+import type { CodeFileNode, WorkspaceVersionItem } from "./types/workspace-model.js";
 
 function CodeTreeHeader(props: {
     treeKind: "candidate" | "committed";

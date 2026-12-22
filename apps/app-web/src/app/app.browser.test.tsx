@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { createDemoWorkspaceState } from "../testing/workspace-fixtures.js";
 import { App } from "./app.js";
 
 let activeRoot: Root | null = null;
@@ -72,7 +73,13 @@ describe("app-web HomePage (Browser Mode)", () => {
         activeRoot = createRoot(container);
 
         act(() => {
-            activeRoot?.render(<App initialPath="/projects/proj_demo" initialLocale="zh-CN" />);
+            activeRoot?.render(
+                <App
+                    initialPath="/projects/proj_demo"
+                    initialLocale="zh-CN"
+                    workspaceFixture={createDemoWorkspaceState("proj_demo")}
+                />,
+            );
         });
 
         const phaseProgress = container.querySelector('[data-testid="phase-progress"]');

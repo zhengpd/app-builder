@@ -12,5 +12,22 @@
     "exportSuccess": "源码导出任务已就绪",
     "restoreConfirmHint": "恢复操作将基于选定历史版本创建新正式版本，不会向对话流插入噪音消息。",
     "filesCountLabel": "个文件",
-    "selectFileHint": "请选择左侧文件查看只读源码。"
+    "selectFileHint": "请选择左侧文件查看只读源码。",
+    "versionDropdownLabel": "选择版本",
+    "diffTitle": "变更对比",
+    "diffBaseLabel": "对比基准",
+    "diffTargetLabel": "对比目标",
+    "diffSummaryLabel": "功能变化摘要",
+    "diffNoChanges": "两个版本之间没有文件差异",
+    "binaryFileNotice": "二进制文件不支持在线预览",
+    "largeFileDownload": "文件过大，请下载查看",
+    "qualityTitle": "质量报告",
+    "acceptanceOverviewTitle": "验收总览",
+    "qualityPassed": "通过",
+    "qualityFailed": "未通过",
+    "qualityNotExecuted": "未执行",
+    "qualityInconclusive": "无法判定",
+    "qualityEvidenceLabel": "证据",
+    "qualityExternalUnverified": "外部 API 未验证",
+    "qualityImpactLabel": "影响评估"
 }

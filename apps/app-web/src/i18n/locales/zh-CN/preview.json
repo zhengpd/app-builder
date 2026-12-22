@@ -14,5 +14,22 @@
     "refreshButton": "刷新预览",
     "openExternal": "新窗口打开",
     "iframeTitle": "应用实时预览",
-    "locatorChipLabel": "定位元素"
+    "locatorChipLabel": "定位元素",
+    "emptyBody": "提交需求后，这里会展示应用的实时预览。",
+    "stateGeneratingTitle": "正在生成首个版本",
+    "generatingPhaseLabel": "当前阶段",
+    "generatingCriteriaLabel": "已确认验收条件",
+    "generatingFilesLabel": "已生成文件",
+    "stateStartingTitle": "预览启动中",
+    "stateSleepingTitle": "预览已休眠",
+    "sleepingWakeButton": "唤醒预览",
+    "stateReadyAdminHint": "应用管理员尚未初始化，建议在分享前完成设置。",
+    "stateUpdatingTitle": "正在更新，旧版本仍可继续使用",
+    "stateFailedTitle": "预览启动失败",
+    "failedRetryButton": "重试启动",
+    "failedDownloadButton": "下载源码",
+    "stateExpiredTitle": "预览票据已过期",
+    "expiredRefreshButton": "自动换发中…",
+    "visualEditConfirmTitle": "确认选区？",
+    "visualEditConfirmBody": "将以此元素作为修改目标，可继续框选或取消。"
 }

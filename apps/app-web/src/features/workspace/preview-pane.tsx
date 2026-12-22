@@ -11,7 +11,7 @@ import {
 import { useI18n } from "../../i18n/i18n-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
-import type { VisualEditLocator } from "./workspace-types.js";
+import type { VisualEditLocator } from "./types/workspace-model.js";
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
 

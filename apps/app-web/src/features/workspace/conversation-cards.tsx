@@ -13,7 +13,11 @@ import type { TranslationBundle } from "../../i18n/index.js";
 import { Badge, type BadgeTone } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { Card } from "../../components/ui/card.js";
-import type { ToolCallStatus, WorkspaceInteraction, WorkspaceStep } from "./workspace-types.js";
+import type {
+    ToolCallStatus,
+    WorkspaceInteraction,
+    WorkspaceStep,
+} from "./types/workspace-model.js";
 
 const ORDERED_PHASES: readonly OperationPhase[] = [
     "analyzing",

@@ -14,5 +14,22 @@
     "refreshButton": "Refresh Preview",
     "openExternal": "Open in New Tab",
     "iframeTitle": "Live Application Preview",
-    "locatorChipLabel": "Located Element"
+    "locatorChipLabel": "Located Element",
+    "emptyBody": "Submit a request and the live preview of your app will appear here.",
+    "stateGeneratingTitle": "Generating the first version",
+    "generatingPhaseLabel": "Current phase",
+    "generatingCriteriaLabel": "Confirmed acceptance criteria",
+    "generatingFilesLabel": "Files generated",
+    "stateStartingTitle": "Preview starting",
+    "stateSleepingTitle": "Preview is sleeping",
+    "sleepingWakeButton": "Wake preview",
+    "stateReadyAdminHint": "The app admin is not initialized yet. Set it up before sharing.",
+    "stateUpdatingTitle": "Updating; the previous version remains usable",
+    "stateFailedTitle": "Preview failed to start",
+    "failedRetryButton": "Retry start",
+    "failedDownloadButton": "Download source",
+    "stateExpiredTitle": "Preview ticket expired",
+    "expiredRefreshButton": "Refreshing ticket…",
+    "visualEditConfirmTitle": "Confirm selection?",
+    "visualEditConfirmBody": "This element will be the edit target. You can reselect or cancel."
 }

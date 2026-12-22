@@ -9,5 +9,22 @@
     "remixingState": "Remixing into your workspace...",
     "remixSuccessNotice": "This app has been remixed into your workspace.",
     "versionLabel": "Version",
-    "expiredNotice": "This public share link has been revoked or expired."
+    "expiredNotice": "This public share link has been revoked or expired.",
+    "shareModalTitle": "Share & Remix",
+    "expiryLabel": "Share expiry",
+    "expiry1d": "1 day",
+    "expiry7d": "7 days",
+    "expiry30d": "30 days",
+    "expiryNever": "Never",
+    "revokeShareButton": "Revoke share",
+    "shareRevokedNotice": "Share revoked",
+    "remixAssetsTitle": "Remix asset grants",
+    "remixAssetRequired": "Required",
+    "remixAssetOptional": "Optional",
+    "remixGrantMissingHint": "Required asset grants are missing; Remix cannot be enabled",
+    "remixPerVersionLabel": "Enable Remix per version",
+    "baseVersionChangedTitle": "The demo version has changed",
+    "baseVersionChangedBody": "The shared base version changed. Confirm to refresh to the latest version.",
+    "baseVersionRefreshButton": "Refresh to latest",
+    "shareCopyLink": "Copy link"
 }

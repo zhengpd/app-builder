@@ -17,5 +17,7 @@
     "completedTitle": "空间恢复成功",
     "completedSubtitle": "已成功切换到你的个人空间并同步语言偏好。",
     "goHomeButton": "进入我的空间",
-    "retryClaimButton": "重试领取切换结果"
+    "retryClaimButton": "重试领取切换结果",
+    "offlineRetryHint": "网络中断时可凭同设备凭据重试领取结果，不会重复签发。",
+    "confirmRequiredHint": "请先勾选「我已保存新恢复码」"
 }

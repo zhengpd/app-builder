@@ -1,38 +1,27 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Globe, Share2, ShieldCheck, ShieldOff } from "lucide-react";
-import type { InstructionDeliveryMode, SseEvent } from "@app-builder/contracts";
+import {
+    projectWorkspaceSnapshotSchema,
+    type InstructionDeliveryMode,
+    type SseEvent,
+} from "@app-builder/contracts";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
-import { subscribeProjectEvents } from "../../lib/api-client.js";
+import { apiRequest, subscribeProjectEvents } from "../../lib/api-client.js";
+import { useDraft } from "../../stores/draft-store.js";
 import { ConversationPanel } from "./conversation-panel.js";
 import { PreviewPane } from "./preview-pane.js";
 import { CodeTreeViewer, VersionsTimelinePane } from "./versions-and-code-pane.js";
 import { ShareTabPane } from "./workspace-share-pane.js";
 import {
-    createInitialWorkspaceState,
+    createEmptyWorkspaceState,
     type VisualEditLocator,
     type WorkspaceState,
     type WorkspaceTab,
     type WorkspaceVersionItem,
-} from "./workspace-types.js";
-
-function loadProjectDraft(projectId: string): string {
-    try {
-        return window.localStorage.getItem(`app-builder.draft.${projectId}`) ?? "";
-    } catch {
-        return "";
-    }
-}
-
-function saveProjectDraft(projectId: string, value: string): void {
-    try {
-        window.localStorage.setItem(`app-builder.draft.${projectId}`, value);
-    } catch {
-        // Ignore storage errors in restricted contexts.
-    }
-}
+} from "./types/workspace-model.js";
 
 function applySseEvent(prev: WorkspaceState, event: SseEvent): WorkspaceState {
     if (event.type === "operation.status_changed") {
@@ -269,7 +258,7 @@ function RightWorkspacePanel(props: RightWorkspacePanelProps) {
                         projectName={state.projectName}
                         currentVersionNumber={state.currentVersionNumber}
                         viewingVersionNumber={state.viewingVersionNumber}
-                        currentVersionId={state.currentVersionId}
+                        currentVersionId={state.currentVersionId ?? ""}
                         isStale={state.previewStale}
                         visualEditLocator={props.locator}
                         onBackToLatest={() =>
@@ -297,41 +286,78 @@ function RightWorkspacePanel(props: RightWorkspacePanelProps) {
 
 function useProjectEventStream(
     projectId: string,
+    enabled: boolean,
     setState: React.Dispatch<React.SetStateAction<WorkspaceState>>,
 ) {
     useEffect(() => {
-        if (projectId === "proj_demo") {
+        if (!enabled) {
             return;
         }
         return subscribeProjectEvents({
             projectId,
             onEvent: (ev) => setState((p) => applySseEvent(p, ev)),
         });
-    }, [projectId, setState]);
+    }, [projectId, enabled, setState]);
 }
 
-function useWorkspaceController(projectId: string) {
-    const [state, setState] = useState<WorkspaceState>(() =>
-        createInitialWorkspaceState(projectId),
-    );
-    const [activeTab, setActiveTab] = useState<WorkspaceTab>("preview");
-    const [draft, setDraft] = useState<string>(() => loadProjectDraft(projectId));
-    const [deliveryMode, setDeliveryMode] = useState<InstructionDeliveryMode>("steer");
-    const [locator, setLocator] = useState<VisualEditLocator | null>(null);
-    const [exportNotice, setExportNotice] = useState<string | null>(null);
-
-    useProjectEventStream(projectId, setState);
-
-    const updateDraft = (next: string) => {
-        setDraft(next);
-        saveProjectDraft(projectId, next);
-    };
-    const handleSend = () => {
-        if (!draft.trim()) {
+function useWorkspaceSnapshot(
+    projectId: string,
+    enabled: boolean,
+    setState: React.Dispatch<React.SetStateAction<WorkspaceState>>,
+) {
+    useEffect(() => {
+        if (!enabled) {
             return;
         }
-        setState((p) => appendUserMessage(p, draft.trim(), deliveryMode));
-        updateDraft("");
+        let cancelled = false;
+        void apiRequest(`/api/v1/projects/${projectId}`, {
+            schema: projectWorkspaceSnapshotSchema,
+        })
+            .then(({ data }) => {
+                if (cancelled) {
+                    return;
+                }
+                setState((p) => ({
+                    ...p,
+                    projectName: data.name,
+                    currentVersionId: data.currentVersionId,
+                    currentVersionNumber: data.currentVersionNumber ?? 0,
+                    viewingVersionNumber: data.currentVersionNumber ?? p.viewingVersionNumber,
+                    appAdminReady: data.appAdmin.hasAdmin,
+                    operationId: data.activeOperationId ?? p.operationId,
+                    shareActive: data.shareActive,
+                }));
+            })
+            .catch(() => {
+                // U2/U4 surface load errors; keep the shell usable meanwhile.
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [projectId, enabled, setState]);
+}
+
+function useWorkspaceController(projectId: string, initialState?: WorkspaceState) {
+    const [state, setState] = useState<WorkspaceState>(
+        () => initialState ?? createEmptyWorkspaceState(projectId),
+    );
+    const [activeTab, setActiveTab] = useState<WorkspaceTab>("preview");
+    const [locator, setLocator] = useState<VisualEditLocator | null>(null);
+    const [exportNotice, setExportNotice] = useState<string | null>(null);
+    const { draft, update } = useDraft(projectId);
+    const live = initialState === undefined;
+
+    useProjectEventStream(projectId, live, setState);
+    useWorkspaceSnapshot(projectId, live, setState);
+
+    const updateDraft = (next: string) => update({ text: next });
+    const setDeliveryMode = (mode: InstructionDeliveryMode) => update({ deliveryMode: mode });
+    const handleSend = () => {
+        if (!draft.text.trim()) {
+            return;
+        }
+        setState((p) => appendUserMessage(p, draft.text.trim(), draft.deliveryMode));
+        update({ text: "" });
         setLocator(null);
     };
     const updateHitl = (status: "answered" | "rejected" | "pending") =>
@@ -345,8 +371,8 @@ function useWorkspaceController(projectId: string) {
         setState,
         activeTab,
         setActiveTab,
-        draft,
-        deliveryMode,
+        draft: draft.text,
+        deliveryMode: draft.deliveryMode,
         setDeliveryMode,
         locator,
         setLocator,
@@ -358,10 +384,10 @@ function useWorkspaceController(projectId: string) {
     };
 }
 
-export function WorkspacePage() {
-    const { projectId = "proj_demo" } = useParams();
+export function WorkspacePage({ initialState }: { initialState?: WorkspaceState } = {}) {
+    const { projectId = "" } = useParams();
     const { t } = useI18n();
-    const ctrl = useWorkspaceController(projectId);
+    const ctrl = useWorkspaceController(projectId, initialState);
 
     return (
         <div className="flex h-screen flex-col bg-[var(--bg-canvas)]">

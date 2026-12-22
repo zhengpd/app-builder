@@ -14,5 +14,20 @@
     "export": "Export Code",
     "share": "Share",
     "save": "Save",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "attachFiles": "Attach files",
+    "attachmentUsageLabel": "Attachment usage",
+    "attachmentUsageStyle": "Style reference",
+    "attachmentUsageWeb": "Web asset",
+    "attachmentUsageIssue": "Issue screenshot",
+    "attachmentRetry": "Retry upload",
+    "attachmentRemove": "Remove attachment",
+    "rename": "Rename",
+    "archive": "Archive",
+    "delete": "Delete",
+    "restore": "Restore",
+    "more": "More",
+    "searchPlaceholder": "Search projects by title",
+    "actionsMenuLabel": "Project actions menu",
+    "remainingDaysLabel": "Days remaining"
 }

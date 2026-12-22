@@ -13,7 +13,7 @@ import type {
     WorkspaceInteraction,
     WorkspaceMessage,
     WorkspaceStep,
-} from "./workspace-types.js";
+} from "./types/workspace-model.js";
 
 function DeliveryModeToggle({
     deliveryMode,

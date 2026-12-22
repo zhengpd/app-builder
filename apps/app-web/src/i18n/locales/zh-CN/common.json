@@ -14,5 +14,20 @@
     "export": "导出源码",
     "share": "分享",
     "save": "保存",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "attachFiles": "添加附件",
+    "attachmentUsageLabel": "附件用途",
+    "attachmentUsageStyle": "风格参考",
+    "attachmentUsageWeb": "网页素材",
+    "attachmentUsageIssue": "问题截图",
+    "attachmentRetry": "重试上传",
+    "attachmentRemove": "移除附件",
+    "rename": "重命名",
+    "archive": "归档",
+    "delete": "删除",
+    "restore": "恢复",
+    "more": "更多",
+    "searchPlaceholder": "按标题搜索项目",
+    "actionsMenuLabel": "项目操作菜单",
+    "remainingDaysLabel": "剩余天数"
 }

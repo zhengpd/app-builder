@@ -9,5 +9,22 @@
     "remixingState": "正在复制到我的空间...",
     "remixSuccessNotice": "已将该应用 Remix 到你的个人空间。",
     "versionLabel": "版本",
-    "expiredNotice": "该公开分享链接已撤销或过期。"
+    "expiredNotice": "该公开分享链接已撤销或过期。",
+    "shareModalTitle": "分享与 Remix",
+    "expiryLabel": "分享有效期",
+    "expiry1d": "1 天",
+    "expiry7d": "7 天",
+    "expiry30d": "30 天",
+    "expiryNever": "永久",
+    "revokeShareButton": "撤销分享",
+    "shareRevokedNotice": "分享已撤销",
+    "remixAssetsTitle": "Remix 素材授权",
+    "remixAssetRequired": "必需",
+    "remixAssetOptional": "可选",
+    "remixGrantMissingHint": "缺少必需素材授权，无法开启 Remix",
+    "remixPerVersionLabel": "按版本开启 Remix",
+    "baseVersionChangedTitle": "演示版本已更新",
+    "baseVersionChangedBody": "分享的基础版本已变化，确认后刷新到最新版本。",
+    "baseVersionRefreshButton": "刷新到最新",
+    "shareCopyLink": "复制链接"
 }

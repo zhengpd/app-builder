@@ -17,5 +17,7 @@
     "completedTitle": "Workspace Restored",
     "completedSubtitle": "Switched to your workspace and synced your language preference.",
     "goHomeButton": "Go to My Workspace",
-    "retryClaimButton": "Retry Claim Result"
+    "retryClaimButton": "Retry Claim Result",
+    "offlineRetryHint": "If the network drops, retry the claim with this device's credentials; no duplicate code will be issued.",
+    "confirmRequiredHint": "Check “I have saved the new recovery code” first"
 }

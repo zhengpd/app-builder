@@ -1,104 +1,13 @@
 import type {
-    AgentRole,
-    InstructionDeliveryMode,
-    InteractionKind,
-    OperationPhase,
-    OperationStatus,
-    ShareExpiryPreset,
-} from "@app-builder/contracts";
+    CodeFileNode,
+    WorkspaceInteraction,
+    WorkspaceMessage,
+    WorkspaceState,
+    WorkspaceStep,
+    WorkspaceVersionItem,
+} from "../features/workspace/types/workspace-model.js";
 
-export type WorkspaceTab = "preview" | "code" | "versions" | "share";
-
-export type ToolCallStatus =
-    | "pending"
-    | "running"
-    | "succeeded"
-    | "failed"
-    | "cancelled"
-    | "unknown";
-
-export interface WorkspaceToolCall {
-    id: string;
-    toolName: string;
-    status: ToolCallStatus;
-    summary: string;
-    durationMs: number | null;
-}
-
-export interface WorkspaceStep {
-    id: string;
-    role: AgentRole;
-    title: string;
-    status: "running" | "succeeded" | "failed" | "cancelled";
-    durationMs: number | null;
-    toolCalls: WorkspaceToolCall[];
-}
-
-export interface WorkspaceInteraction {
-    id: string;
-    kind: InteractionKind;
-    status: "pending" | "answered" | "rejected" | "expired";
-    title: string;
-    summary: string;
-    bullets: string[];
-}
-
-export interface WorkspaceMessage {
-    id: string;
-    role: "user" | "assistant" | "system";
-    content: string;
-    deliveryMode?: InstructionDeliveryMode;
-    createdAt: string;
-}
-
-export interface WorkspaceVersionItem {
-    id: string;
-    versionNumber: number;
-    summary: string;
-    createdAt: string;
-    isCurrent: boolean;
-    filesChanged: number;
-}
-
-export interface CodeFileNode {
-    path: string;
-    language: string;
-    content: string;
-}
-
-export interface VisualEditLocator {
-    sourceFile: string;
-    sourceLine: number;
-    sourceColumn: number;
-    elementTag: string;
-    elementTextPreview: string;
-    versionId: string;
-}
-
-export interface WorkspaceState {
-    projectId: string;
-    projectName: string;
-    currentVersionId: string;
-    currentVersionNumber: number;
-    viewingVersionNumber: number;
-    appAdminReady: boolean;
-    operationId: string;
-    operationStatus: OperationStatus;
-    operationPhase: OperationPhase;
-    detailPurged: boolean;
-    steps: WorkspaceStep[];
-    interaction: WorkspaceInteraction | null;
-    messages: WorkspaceMessage[];
-    versions: WorkspaceVersionItem[];
-    committedFiles: CodeFileNode[];
-    candidateFiles: CodeFileNode[];
-    previewStale: boolean;
-    shareActive: boolean;
-    shareUrl: string;
-    shareExpiry: ShareExpiryPreset;
-    remixEnabled: boolean;
-}
-
+/** Browser-test fixture only; production state comes from snapshot + SSE. */
 const DEMO_STEPS: WorkspaceStep[] = [
     {
         id: "step_1",
@@ -218,11 +127,12 @@ const DEMO_CANDIDATE_FILES: CodeFileNode[] = [
     },
 ];
 
-export function createInitialWorkspaceState(projectId: string): WorkspaceState {
+export function createDemoWorkspaceState(projectId: string): WorkspaceState {
     const origin = typeof window !== "undefined" ? window.location.origin : "https://app.local";
     return {
         projectId,
-        projectName: projectId === "proj_demo" ? "CRM Lite Workspace" : `Project ${projectId}`,
+        projectName: "CRM Lite Workspace",
+        activeConversationId: null,
         currentVersionId: "ver_2",
         currentVersionNumber: 2,
         viewingVersionNumber: 2,

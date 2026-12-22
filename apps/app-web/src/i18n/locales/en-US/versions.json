@@ -12,5 +12,22 @@
     "exportSuccess": "Source export is ready",
     "restoreConfirmHint": "Restoring creates a new committed version from the selected history without inserting chat noise.",
     "filesCountLabel": "files",
-    "selectFileHint": "Select a file on the left to inspect read-only source."
+    "selectFileHint": "Select a file on the left to inspect read-only source.",
+    "versionDropdownLabel": "Select version",
+    "diffTitle": "Changes diff",
+    "diffBaseLabel": "Base",
+    "diffTargetLabel": "Target",
+    "diffSummaryLabel": "Functional change summary",
+    "diffNoChanges": "No file differences between these versions",
+    "binaryFileNotice": "Binary files cannot be previewed inline",
+    "largeFileDownload": "File too large; download to view",
+    "qualityTitle": "Quality report",
+    "acceptanceOverviewTitle": "Acceptance overview",
+    "qualityPassed": "Passed",
+    "qualityFailed": "Failed",
+    "qualityNotExecuted": "Not executed",
+    "qualityInconclusive": "Inconclusive",
+    "qualityEvidenceLabel": "Evidence",
+    "qualityExternalUnverified": "External API unverified",
+    "qualityImpactLabel": "Impact assessment"
 }
