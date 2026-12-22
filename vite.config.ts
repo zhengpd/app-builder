@@ -22,6 +22,7 @@ export default defineConfig({
             "README.md",
             "AGENTS.md",
             "pnpm-lock.yaml",
+            "apps/backend/drizzle/**",
             "*.yaml",
             "*.yml",
             "**/*.yaml",
@@ -41,6 +42,7 @@ export default defineConfig({
             "tmp/**",
             "spec/**",
             "docs/**",
+            "apps/backend/drizzle/**",
         ],
         rules: {
             "max-lines": ["error", { max: 500, skipBlankLines: false, skipComments: false }],
