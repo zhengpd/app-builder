@@ -1,6 +1,39 @@
+import { and, eq, inArray, isNull, lt } from "drizzle-orm";
+import { Queue, Worker, type Job } from "bullmq";
+import { Redis } from "ioredis";
+import { nanoid } from "nanoid";
 import type { Logger } from "pino";
+import type { BackendEnv } from "../config/env.js";
+import type { AppDatabase } from "../infrastructure/db/client.js";
+import { outboxEvents, projectOperations, projects } from "../infrastructure/db/schema/index.js";
+import { createOutboxDispatcher } from "../infrastructure/queue/outbox-dispatcher.js";
 import type { ReadinessProbe } from "../infrastructure/readiness.js";
 import { createBaseServer, type AppServer } from "../api/create-base-server.js";
+
+const OUTBOX_POLL_MS = 400;
+const OUTBOX_BATCH_SIZE = 50;
+const RECOVERY_SCAN_MS = 60_000;
+const RECOVERY_STALE_MS = 15_000;
+const SANDBOX_RECONCILE_MS = 5 * 60_000;
+const BACKGROUND_CONCURRENCY = 2;
+
+export interface WorkerJobPayload {
+    projectPublicId: string;
+    operationPublicId: string;
+}
+
+export interface WorkerRuntimeOptions {
+    env: BackendEnv;
+    db: AppDatabase;
+    logger: Logger;
+    onExecuteOperation: (payload: WorkerJobPayload) => Promise<void>;
+    onExecuteRestore: (payload: WorkerJobPayload) => Promise<void>;
+    onReconcileSandboxes?: () => Promise<void>;
+}
+
+export interface WorkerRuntimeHandle {
+    close(): Promise<void>;
+}
 
 export function createWorkerHealthServer(options: {
     logger: Logger;
@@ -11,4 +44,231 @@ export function createWorkerHealthServer(options: {
         logger: options.logger,
         probes: options.probes,
     });
+}
+
+function createGuardedInterval(
+    label: string,
+    intervalMs: number,
+    logger: Logger,
+    task: () => Promise<void>,
+): { timer: ReturnType<typeof setInterval>; runOnce: () => Promise<void> } {
+    let running = false;
+    const runOnce = async (): Promise<void> => {
+        if (running) {
+            return;
+        }
+        running = true;
+        try {
+            await task();
+        } catch (err) {
+            logger.error({ err, task: label }, "Worker periodic task failed");
+        } finally {
+            running = false;
+        }
+    };
+    const timer = setInterval(() => {
+        void runOnce();
+    }, intervalMs);
+    return { timer, runOnce };
+}
+
+function extractJobPayload(job: Job): WorkerJobPayload | null {
+    const data = job.data as Partial<WorkerJobPayload> | undefined;
+    if (typeof data?.projectPublicId !== "string" || typeof data?.operationPublicId !== "string") {
+        return null;
+    }
+    return {
+        projectPublicId: data.projectPublicId,
+        operationPublicId: data.operationPublicId,
+    };
+}
+
+function createBullConnection(redisUrl: string, logger: Logger): Redis {
+    const conn = new Redis(redisUrl, { maxRetriesPerRequest: null });
+    conn.on("error", (err) => {
+        logger.error({ err }, "Worker Redis connection error");
+    });
+    return conn;
+}
+
+function createOperationWorker(
+    queueName: string,
+    concurrency: number,
+    connection: Redis,
+    logger: Logger,
+    processor: (job: Job) => Promise<void>,
+): Worker {
+    const worker = new Worker(queueName, processor, { connection, concurrency });
+    worker.on("failed", (job, err) => {
+        logger.error({ err, queue: queueName, jobId: job?.id }, "BullMQ job failed");
+    });
+    worker.on("error", (err) => {
+        logger.error({ err, queue: queueName }, "BullMQ worker error");
+    });
+    return worker;
+}
+
+interface StaleOperationRow {
+    id: bigint;
+    publicId: string;
+    kind: string;
+    updatedAt: Date;
+    projectPublicId: string;
+}
+
+async function recoverSingleOperation(
+    db: AppDatabase,
+    agentQueue: Queue,
+    backgroundQueue: Queue,
+    logger: Logger,
+    op: StaleOperationRow,
+): Promise<void> {
+    const isRestore = op.kind === "restore";
+    const topic = isRestore ? "queue:background" : "queue:agent-execution";
+    const [pendingOutbox] = await db
+        .select({ id: outboxEvents.id })
+        .from(outboxEvents)
+        .where(
+            and(
+                eq(outboxEvents.aggregateId, op.id),
+                eq(outboxEvents.topic, topic),
+                inArray(outboxEvents.status, ["pending", "publishing"]),
+            ),
+        )
+        .limit(1);
+    if (pendingOutbox) {
+        return;
+    }
+    const jobId = `recover-${op.publicId}-${op.updatedAt.getTime()}`;
+    const payload: WorkerJobPayload = {
+        projectPublicId: op.projectPublicId,
+        operationPublicId: op.publicId,
+    };
+    const queue = isRestore ? backgroundQueue : agentQueue;
+    const jobName = isRestore ? "restore.queued" : "operation.recovered";
+    await queue.add(jobName, payload, { jobId });
+    logger.info({ operation_id: op.publicId, job_id: jobId }, "Re-enqueued stale operation");
+}
+
+async function scanAndRecoverOperations(
+    db: AppDatabase,
+    agentQueue: Queue,
+    backgroundQueue: Queue,
+    logger: Logger,
+): Promise<void> {
+    const cutoff = new Date(Date.now() - RECOVERY_STALE_MS);
+    const staleOps = await db
+        .select({
+            id: projectOperations.id,
+            publicId: projectOperations.publicId,
+            kind: projectOperations.kind,
+            updatedAt: projectOperations.updatedAt,
+            projectPublicId: projects.publicId,
+        })
+        .from(projectOperations)
+        .innerJoin(projects, eq(projects.id, projectOperations.projectId))
+        .where(
+            and(
+                inArray(projectOperations.status, ["queued", "preparing"]),
+                isNull(projectOperations.finishedAt),
+                lt(projectOperations.updatedAt, cutoff),
+            ),
+        )
+        .limit(50);
+
+    for (const op of staleOps) {
+        await recoverSingleOperation(db, agentQueue, backgroundQueue, logger, op);
+    }
+}
+
+function createRuntimeWorkers(options: WorkerRuntimeOptions) {
+    const { env, logger } = options;
+    const agentConn = createBullConnection(env.REDIS_URL, logger);
+    const bgConn = createBullConnection(env.REDIS_URL, logger);
+
+    const agentWorker = createOperationWorker(
+        "agent-execution",
+        env.AB_MAX_CONCURRENT_BUILDS,
+        agentConn,
+        logger,
+        async (job) => {
+            const payload = extractJobPayload(job);
+            if (!payload) {
+                logger.warn({ jobId: job.id }, "Skipping malformed agent-execution job");
+                return;
+            }
+            await options.onExecuteOperation(payload);
+        },
+    );
+
+    const bgWorker = createOperationWorker(
+        "background",
+        BACKGROUND_CONCURRENCY,
+        bgConn,
+        logger,
+        async (job) => {
+            if (job.name !== "restore.queued") {
+                return;
+            }
+            const payload = extractJobPayload(job);
+            if (!payload) {
+                logger.warn({ jobId: job.id }, "Skipping malformed restore job");
+                return;
+            }
+            await options.onExecuteRestore(payload);
+        },
+    );
+
+    return { agentConn, bgConn, agentWorker, bgWorker };
+}
+
+export async function startWorkerRuntime(
+    options: WorkerRuntimeOptions,
+): Promise<WorkerRuntimeHandle> {
+    const { env, db, logger } = options;
+    const ownerId = `worker-${process.pid}-${nanoid(8)}`;
+    const dispatcher = createOutboxDispatcher(db, env.REDIS_URL, ownerId);
+    const { agentConn, bgConn, agentWorker, bgWorker } = createRuntimeWorkers(options);
+
+    const recoveryConn = createBullConnection(env.REDIS_URL, logger);
+    const agentQueue = new Queue("agent-execution", { connection: recoveryConn });
+    const backgroundQueue = new Queue("background", { connection: recoveryConn });
+
+    const timers: Array<ReturnType<typeof setInterval>> = [];
+    const outboxLoop = createGuardedInterval(
+        "outbox-dispatch",
+        OUTBOX_POLL_MS,
+        logger,
+        async () => {
+            await dispatcher.dispatchBatch(OUTBOX_BATCH_SIZE);
+        },
+    );
+    timers.push(outboxLoop.timer);
+
+    const recoveryLoop = createGuardedInterval("recovery-scan", RECOVERY_SCAN_MS, logger, () =>
+        scanAndRecoverOperations(db, agentQueue, backgroundQueue, logger),
+    );
+    timers.push(recoveryLoop.timer);
+
+    if (options.onReconcileSandboxes) {
+        const reconcile = options.onReconcileSandboxes;
+        timers.push(
+            createGuardedInterval("sandbox-reconcile", SANDBOX_RECONCILE_MS, logger, reconcile)
+                .timer,
+        );
+    }
+
+    await recoveryLoop.runOnce();
+
+    return {
+        async close(): Promise<void> {
+            for (const timer of timers) {
+                clearInterval(timer);
+            }
+            await Promise.all([agentWorker.close(), bgWorker.close()]);
+            await Promise.all([agentQueue.close(), backgroundQueue.close()]);
+            await dispatcher.close();
+            await Promise.all([agentConn.quit(), bgConn.quit(), recoveryConn.quit()]);
+        },
+    };
 }

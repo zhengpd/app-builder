@@ -17,6 +17,7 @@ import {
     messages,
     operationInstructions,
     operationInteractions,
+    outboxEvents,
     projectOperations,
     projects,
 } from "../../infrastructure/db/schema/index.js";
@@ -156,6 +157,21 @@ async function assertCanResume(
     }
 }
 
+async function enqueueOperationExecution(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+): Promise<void> {
+    await tx.insert(outboxEvents).values({
+        eventId: nanoid(24),
+        aggregateType: "project_operation",
+        aggregateId: op.id,
+        topic: "queue:agent-execution",
+        eventType: "operation.resumed",
+        payload: { projectPublicId: project.publicId, operationPublicId: op.publicId },
+    });
+}
+
 async function updateOperationControl(
     tx: DatabaseTransaction,
     project: typeof projects.$inferSelect,
@@ -180,6 +196,9 @@ async function updateOperationControl(
         visibility: "user",
         payload: { operationId: op.publicId, kind: op.kind, status, phase: op.phase },
     });
+    if (status === "preparing") {
+        await enqueueOperationExecution(tx, project, op);
+    }
 }
 
 async function bindInstructionAssets(
@@ -430,6 +449,7 @@ export async function respondToOperationInteraction(
                 .update(projectOperations)
                 .set({ status: "preparing", updatedAt: now })
                 .where(eq(projectOperations.id, op.id));
+            await enqueueOperationExecution(tx, project, op);
         }
         await appendOperationEvent(tx, {
             projectId: project.id,
