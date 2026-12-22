@@ -160,6 +160,33 @@ async function closeExecutionTools(
         );
 }
 
+async function closeUnresolvedToolsForTerminalOperation(
+    tx: DatabaseTransaction,
+    operationId: bigint,
+    now: Date,
+): Promise<void> {
+    // Terminal runs seed future retries from clean repo state and never auto-replay sandbox writes.
+    await tx
+        .update(agentToolCalls)
+        .set({
+            status: "failed",
+            errorCode: "EXECUTION_INTERRUPTED",
+            resultSummary: {
+                ok: false,
+                summary:
+                    "Tool outcome unconfirmed at terminal operation closure; closed as failed without replay.",
+            },
+            updatedAt: now,
+        })
+        .where(
+            and(
+                eq(agentToolCalls.operationId, operationId),
+                ne(agentToolCalls.sideEffectLevel, "read_only"),
+                inArray(agentToolCalls.status, ["running", "unknown"]),
+            ),
+        );
+}
+
 const NON_TERMINAL_TASK_STATUSES = ["pending", "blocked", "ready", "running", "waiting_for_user"];
 
 async function closeStepsForOperation(
@@ -252,6 +279,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                         ),
                     );
                 await closeExecutionTools(tx, execution.id, now);
+                await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
                 await closeInterruptedModelRequests(
                     tx,
                     {
@@ -375,6 +403,9 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     nextStatus === "cancelled" ? "cancelled" : "failed",
                     now,
                 );
+                if (isTerminal) {
+                    await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
+                }
                 const [interruptedProject] = await tx
                     .select({ publicId: projects.publicId })
                     .from(projects)
@@ -451,6 +482,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
             });
             if (!retry) {
                 await closeRemainingOperationTasks(tx, operation.id, "failed", now);
+                await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
                 return;
             }
             await tx.insert(outboxEvents).values({
@@ -605,6 +637,9 @@ export async function recoverOrphanedRunningOperations(
                     nextStatus === "cancelled" ? "cancelled" : "failed",
                     now,
                 );
+                if (isTerminal) {
+                    await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
+                }
                 const [project] = await tx
                     .select({ publicId: projects.publicId })
                     .from(projects)
@@ -669,6 +704,9 @@ export async function recoverOrphanedRunningOperations(
                         eq(projectOperations.status, "running"),
                     ),
                 );
+            if (!canResume) {
+                await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
+            }
             const [project] = await tx
                 .select({ publicId: projects.publicId })
                 .from(projects)

@@ -72,7 +72,7 @@
 | 实体 | 合法转换 | 规则 |
 |---|---|---|
 | AgentStep | `running → (succeeded / failed / cancelled)` | 仅根据真实工具或平台动作更新 |
-| AgentToolCall | `pending → running → (succeeded / failed / cancelled / unknown)`；`unknown → (succeeded / failed)` | 崩溃或超时导致有副作用工具结果未知时置 `unknown`；恢复前先凭 `external_op_id` 或目标状态对账，禁止盲目重放 |
+| AgentToolCall | `pending → running → (succeeded / failed / cancelled / unknown)`；`unknown → (succeeded / failed)` | 崩溃或超时导致有副作用工具结果未知时置 `unknown`；恢复前先凭 `external_op_id` 或目标状态对账，禁止盲目重放；所属 Operation 被恢复器收口为终态（`failed`/`cancelled`）且不再恢复时，遗留 `unknown` 非只读工具在同一事务对账关闭为 `failed`（`EXECUTION_INTERRUPTED`，不重放，新 Run 从干净仓库基线起算），避免永久阻塞手动重试 |
 
 ## 10. `OperationInteraction`
 
