@@ -1,0 +1,383 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { eq } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import type { Logger } from "pino";
+import type { BackendEnv } from "../config/env.js";
+import type { AppDatabase } from "../infrastructure/db/client.js";
+import {
+    applicationEnvironments,
+    projectPreviews,
+    projectRepositories,
+    projectVersions,
+    sandboxes,
+} from "../infrastructure/db/schema/index.js";
+import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
+import { resolveRepoDir } from "../infrastructure/git/repo-paths.js";
+import {
+    resolveSandboxQuota,
+    type SandboxFileEntry,
+    type SandboxProvider,
+} from "../infrastructure/sandbox/sandbox-provider.js";
+
+const CACHE_TTL_MS = 5_000;
+const PREVIEW_INTERNAL_PORT = 3000;
+const DEFAULT_HEALTH_POLL_TIMEOUT_MS = 30_000;
+const DEFAULT_HEALTH_POLL_INTERVAL_MS = 300;
+const BUILD_TIMEOUT_MS = 120_000;
+
+export interface ResolvedPreviewRecord {
+    readonly previewRowId: bigint;
+    readonly previewId: string;
+    readonly projectId: bigint;
+    readonly environmentId: bigint;
+    readonly envPublicId: string;
+    readonly subdomainLabel: string;
+    readonly kind: string;
+    readonly status: string;
+    readonly previewRuntimeGeneration: number;
+    readonly envRuntimeGeneration: number;
+    readonly previewVersionId: string | null;
+    readonly envActiveVersionId: string | null;
+    readonly repositoryKey: string;
+    readonly commitOid: string | null;
+    readonly gitRef: string | null;
+    readonly activeSandboxId: bigint | null;
+    readonly activeSandboxExternalId: string | null;
+    readonly activeDataGenerationId: bigint | null;
+    readonly accessExpiresAt: Date | null;
+}
+
+export interface PreviewRuntimeManagerOptions {
+    readonly env: BackendEnv;
+    readonly db: AppDatabase;
+    readonly sandboxProvider: SandboxProvider;
+    readonly logger: Logger;
+    readonly fetchImpl?: typeof fetch;
+    readonly healthPollTimeoutMs?: number;
+    readonly healthPollIntervalMs?: number;
+}
+
+export interface PreviewRuntimeResolver {
+    resolvePreviewBySubdomain(subdomainLabel: string): Promise<ResolvedPreviewRecord | null>;
+    ensureRunningEndpoint(record: ResolvedPreviewRecord): Promise<string>;
+}
+
+interface CacheEntry {
+    readonly expiresAt: number;
+    readonly value: ResolvedPreviewRecord | null;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function resolveActiveVersionPublicId(
+    db: AppDatabase,
+    previewVersionRowId: bigint | null,
+    previewVersionPublicId: string | null,
+    envActiveVersionRowId: bigint | null,
+): Promise<string | null> {
+    if (!envActiveVersionRowId) {
+        return null;
+    }
+    if (previewVersionRowId === envActiveVersionRowId) {
+        return previewVersionPublicId;
+    }
+    const [row] = await db
+        .select({ publicId: projectVersions.publicId })
+        .from(projectVersions)
+        .where(eq(projectVersions.id, envActiveVersionRowId))
+        .limit(1);
+    return row?.publicId ?? null;
+}
+
+export class PreviewRuntimeManager implements PreviewRuntimeResolver {
+    private readonly env: BackendEnv;
+    private readonly db: AppDatabase;
+    private readonly sandboxProvider: SandboxProvider;
+    private readonly logger: Logger;
+    private readonly fetchImpl: typeof fetch;
+    private readonly healthPollTimeoutMs: number;
+    private readonly healthPollIntervalMs: number;
+    private readonly cache = new Map<string, CacheEntry>();
+    private readonly inFlightWakeups = new Map<string, Promise<string>>();
+
+    constructor(options: PreviewRuntimeManagerOptions) {
+        this.env = options.env;
+        this.db = options.db;
+        this.sandboxProvider = options.sandboxProvider;
+        this.logger = options.logger;
+        this.fetchImpl = options.fetchImpl ?? fetch;
+        this.healthPollTimeoutMs = options.healthPollTimeoutMs ?? DEFAULT_HEALTH_POLL_TIMEOUT_MS;
+        this.healthPollIntervalMs = options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
+    }
+
+    async resolvePreviewBySubdomain(subdomainLabel: string): Promise<ResolvedPreviewRecord | null> {
+        const key = subdomainLabel.toLowerCase();
+        const cached = this.cache.get(key);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.value;
+        }
+        const record = await this.queryPreviewBySubdomain(key);
+        this.cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value: record });
+        return record;
+    }
+
+    async ensureRunningEndpoint(record: ResolvedPreviewRecord): Promise<string> {
+        const existing = this.inFlightWakeups.get(record.previewId);
+        if (existing) {
+            return existing;
+        }
+        const promise = this.wakeupOrReuse(record).finally(() => {
+            this.inFlightWakeups.delete(record.previewId);
+        });
+        this.inFlightWakeups.set(record.previewId, promise);
+        return promise;
+    }
+
+    private async queryPreviewBySubdomain(
+        subdomainLabel: string,
+    ): Promise<ResolvedPreviewRecord | null> {
+        const [row] = await this.db
+            .select({
+                preview: projectPreviews,
+                envRow: applicationEnvironments,
+                version: projectVersions,
+                repo: projectRepositories,
+                sandbox: sandboxes,
+            })
+            .from(projectPreviews)
+            .innerJoin(
+                applicationEnvironments,
+                eq(projectPreviews.environmentId, applicationEnvironments.id),
+            )
+            .innerJoin(
+                projectRepositories,
+                eq(projectPreviews.projectId, projectRepositories.projectId),
+            )
+            .leftJoin(projectVersions, eq(projectPreviews.versionId, projectVersions.id))
+            .leftJoin(sandboxes, eq(applicationEnvironments.activeSandboxId, sandboxes.id))
+            .where(eq(projectPreviews.subdomainLabel, subdomainLabel))
+            .limit(1);
+        if (!row) {
+            return null;
+        }
+        return this.mapResolvedPreviewRow(row);
+    }
+
+    private async mapResolvedPreviewRow(row: {
+        preview: typeof projectPreviews.$inferSelect;
+        envRow: typeof applicationEnvironments.$inferSelect;
+        version: typeof projectVersions.$inferSelect | null;
+        repo: typeof projectRepositories.$inferSelect;
+        sandbox: typeof sandboxes.$inferSelect | null;
+    }): Promise<ResolvedPreviewRecord> {
+        const envActiveVersionId = await resolveActiveVersionPublicId(
+            this.db,
+            row.preview.versionId,
+            row.version?.publicId ?? null,
+            row.envRow.activeVersionId,
+        );
+        return {
+            previewRowId: row.preview.id,
+            previewId: row.preview.publicId,
+            projectId: row.preview.projectId,
+            environmentId: row.envRow.id,
+            envPublicId: row.envRow.publicId,
+            subdomainLabel: row.preview.subdomainLabel,
+            kind: row.preview.kind,
+            status: row.preview.status,
+            previewRuntimeGeneration: Number(row.preview.runtimeGeneration),
+            envRuntimeGeneration: Number(row.envRow.runtimeGeneration),
+            previewVersionId: row.version?.publicId ?? null,
+            envActiveVersionId,
+            repositoryKey: row.repo.repositoryKey,
+            commitOid: row.version?.commitOid ?? null,
+            gitRef: row.version?.gitRef ?? null,
+            activeSandboxId: row.envRow.activeSandboxId,
+            activeSandboxExternalId: row.sandbox?.externalInstanceId ?? null,
+            activeDataGenerationId: row.envRow.activeDataGenerationId,
+            accessExpiresAt: row.preview.accessExpiresAt,
+        };
+    }
+
+    private async wakeupOrReuse(record: ResolvedPreviewRecord): Promise<string> {
+        const reused = await this.tryReuseActiveSandbox(record);
+        if (reused) {
+            return reused;
+        }
+        return this.provisionAndStartSandbox(record);
+    }
+
+    private async tryReuseActiveSandbox(record: ResolvedPreviewRecord): Promise<string | null> {
+        if (!record.activeSandboxExternalId || !this.sandboxProvider.getEndpointUrl) {
+            return null;
+        }
+        const health = await this.sandboxProvider.healthCheck(record.activeSandboxExternalId);
+        if (!health.ok) {
+            return null;
+        }
+        return this.sandboxProvider.getEndpointUrl(
+            record.activeSandboxExternalId,
+            PREVIEW_INTERNAL_PORT,
+        );
+    }
+
+    private async provisionAndStartSandbox(record: ResolvedPreviewRecord): Promise<string> {
+        if (!this.sandboxProvider.getEndpointUrl) {
+            throw new Error("SandboxProvider does not support getEndpointUrl");
+        }
+        const repoDir = resolveRepoDir(this.env.AB_DATA_ROOT, record.repositoryKey);
+        const ref = record.commitOid ?? record.gitRef ?? "refs/heads/main";
+        const exported = await exportCleanProject({ repoDir, ref });
+        const genKey = `gen-${(record.activeDataGenerationId ?? BigInt(record.envRuntimeGeneration)).toString()}`;
+        const hostDataDir = path.resolve(
+            this.env.AB_DATA_ROOT,
+            "app-envs",
+            record.envPublicId,
+            "gens",
+            genKey,
+        );
+        await mkdir(hostDataDir, { recursive: true });
+
+        const instance = await this.sandboxProvider.provision({
+            name: `ab-preview-${record.subdomainLabel}-${nanoid(6).toLowerCase()}`,
+            kind: "preview",
+            image: this.env.AB_SANDBOX_IMAGE,
+            mounts: [{ hostPath: hostDataDir, containerPath: "/data", readOnly: false }],
+            workingDir: "/workspace",
+            labels: {
+                "appbuilder.preview_id": record.previewId,
+                "appbuilder.env_id": record.envPublicId,
+            },
+        });
+
+        try {
+            await this.prepareAndLaunchRuntime(instance.id, exported.files);
+            const endpointUrl = await this.sandboxProvider.getEndpointUrl(
+                instance.id,
+                PREVIEW_INTERNAL_PORT,
+            );
+            await this.pollHealthEndpoint(endpointUrl);
+            await this.persistRunningSandbox(record, instance.provider, instance.id);
+            this.cache.delete(record.subdomainLabel.toLowerCase());
+            return endpointUrl;
+        } catch (error) {
+            await this.sandboxProvider.terminate(instance.id).catch((termErr: unknown) => {
+                this.logger.warn(
+                    { err: termErr, sandbox_id: instance.id },
+                    "preview_sandbox_cleanup_failed",
+                );
+            });
+            throw error;
+        }
+    }
+
+    private async prepareAndLaunchRuntime(
+        instanceId: string,
+        files: Readonly<Record<string, string>>,
+    ): Promise<void> {
+        if (this.sandboxProvider.writeFiles) {
+            const entries: SandboxFileEntry[] = Object.entries(files).map(([relPath, content]) => ({
+                path: `/workspace/${relPath}`,
+                content,
+            }));
+            await this.sandboxProvider.writeFiles(instanceId, entries);
+        }
+        const linkRes = await this.sandboxProvider.exec(
+            instanceId,
+            ["sh", "-c", "ln -sfn /opt/ab-template/node_modules /workspace/node_modules"],
+            { cwd: "/workspace" },
+        );
+        if (linkRes.exitCode !== 0) {
+            throw new Error(`Failed to link template node_modules: ${linkRes.stderr}`);
+        }
+        const buildRes = await this.sandboxProvider.exec(instanceId, ["npm", "run", "build"], {
+            cwd: "/workspace",
+            env: { AB_PREVIEW_INSTRUMENT: "1" },
+            timeoutMs: BUILD_TIMEOUT_MS,
+        });
+        if (buildRes.exitCode !== 0) {
+            throw new Error(`Preview build failed: ${buildRes.stderr || buildRes.stdout}`);
+        }
+        await this.sandboxProvider.exec(instanceId, ["node", "dist/server/runtime/server.js"], {
+            cwd: "/workspace",
+            background: true,
+            env: {
+                PORT: String(PREVIEW_INTERNAL_PORT),
+                HOST: "0.0.0.0",
+                APP_DATA_DIR: "/data",
+                APP_MODE: "preview_owner",
+            },
+        });
+    }
+
+    private async pollHealthEndpoint(endpointUrl: string): Promise<void> {
+        const healthUrl = `${endpointUrl.replace(/\/+$/, "")}/__ab/health`;
+        const deadline = Date.now() + this.healthPollTimeoutMs;
+        while (Date.now() < deadline) {
+            try {
+                const res = await this.fetchImpl(healthUrl, { method: "GET" });
+                if (res.status === 200) {
+                    return;
+                }
+            } catch {
+                // Runtime still booting; retry until deadline.
+            }
+            await sleep(this.healthPollIntervalMs);
+        }
+        throw new Error(`Preview runtime health check timed out: ${healthUrl}`);
+    }
+
+    private async persistRunningSandbox(
+        record: ResolvedPreviewRecord,
+        provider: string,
+        externalInstanceId: string,
+    ): Promise<void> {
+        const now = new Date();
+        if (record.activeSandboxId) {
+            await this.db
+                .update(sandboxes)
+                .set({ status: "stopped", updatedAt: now })
+                .where(eq(sandboxes.id, record.activeSandboxId));
+        }
+        const [sandboxRow] = await this.db
+            .insert(sandboxes)
+            .values({
+                publicId: nanoid(21),
+                projectId: record.projectId,
+                environmentId: record.environmentId,
+                purpose: "preview",
+                provider,
+                externalInstanceId,
+                imageDigest: this.env.AB_SANDBOX_IMAGE,
+                resourceLimits: resolveSandboxQuota("preview"),
+                status: "running",
+                mountedDataGenerationId: record.activeDataGenerationId,
+                mountMode: "read_write",
+                runtimeGeneration: BigInt(record.envRuntimeGeneration),
+            })
+            .returning({ id: sandboxes.id });
+
+        await this.db
+            .update(applicationEnvironments)
+            .set({
+                activeSandboxId: sandboxRow!.id,
+                status: "ready",
+                lastActivityAt: now,
+                updatedAt: now,
+            })
+            .where(eq(applicationEnvironments.id, record.environmentId));
+
+        await this.db
+            .update(projectPreviews)
+            .set({
+                sandboxId: sandboxRow!.id,
+                status: "ready",
+                lastAccessedAt: now,
+                updatedAt: now,
+            })
+            .where(eq(projectPreviews.id, record.previewRowId));
+    }
+}

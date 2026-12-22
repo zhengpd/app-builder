@@ -11,12 +11,14 @@ import {
     projects,
 } from "../../infrastructure/db/schema/index.js";
 import { AppError } from "../errors.js";
+import { signPreviewTicket } from "../../preview-proxy/preview-ticket.js";
 import { createHistoricalPreviewEnvironment } from "../versions/restore-service.js";
 
 type PreviewKind = "owner_current" | "candidate" | "historical" | "share_demo";
 type PreviewRow = typeof projectPreviews.$inferSelect;
 
 const PREVIEW_ACCESS_TTL_MS = 2 * 60 * 60 * 1000;
+const PREVIEW_TICKET_TTL_MS = 5 * 60 * 1000;
 
 export function buildPreviewOriginUrl(env: BackendEnv, subdomainLabel: string): string {
     const port = env.NODE_ENV === "production" ? "" : `:${env.AB_PREVIEW_PROXY_PORT}`;
@@ -31,12 +33,17 @@ function toPreviewDto(
     candidatePub: string | null,
 ) {
     const originUrl = buildPreviewOriginUrl(env, row.subdomainLabel);
+    const ticket = signPreviewTicket(env.AB_PREVIEW_COOKIE_SECRET, {
+        previewId: row.publicId,
+        subdomainLabel: row.subdomainLabel,
+        exp: Date.now() + PREVIEW_TICKET_TTL_MS,
+    });
     return {
         previewId: row.publicId,
         kind: row.kind as PreviewKind,
         status: row.status as "starting" | "ready" | "sleeping" | "expired" | "failed" | "revoked",
         originUrl,
-        exchangeUrl: `${originUrl}/__ab/exchange`,
+        exchangeUrl: `${originUrl}/__ab/exchange?ticket=${encodeURIComponent(ticket)}`,
         runtimeGeneration: Number(row.runtimeGeneration),
         versionId: versionPub,
         candidateId: candidatePub,
