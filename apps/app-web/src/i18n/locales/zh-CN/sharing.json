@@ -1,4 +1,6 @@
 {
+    "demoResetNotice": "上次演示长时间未使用，已为你重建演示。",
+    "demoUnavailable": "此分享应用暂无可用的演示预览。",
     "publicTitle": "公开应用演示",
     "remixButton": "Remix 到我的空间",
     "demoBadge": "只读隔离演示环境",

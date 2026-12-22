@@ -30,7 +30,7 @@ const ORDERED_PHASES: readonly OperationPhase[] = [
     "delivering",
 ];
 
-function getStatusLabel(status: OperationStatus, t: TranslationBundle["workspace"]): string {
+export function getStatusLabel(status: OperationStatus, t: TranslationBundle["workspace"]): string {
     const map: Record<OperationStatus, string> = {
         queued: t.statusQueued,
         preparing: t.statusPreparing,
@@ -46,7 +46,7 @@ function getStatusLabel(status: OperationStatus, t: TranslationBundle["workspace
     return map[status];
 }
 
-function getPhaseLabel(phase: OperationPhase, t: TranslationBundle["workspace"]): string {
+export function getPhaseLabel(phase: OperationPhase, t: TranslationBundle["workspace"]): string {
     const map: Record<OperationPhase, string> = {
         analyzing: t.phaseAnalyzing,
         planning: t.phasePlanning,
@@ -121,7 +121,7 @@ export function PhaseProgressBar({
     );
 }
 
-function StepRow({ step }: { step: WorkspaceStep }) {
+export function StepRow({ step }: { step: WorkspaceStep }) {
     const { t } = useI18n();
     return (
         <div className="space-y-1.5">

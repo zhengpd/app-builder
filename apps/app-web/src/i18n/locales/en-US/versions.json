@@ -29,5 +29,7 @@
     "qualityInconclusive": "Inconclusive",
     "qualityEvidenceLabel": "Evidence",
     "qualityExternalUnverified": "External API unverified",
-    "qualityImpactLabel": "Impact assessment"
+    "qualityImpactLabel": "Impact assessment",
+    "diffBaselineEmpty": "No base version",
+    "qualityNoReport": "No quality report yet"
 }

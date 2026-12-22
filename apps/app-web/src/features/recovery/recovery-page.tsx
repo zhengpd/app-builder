@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Check, CheckCircle2, Copy, Globe, KeyRound, ShieldAlert } from "lucide-react";
 import {
     recoveryConfirmResponseSchema,
@@ -7,6 +7,7 @@ import {
 } from "@app-builder/contracts";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { ApiClientError, apiRequest } from "../../lib/api-client.js";
+import { useSession } from "../session/session-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { Card } from "../../components/ui/card.js";
@@ -16,11 +17,13 @@ type RecoveryStage = "step1" | "step2" | "completed";
 interface PendingAttempt {
     attemptId: string;
     pendingNewCode: string;
+    confirmationKey: string;
     expiresAt: string;
 }
 
 function RecoveryHeader() {
-    const { t, toggleLocale } = useI18n();
+    const { t, locale } = useI18n();
+    const { setLocale } = useSession();
     return (
         <header className="border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
             <div className="mx-auto flex max-w-3xl items-center justify-between px-6 py-3">
@@ -34,7 +37,7 @@ function RecoveryHeader() {
                 <Button
                     variant="secondary"
                     data-testid="locale-toggle"
-                    onClick={toggleLocale}
+                    onClick={() => void setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
                     className="px-3 py-1.5 text-xs"
                 >
                     <Globe className="h-3.5 w-3.5" />
@@ -55,11 +58,17 @@ function Step1Form(props: {
     return (
         <form onSubmit={props.onSubmit} className="space-y-4">
             <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                <label
+                    htmlFor="recovery-old-code"
+                    className="text-xs font-medium text-[var(--text-secondary)]"
+                >
                     {t.recovery.oldCodeLabel}
                 </label>
                 <input
+                    id="recovery-old-code"
                     data-testid="recovery-old-code-input"
+                    maxLength={128}
+                    disabled={props.submitting}
                     value={props.oldCode}
                     onChange={(event) => props.onChange(event.target.value)}
                     placeholder={t.recovery.oldCodePlaceholder}
@@ -84,9 +93,10 @@ function NewCodeCopyBox({ code }: { code: string }) {
     const { t } = useI18n();
     const [copied, setCopied] = useState(false);
     const handleCopy = () => {
-        void navigator.clipboard?.writeText(code).catch(() => {});
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        void navigator.clipboard?.writeText(code).then(
+            () => setCopied(true),
+            () => setCopied(false),
+        );
     };
 
     return (
@@ -112,6 +122,7 @@ function NewCodeCopyBox({ code }: { code: string }) {
 function Step2Confirm(props: {
     attempt: PendingAttempt;
     savedChecked: boolean;
+    retryClaim: boolean;
     submitting: boolean;
     onToggleSaved: (checked: boolean) => void;
     onConfirm: () => void;
@@ -121,6 +132,7 @@ function Step2Confirm(props: {
     return (
         <div className="space-y-4">
             <NewCodeCopyBox code={props.attempt.pendingNewCode} />
+            {props.retryClaim ? <p role="status">{t.recovery.offlineRetryHint}</p> : null}
             <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
                 <input
                     type="checkbox"
@@ -136,9 +148,15 @@ function Step2Confirm(props: {
                     onClick={props.onConfirm}
                     className="flex-1"
                 >
-                    {t.recovery.confirmSwitchButton}
+                    {props.retryClaim
+                        ? t.recovery.retryClaimButton
+                        : t.recovery.confirmSwitchButton}
                 </Button>
-                <Button variant="danger" disabled={props.submitting} onClick={props.onAbort}>
+                <Button
+                    variant="danger"
+                    disabled={props.submitting || props.retryClaim}
+                    onClick={props.onAbort}
+                >
                     {t.recovery.abortButton}
                 </Button>
             </div>
@@ -170,7 +188,6 @@ function RecoveryCompletedView() {
 }
 
 interface RecoveryActionState {
-    oldCode: string;
     attempt: PendingAttempt | null;
     setSubmitting: (v: boolean) => void;
     setErrorMessage: (v: string | null) => void;
@@ -180,21 +197,27 @@ interface RecoveryActionState {
     setStage: (v: RecoveryStage) => void;
 }
 
-async function runInitiateRecovery(state: RecoveryActionState, errors: Record<string, string>) {
+async function runInitiateRecovery(
+    state: RecoveryActionState,
+    errors: Record<string, string>,
+    oldCode: string,
+    idempotencyKey: string,
+) {
     state.setSubmitting(true);
     state.setErrorMessage(null);
     state.setNotice(null);
     try {
-        const res = await apiRequest("/api/v1/recovery/initiate", {
+        const res = await apiRequest("/api/v1/workspace/recovery/initiate", {
             method: "POST",
-            body: { recoveryCode: state.oldCode.trim() },
+            body: { recoveryCode: oldCode.trim() },
+            idempotencyKey,
             schema: recoveryInitiateResponseSchema,
         });
-        state.setAttempt(res.data);
+        state.setAttempt({ ...res.data, confirmationKey: crypto.randomUUID() });
         state.setStage("step2");
     } catch (err) {
         const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
-        state.setErrorMessage(errors[code] ?? "");
+        state.setErrorMessage(errors[code] ?? errors.INTERNAL_ERROR ?? null);
     } finally {
         state.setSubmitting(false);
     }
@@ -203,6 +226,7 @@ async function runInitiateRecovery(state: RecoveryActionState, errors: Record<st
 async function runConfirmRecovery(
     state: RecoveryActionState,
     errors: Record<string, string>,
+    setRetryClaim: (retry: boolean) => void,
     onLocale: (locale: "zh-CN" | "en-US") => void,
 ) {
     if (!state.attempt) {
@@ -211,39 +235,55 @@ async function runConfirmRecovery(
     state.setSubmitting(true);
     state.setErrorMessage(null);
     try {
-        const res = await apiRequest("/api/v1/recovery/confirm", {
+        const res = await apiRequest("/api/v1/workspace/recovery/confirm", {
             method: "POST",
             body: { attemptId: state.attempt.attemptId },
             schema: recoveryConfirmResponseSchema,
+            idempotencyKey: state.attempt.confirmationKey,
         });
         onLocale(res.data.locale);
+        state.setAttempt(null);
         state.setStage("completed");
     } catch (err) {
         const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
-        state.setErrorMessage(errors[code] ?? "");
+        if (!(err instanceof ApiClientError) || err.status >= 500) {
+            setRetryClaim(true);
+        } else if (err.status === 401 || err.status === 404 || err.status === 410) {
+            setRetryClaim(false);
+            state.setAttempt(null);
+            state.setSavedChecked(false);
+            state.setStage("step1");
+        }
+        state.setErrorMessage(errors[code] ?? errors.INTERNAL_ERROR ?? null);
     } finally {
         state.setSubmitting(false);
     }
 }
 
-async function runAbortRecovery(state: RecoveryActionState, abortedNotice: string) {
+async function runAbortRecovery(
+    state: RecoveryActionState,
+    abortedNotice: string,
+    errors: Record<string, string>,
+) {
     if (!state.attempt) {
         return;
     }
     state.setSubmitting(true);
     try {
-        await apiRequest("/api/v1/recovery/abort", {
+        await apiRequest("/api/v1/workspace/recovery/abort", {
             method: "POST",
             body: { attemptId: state.attempt.attemptId },
         });
-    } catch {
-        // Reset local step even if already expired.
-    } finally {
-        state.setSubmitting(false);
+        state.setErrorMessage(null);
         state.setAttempt(null);
         state.setSavedChecked(false);
         state.setStage("step1");
         state.setNotice(abortedNotice);
+    } catch (err) {
+        const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
+        state.setErrorMessage(errors[code] ?? errors.INTERNAL_ERROR ?? null);
+    } finally {
+        state.setSubmitting(false);
     }
 }
 
@@ -273,7 +313,10 @@ function RecoveryCardHeader({
                 <Badge tone={step2Tone}>2. {t.recovery.step2}</Badge>
             </div>
             {errorMessage ? (
-                <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-[var(--danger)]">
+                <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-[var(--danger)]"
+                >
                     <ShieldAlert className="h-4 w-4 shrink-0" />
                     <span>{errorMessage}</span>
                 </div>
@@ -292,6 +335,7 @@ interface RecoveryStageBodyProps {
     oldCode: string;
     attempt: PendingAttempt | null;
     savedChecked: boolean;
+    retryClaim: boolean;
     submitting: boolean;
     onOldCodeChange: (v: string) => void;
     onSavedCheckedChange: (v: boolean) => void;
@@ -316,6 +360,7 @@ function RecoveryStageBody(props: RecoveryStageBodyProps) {
             <Step2Confirm
                 attempt={props.attempt}
                 savedChecked={props.savedChecked}
+                retryClaim={props.retryClaim}
                 submitting={props.submitting}
                 onToggleSaved={props.onSavedCheckedChange}
                 onConfirm={props.onConfirm}
@@ -326,48 +371,90 @@ function RecoveryStageBody(props: RecoveryStageBodyProps) {
     return <RecoveryCompletedView />;
 }
 
-export function RecoveryPage() {
-    const { t, setLocale } = useI18n();
-    const [stage, setStage] = useState<RecoveryStage>("step1");
+function useRecoveryNavigation() {
+    const navigate = useNavigate();
+    const { setLocale } = useI18n();
+    const { refresh } = useSession();
+    return (locale: "zh-CN" | "en-US") => {
+        setLocale(locale);
+        void refresh().then(() => navigate("/", { replace: true }));
+    };
+}
+
+function useRecoveryCodeInput() {
     const [oldCode, setOldCode] = useState("");
+    const initiateKey = useRef<string | null>(null);
+    const changeCode = (code: string) => {
+        if (code.trim() !== oldCode.trim()) initiateKey.current = null;
+        setOldCode(code);
+    };
+    return { oldCode, changeCode, initiateKey };
+}
+
+function useRecoveryFlow() {
+    const { t } = useI18n();
+    const completeRecovery = useRecoveryNavigation();
+    const { oldCode, changeCode, initiateKey } = useRecoveryCodeInput();
+    const [stage, setStage] = useState<RecoveryStage>("step1");
     const [attempt, setAttempt] = useState<PendingAttempt | null>(null);
     const [savedChecked, setSavedChecked] = useState(false);
+    const [retryClaim, setRetryClaim] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
 
     const stateBag: RecoveryActionState = {
-        oldCode,
         attempt,
         setSubmitting,
         setErrorMessage,
         setNotice,
         setAttempt,
         setSavedChecked,
-        setStage,
+        setStage: (next) => {
+            if (next === "step2") initiateKey.current = null;
+            setStage(next);
+        },
     };
 
+    function verify(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (submitting) return;
+        initiateKey.current ??= crypto.randomUUID();
+        void runInitiateRecovery(stateBag, t.errors, oldCode, initiateKey.current);
+    }
+
+    const body: RecoveryStageBodyProps = {
+        stage,
+        oldCode,
+        attempt,
+        savedChecked,
+        retryClaim,
+        submitting,
+        onOldCodeChange: changeCode,
+        onSavedCheckedChange: setSavedChecked,
+        onVerify: verify,
+        onConfirm: () => {
+            if (savedChecked && !submitting)
+                void runConfirmRecovery(stateBag, t.errors, setRetryClaim, completeRecovery);
+        },
+        onAbort: () => void runAbortRecovery(stateBag, t.recovery.abortedNotice, t.errors),
+    };
+    return { body, errorMessage, notice };
+}
+
+export function RecoveryPage() {
+    const { body, errorMessage, notice } = useRecoveryFlow();
     return (
         <div className="min-h-screen bg-[var(--bg-canvas)]">
             <RecoveryHeader />
             <main className="mx-auto max-w-xl px-6 py-12">
                 <Card className="p-6 space-y-5">
-                    <RecoveryCardHeader stage={stage} errorMessage={errorMessage} notice={notice} />
-                    <RecoveryStageBody
-                        stage={stage}
-                        oldCode={oldCode}
-                        attempt={attempt}
-                        savedChecked={savedChecked}
-                        submitting={submitting}
-                        onOldCodeChange={setOldCode}
-                        onSavedCheckedChange={setSavedChecked}
-                        onVerify={(e) => {
-                            e.preventDefault();
-                            void runInitiateRecovery(stateBag, t.errors);
-                        }}
-                        onConfirm={() => void runConfirmRecovery(stateBag, t.errors, setLocale)}
-                        onAbort={() => void runAbortRecovery(stateBag, t.recovery.abortedNotice)}
+                    <RecoveryCardHeader
+                        stage={body.stage}
+                        errorMessage={errorMessage}
+                        notice={notice}
                     />
+                    <RecoveryStageBody {...body} />
                 </Card>
             </main>
         </div>

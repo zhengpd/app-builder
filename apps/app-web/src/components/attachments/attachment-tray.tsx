@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Paperclip, RefreshCw, X } from "lucide-react";
 import { useI18n } from "../../i18n/i18n-context.js";
 import type { TranslationBundle } from "../../i18n/index.js";
@@ -28,8 +28,10 @@ export interface AttachmentTrayProps {
     projectId?: string;
     attachments: AttachedAsset[];
     onChange: (next: AttachedAsset[]) => void;
+    onPendingChange?: (pending: boolean) => void;
     disabled?: boolean;
     maxFiles?: number;
+    children?: ReactNode;
 }
 
 const USAGE_OPTIONS: AttachmentUsageKind[] = ["style_reference", "web_asset", "issue_screenshot"];
@@ -85,15 +87,10 @@ async function uploadAsset(
     }
 }
 
-function createPendingItems(
-    files: readonly File[],
-    room: number,
-    counter: { current: number },
-): PendingItem[] {
+function createPendingItems(files: readonly File[], room: number): PendingItem[] {
     return files.slice(0, Math.max(0, room)).map((file) => {
-        counter.current += 1;
         return {
-            localId: `local-${counter.current}`,
+            localId: crypto.randomUUID(),
             file,
             usageKind: defaultUsageFor(file),
             status: "reading",
@@ -103,52 +100,58 @@ function createPendingItems(
     });
 }
 
-function useAttachmentUploader(
-    projectId: string | undefined,
-    attachments: AttachedAsset[],
-    onChange: (next: AttachedAsset[]) => void,
-    maxFiles: number,
-) {
-    const { t } = useI18n();
+function usePendingAttachments(onPendingChange?: (pending: boolean) => void) {
     const [pending, setPending] = useState<PendingItem[]>([]);
-    const counterRef = useRef(0);
+    const pendingRef = useRef(pending);
+    const update = useCallback(
+        (action: (items: PendingItem[]) => PendingItem[]) => {
+            const next = action(pendingRef.current);
+            pendingRef.current = next;
+            setPending(next);
+            onPendingChange?.(next.length > 0);
+        },
+        [onPendingChange],
+    );
+    return { pending, pendingRef, update };
+}
+
+function useAttachmentUploader({
+    projectId,
+    attachments,
+    onChange,
+    onPendingChange,
+    maxFiles = 12,
+}: AttachmentTrayProps) {
+    const { t } = useI18n();
+    const { pending, pendingRef, update } = usePendingAttachments(onPendingChange);
     const attachmentsRef = useRef(attachments);
     attachmentsRef.current = attachments;
 
-    const patch = useCallback((localId: string, next: Partial<PendingItem>) => {
-        setPending((prev) => prev.map((p) => (p.localId === localId ? { ...p, ...next } : p)));
-    }, []);
-
-    const start = useCallback(
-        (item: PendingItem) => {
-            void uploadAsset(
-                item,
-                projectId,
-                patch,
-                (asset) => {
-                    setPending((prev) => prev.filter((p) => p.localId !== item.localId));
-                    onChange([...attachmentsRef.current, asset]);
-                },
-                t,
-            );
-        },
-        [onChange, patch, projectId, t],
-    );
-
-    const addFiles = useCallback(
-        (files: readonly File[]) => {
-            const room = maxFiles - attachmentsRef.current.length - pending.length;
-            const items = createPendingItems(files, room, counterRef);
-            setPending((prev) => [...prev, ...items]);
-            items.forEach(start);
-        },
-        [maxFiles, pending.length, start],
-    );
-
-    const remove = useCallback((localId: string) => {
-        setPending((prev) => prev.filter((p) => p.localId !== localId));
-    }, []);
-
+    const patch = (localId: string, next: Partial<PendingItem>) =>
+        update((prev) => prev.map((p) => (p.localId === localId ? { ...p, ...next } : p)));
+    const remove = (localId: string) => update((prev) => prev.filter((p) => p.localId !== localId));
+    const start = (item: PendingItem) => {
+        void uploadAsset(
+            item,
+            projectId,
+            patch,
+            (asset) => {
+                const active = pendingRef.current.find((p) => p.localId === item.localId);
+                if (!active) return;
+                const next = [...attachmentsRef.current, { ...asset, usageKind: active.usageKind }];
+                attachmentsRef.current = next;
+                onChange(next);
+                remove(item.localId);
+            },
+            t,
+        );
+    };
+    const addFiles = (files: readonly File[]) => {
+        const room = maxFiles - attachmentsRef.current.length - pendingRef.current.length;
+        const items = createPendingItems(files, room);
+        update((prev) => [...prev, ...items]);
+        items.forEach(start);
+    };
     return { pending, addFiles, start, remove, patch };
 }
 
@@ -385,30 +388,26 @@ function TrayAddButton({
     );
 }
 
-export function AttachmentTray({
-    projectId,
-    attachments,
-    onChange,
-    disabled = false,
-    maxFiles = 12,
-}: AttachmentTrayProps) {
-    const uploader = useAttachmentUploader(projectId, attachments, onChange, maxFiles);
-
-    const addFiles = (files: readonly File[]) => {
-        if (!disabled) {
-            uploader.addFiles(files);
-        }
-    };
+function AttachmentDropZone({
+    addFiles,
+    children,
+}: {
+    addFiles: (files: File[]) => void;
+    children: ReactNode;
+}) {
     const onDrop = (event: DragEvent) => {
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length === 0) return;
         event.preventDefault();
-        addFiles(Array.from(event.dataTransfer.files));
+        addFiles(files);
     };
-    const full = attachments.length + uploader.pending.length >= maxFiles;
 
     return (
         <div
             data-testid="attachment-tray"
-            onDragOver={(event) => event.preventDefault()}
+            onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+            }}
             onDrop={onDrop}
             onPaste={(event) => {
                 const files = Array.from(event.clipboardData.files);
@@ -419,6 +418,37 @@ export function AttachmentTray({
             }}
             className="flex flex-col gap-1.5"
         >
+            {children}
+        </div>
+    );
+}
+
+export function AttachmentTray({
+    projectId,
+    attachments,
+    onChange,
+    onPendingChange,
+    disabled = false,
+    maxFiles = 12,
+    children,
+}: AttachmentTrayProps) {
+    const uploader = useAttachmentUploader({
+        projectId,
+        attachments,
+        onChange,
+        onPendingChange,
+        maxFiles,
+    });
+
+    const addFiles = (files: readonly File[]) => {
+        if (!disabled) {
+            uploader.addFiles(files);
+        }
+    };
+    const full = attachments.length + uploader.pending.length >= maxFiles;
+    return (
+        <AttachmentDropZone addFiles={addFiles}>
+            {children}
             <AttachedList attachments={attachments} disabled={disabled} onChange={onChange} />
             <PendingList
                 pending={uploader.pending}
@@ -427,6 +457,6 @@ export function AttachmentTray({
                 patch={uploader.patch}
             />
             <TrayAddButton disabled={disabled || full} onFiles={addFiles} />
-        </div>
+        </AttachmentDropZone>
     );
 }

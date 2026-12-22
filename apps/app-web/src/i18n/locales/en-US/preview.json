@@ -31,5 +31,9 @@
     "stateExpiredTitle": "Preview ticket expired",
     "expiredRefreshButton": "Refreshing ticket…",
     "visualEditConfirmTitle": "Confirm selection?",
-    "visualEditConfirmBody": "This element will be the edit target. You can reselect or cancel."
+    "visualEditConfirmBody": "This element will be the edit target. You can reselect or cancel.",
+    "visualEditCapture": "Select screenshot region",
+    "screenshotConfirmTitle": "Upload this screenshot?",
+    "screenshotConfirmBody": "This screenshot will be attached to this operation.",
+    "screenshotUploaded": "Screenshot uploaded"
 }

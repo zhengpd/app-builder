@@ -1,434 +1,304 @@
-import { useEffect, useState } from "react";
+import {
+    useEffect,
+    useRef,
+    useState,
+    type CSSProperties,
+    type KeyboardEvent,
+    type PointerEvent,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Globe, Share2, ShieldCheck, ShieldOff } from "lucide-react";
 import {
     projectWorkspaceSnapshotSchema,
-    type InstructionDeliveryMode,
-    type SseEvent,
+    type ProjectWorkspaceSnapshot,
 } from "@app-builder/contracts";
-import { useI18n } from "../../i18n/i18n-context.js";
-import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
-import { apiRequest, subscribeProjectEvents } from "../../lib/api-client.js";
-import { useDraft } from "../../stores/draft-store.js";
-import { ConversationPanel } from "./conversation-panel.js";
-import { PreviewPane } from "./preview-pane.js";
-import { CodeTreeViewer, VersionsTimelinePane } from "./versions-and-code-pane.js";
-import { ShareTabPane } from "./workspace-share-pane.js";
-import {
-    createEmptyWorkspaceState,
-    type VisualEditLocator,
-    type WorkspaceState,
-    type WorkspaceTab,
-    type WorkspaceVersionItem,
-} from "./types/workspace-model.js";
+import { useI18n } from "../../i18n/i18n-context.js";
+import { apiRequest } from "../../lib/api-client.js";
+import { errorCode } from "../../lib/error-messages.js";
+import { queryKeys } from "../../lib/query-keys.js";
+import { useOperation } from "./chat/chat-data.js";
+import { isTerminal } from "./chat/chat-operation.js";
+import { ChatWorkspacePanel } from "./chat/chat-workspace-panel.js";
+import { WorkspaceRightPane, type RightTab } from "./right-pane/workspace-right-pane.js";
+import { WorkspaceTopBar } from "./top-bar/workspace-top-bar.js";
+import type { VisualEditLocator, WorkspaceState } from "./types/workspace-model.js";
+import { WorkspaceFixtureView } from "./workspace-fixture-view.js";
 
-function applySseEvent(prev: WorkspaceState, event: SseEvent): WorkspaceState {
-    if (event.type === "operation.status_changed") {
-        return {
-            ...prev,
-            operationStatus: event.status,
-            operationPhase: event.phase ?? prev.operationPhase,
-        };
-    }
-    if (event.type === "operation.phase_changed") {
-        return { ...prev, operationPhase: event.phase };
-    }
-    if (event.type === "version.committed") {
-        return { ...prev, currentVersionNumber: event.versionNumber, previewStale: true };
-    }
-    return prev;
+const MIN_CHAT_WIDTH = 320;
+const MAX_CHAT_WIDTH = 560;
+const DEFAULT_CHAT_WIDTH = 400;
+
+function clampWidth(value: number): number {
+    return Math.min(MAX_CHAT_WIDTH, Math.max(MIN_CHAT_WIDTH, value));
 }
 
-function restoreVersionState(prev: WorkspaceState, version: WorkspaceVersionItem): WorkspaceState {
-    const nextNum = prev.currentVersionNumber + 1;
-    return {
-        ...prev,
-        currentVersionNumber: nextNum,
-        viewingVersionNumber: nextNum,
-        versions: [
-            {
-                id: `ver_${nextNum}`,
-                versionNumber: nextNum,
-                summary: `Restored from V${version.versionNumber}`,
-                createdAt: new Date().toISOString(),
-                isCurrent: true,
-                filesChanged: version.filesChanged,
-            },
-            ...prev.versions.map((item) => ({ ...item, isCurrent: false })),
-        ],
-    };
+function useProjectSnapshot(projectId: string) {
+    return useQuery<ProjectWorkspaceSnapshot>({
+        queryKey: queryKeys.projectSnapshot(projectId),
+        enabled: Boolean(projectId),
+        queryFn: async ({ signal }) =>
+            (
+                await apiRequest(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
+                    schema: projectWorkspaceSnapshotSchema,
+                    signal,
+                })
+            ).data,
+    });
 }
 
-function appendUserMessage(
-    prev: WorkspaceState,
-    content: string,
-    deliveryMode: InstructionDeliveryMode,
-): WorkspaceState {
-    return {
-        ...prev,
-        operationStatus: prev.operationStatus === "paused" ? "running" : prev.operationStatus,
-        messages: [
-            ...prev.messages,
-            {
-                id: `msg_${Date.now()}`,
-                role: "user",
-                content,
-                deliveryMode,
-                createdAt: new Date().toISOString(),
-            },
-        ],
-    };
+function usePreviewStaleFlag(currentVersionId: string | null, viewedVersionId: string | null) {
+    const previousVersion = useRef<string | null>(currentVersionId);
+    const [stale, setStale] = useState(false);
+
+    useEffect(() => {
+        const prev = previousVersion.current;
+        previousVersion.current = currentVersionId;
+        if (prev && currentVersionId && prev !== currentVersionId && !viewedVersionId) {
+            setStale(true);
+        }
+    }, [currentVersionId, viewedVersionId]);
+
+    return { stale, clearStale: () => setStale(false) };
 }
 
-function TopBarTitleGroup({ state }: { state: WorkspaceState }) {
+function MobilePaneSwitcher({
+    mobilePane,
+    onSelect,
+}: {
+    mobilePane: "chat" | "preview";
+    onSelect: (pane: "chat" | "preview") => void;
+}) {
     const { t } = useI18n();
-    const adminLabel = state.appAdminReady ? t.workspace.adminReady : t.workspace.adminUnset;
-
     return (
-        <div className="flex items-center gap-3 min-w-0">
-            <Link
-                to="/"
-                aria-label={t.common.backHome}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+        <div className="flex items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 lg:hidden">
+            <Button
+                variant={mobilePane === "chat" ? "primary" : "secondary"}
+                aria-pressed={mobilePane === "chat"}
+                onClick={() => onSelect("chat")}
+                className="flex-1 py-1 text-xs"
             >
-                <ArrowLeft className="h-4 w-4" />
-                <span className="hidden sm:inline">{t.common.backHome}</span>
-            </Link>
-            <h1
-                data-testid="workspace-title"
-                className="truncate text-sm font-semibold text-[var(--text-primary)]"
+                {t.workspace.conversationTitle}
+            </Button>
+            <Button
+                variant={mobilePane === "preview" ? "primary" : "secondary"}
+                aria-pressed={mobilePane === "preview"}
+                onClick={() => onSelect("preview")}
+                className="flex-1 py-1 text-xs"
             >
-                {state.projectName}
-            </h1>
-            <Badge tone="accent" className="font-mono">
-                V{state.currentVersionNumber}
-            </Badge>
-            <Badge
-                tone={state.appAdminReady ? "success" : "warning"}
-                className="hidden md:inline-flex gap-1"
-            >
-                {state.appAdminReady ? (
-                    <ShieldCheck className="h-3 w-3" />
-                ) : (
-                    <ShieldOff className="h-3 w-3" />
-                )}
-                <span>{adminLabel}</span>
-            </Badge>
+                {t.workspace.tabPreview}
+            </Button>
         </div>
     );
 }
 
-function WorkspaceTopBar({
-    state,
-    onOpenShareTab,
-}: {
-    state: WorkspaceState;
-    onOpenShareTab: () => void;
-}) {
-    const { t, toggleLocale } = useI18n();
-
+function SplitHandle({ width, onResize }: { width: number; onResize: (next: number) => void }) {
+    const dragStart = useRef<{ x: number; width: number } | null>(null);
+    const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+        dragStart.current = { x: event.clientX, width };
+        event.currentTarget.setPointerCapture(event.pointerId);
+    };
+    const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+        if (!dragStart.current) return;
+        onResize(clampWidth(dragStart.current.width + (event.clientX - dragStart.current.x)));
+    };
+    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "ArrowLeft") onResize(clampWidth(width - 24));
+        if (event.key === "ArrowRight") onResize(clampWidth(width + 24));
+    };
     return (
-        <header className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4">
-            <TopBarTitleGroup state={state} />
-            <div className="flex items-center gap-2">
-                <Button
-                    variant="secondary"
-                    onClick={onOpenShareTab}
-                    className="px-3 py-1.5 text-xs"
-                >
-                    <Share2 className="h-3.5 w-3.5" />
-                    <span>{t.workspace.shareButton}</span>
-                </Button>
-                <Button
-                    variant="secondary"
-                    data-testid="locale-toggle"
-                    onClick={toggleLocale}
-                    className="px-3 py-1.5 text-xs"
-                >
-                    <Globe className="h-3.5 w-3.5" />
-                    <span>{t.common.switchLanguage}</span>
-                </Button>
-            </div>
-        </header>
+        <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-valuenow={width}
+            aria-valuemin={MIN_CHAT_WIDTH}
+            aria-valuemax={MAX_CHAT_WIDTH}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={() => {
+                dragStart.current = null;
+            }}
+            onKeyDown={onKeyDown}
+            className="hidden w-1.5 shrink-0 cursor-col-resize bg-[var(--border-default)]/50 hover:bg-[var(--accent)] focus:bg-[var(--accent)] lg:block"
+        />
     );
 }
 
-function RightWorkspaceTabs({
-    activeTab,
-    onSelectTab,
-}: {
-    activeTab: WorkspaceTab;
-    onSelectTab: (tab: WorkspaceTab) => void;
-}) {
-    const { t } = useI18n();
-    const tabs: Array<{ id: WorkspaceTab; label: string }> = [
-        { id: "preview", label: t.workspace.tabPreview },
-        { id: "code", label: t.workspace.tabCode },
-        { id: "versions", label: t.workspace.tabVersions },
-        { id: "share", label: t.workspace.tabShare },
-    ];
-
-    return (
-        <div className="flex items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 pt-2">
-            {tabs.map((tab) => (
-                <button
-                    key={tab.id}
-                    type="button"
-                    data-testid={`tab-${tab.id}`}
-                    onClick={() => onSelectTab(tab.id)}
-                    className={`border-b-2 px-3 py-2 text-xs font-medium cursor-pointer ${
-                        activeTab === tab.id
-                            ? "border-[var(--accent)] text-[var(--accent)]"
-                            : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                >
-                    {tab.label}
-                </button>
-            ))}
-        </div>
-    );
-}
-
-interface RightWorkspacePanelProps {
-    state: WorkspaceState;
-    activeTab: WorkspaceTab;
+interface WorkspacePanelsProps {
+    snapshot: ProjectWorkspaceSnapshot;
+    viewedVersionId: string | null;
+    setViewedVersionId: (id: string | null) => void;
     locator: VisualEditLocator | null;
-    exportNotice: string | null;
-    onSelectTab: (tab: WorkspaceTab) => void;
-    onSetState: React.Dispatch<React.SetStateAction<WorkspaceState>>;
-    onSelectLocator: (loc: VisualEditLocator) => void;
-    onRestoreVersion: (ver: WorkspaceVersionItem) => void;
-    onExport: () => void;
+    setLocator: (loc: VisualEditLocator | null) => void;
+    rightTab: RightTab;
+    setRightTab: (tab: RightTab) => void;
+    chatWidth: number;
+    setChatWidth: (w: number) => void;
+    mobilePane: "chat" | "preview";
+    setMobilePane: (pane: "chat" | "preview") => void;
 }
 
-function SecondaryTabContent(props: RightWorkspacePanelProps) {
-    const { state, activeTab, onSetState } = props;
-    if (activeTab === "code") {
-        return (
-            <CodeTreeViewer
-                candidateFiles={state.candidateFiles}
-                committedFiles={state.committedFiles}
-                exportNotice={props.exportNotice}
-                onExport={props.onExport}
-            />
-        );
-    }
-    if (activeTab === "versions") {
-        return (
-            <VersionsTimelinePane
-                versions={state.versions}
-                onPreviewVersion={(verNum) => {
-                    onSetState((p) => ({ ...p, viewingVersionNumber: verNum }));
-                    props.onSelectTab("preview");
-                }}
-                onRestoreVersion={props.onRestoreVersion}
-                onExport={props.onExport}
-            />
-        );
-    }
-    if (activeTab === "share") {
-        return (
-            <ShareTabPane
-                state={state}
-                onChangeExpiry={(shareExpiry) => onSetState((p) => ({ ...p, shareExpiry }))}
-                onToggleShare={() => onSetState((p) => ({ ...p, shareActive: true }))}
-                onToggleRemix={() => onSetState((p) => ({ ...p, remixEnabled: !p.remixEnabled }))}
-            />
-        );
-    }
-    return null;
-}
-
-function RightWorkspacePanel(props: RightWorkspacePanelProps) {
-    const { state, activeTab, onSetState } = props;
-    const handleRestoreViewing = () => {
-        const target = state.versions.find((v) => v.versionNumber === state.viewingVersionNumber);
-        if (target) {
-            props.onRestoreVersion(target);
-        }
-    };
+function LiveWorkspaceRightColumn({
+    snapshot,
+    viewedVersionId,
+    setViewedVersionId,
+    setLocator,
+    rightTab,
+    setRightTab,
+    mobilePane,
+    setMobilePane,
+}: WorkspacePanelsProps) {
+    const operation = useOperation(snapshot.id, snapshot.activeOperationId ?? "");
+    const { stale, clearStale } = usePreviewStaleFlag(snapshot.currentVersionId, viewedVersionId);
+    const operationActive = Boolean(operation.data && !isTerminal(operation.data.status));
 
     return (
-        <section className="flex h-full flex-col overflow-hidden">
-            <RightWorkspaceTabs activeTab={activeTab} onSelectTab={props.onSelectTab} />
-            <div className="relative flex-1 overflow-hidden">
-                <div className={activeTab === "preview" ? "h-full" : "hidden"}>
-                    <PreviewPane
-                        projectName={state.projectName}
-                        currentVersionNumber={state.currentVersionNumber}
-                        viewingVersionNumber={state.viewingVersionNumber}
-                        currentVersionId={state.currentVersionId ?? ""}
-                        isStale={state.previewStale}
-                        visualEditLocator={props.locator}
-                        onBackToLatest={() =>
-                            onSetState((p) => ({
-                                ...p,
-                                viewingVersionNumber: p.currentVersionNumber,
-                            }))
-                        }
-                        onRestoreViewingVersion={handleRestoreViewing}
-                        onReloadStaleVersion={() =>
-                            onSetState((p) => ({
-                                ...p,
-                                previewStale: false,
-                                viewingVersionNumber: p.currentVersionNumber,
-                            }))
-                        }
-                        onSelectVisualEdit={props.onSelectLocator}
-                    />
-                </div>
-                <SecondaryTabContent {...props} />
+        <div
+            className={`min-h-0 min-w-0 flex-1 flex-col lg:flex ${
+                mobilePane === "preview" ? "flex" : "hidden"
+            }`}
+        >
+            <WorkspaceRightPane
+                projectId={snapshot.id}
+                currentVersionId={snapshot.currentVersionId}
+                currentVersionNumber={snapshot.currentVersionNumber}
+                candidateId={operation.data?.latestCandidateId}
+                operationId={snapshot.activeOperationId}
+                operationActive={operationActive}
+                operationPhase={operation.data?.phase}
+                appAdminRequired={snapshot.appAdmin.authEnabled && !snapshot.appAdmin.hasAdmin}
+                viewedVersionId={viewedVersionId}
+                onViewVersion={setViewedVersionId}
+                onSelectLocator={(next) => {
+                    setLocator(next);
+                    setMobilePane("chat");
+                }}
+                previewStale={stale}
+                onReloadCurrent={clearStale}
+                activeTab={rightTab}
+                onTabChange={setRightTab}
+            />
+        </div>
+    );
+}
+
+function LiveWorkspacePanels(props: WorkspacePanelsProps) {
+    const { snapshot, viewedVersionId, setViewedVersionId, locator, setLocator } = props;
+    const chatStyle = { "--chat-width": `${props.chatWidth}px` } as CSSProperties;
+    return (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div
+                style={chatStyle}
+                className={`min-h-0 shrink-0 flex-col lg:flex lg:w-[var(--chat-width)] ${
+                    props.mobilePane === "chat" ? "flex w-full" : "hidden"
+                }`}
+            >
+                <ChatWorkspacePanel
+                    projectId={snapshot.id}
+                    activeOperationId={snapshot.activeOperationId}
+                    currentVersionId={snapshot.currentVersionId}
+                    viewingVersionId={viewedVersionId}
+                    visualEditLocator={locator}
+                    onClearLocator={() => setLocator(null)}
+                    onBackToLatest={() => setViewedVersionId(null)}
+                    onOpenPreview={() => {
+                        props.setRightTab("preview");
+                        props.setMobilePane("preview");
+                    }}
+                    onOpenChanges={() => {
+                        props.setRightTab("changes");
+                        props.setMobilePane("preview");
+                    }}
+                    onOpenQuality={() => {
+                        props.setRightTab("quality");
+                        props.setMobilePane("preview");
+                    }}
+                    onOpenVersions={() => {
+                        props.setRightTab("changes");
+                        props.setMobilePane("preview");
+                    }}
+                />
             </div>
-        </section>
+            <SplitHandle width={props.chatWidth} onResize={props.setChatWidth} />
+            <LiveWorkspaceRightColumn {...props} />
+        </div>
     );
 }
 
-function useProjectEventStream(
-    projectId: string,
-    enabled: boolean,
-    setState: React.Dispatch<React.SetStateAction<WorkspaceState>>,
-) {
-    useEffect(() => {
-        if (!enabled) {
-            return;
-        }
-        return subscribeProjectEvents({
-            projectId,
-            onEvent: (ev) => setState((p) => applySseEvent(p, ev)),
-        });
-    }, [projectId, enabled, setState]);
-}
-
-function useWorkspaceSnapshot(
-    projectId: string,
-    enabled: boolean,
-    setState: React.Dispatch<React.SetStateAction<WorkspaceState>>,
-) {
-    useEffect(() => {
-        if (!enabled) {
-            return;
-        }
-        let cancelled = false;
-        void apiRequest(`/api/v1/projects/${projectId}`, {
-            schema: projectWorkspaceSnapshotSchema,
-        })
-            .then(({ data }) => {
-                if (cancelled) {
-                    return;
-                }
-                setState((p) => ({
-                    ...p,
-                    projectName: data.name,
-                    currentVersionId: data.currentVersionId,
-                    currentVersionNumber: data.currentVersionNumber ?? 0,
-                    viewingVersionNumber: data.currentVersionNumber ?? p.viewingVersionNumber,
-                    appAdminReady: data.appAdmin.hasAdmin,
-                    operationId: data.activeOperationId ?? p.operationId,
-                    shareActive: data.shareActive,
-                }));
-            })
-            .catch(() => {
-                // U2/U4 surface load errors; keep the shell usable meanwhile.
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [projectId, enabled, setState]);
-}
-
-function useWorkspaceController(projectId: string, initialState?: WorkspaceState) {
-    const [state, setState] = useState<WorkspaceState>(
-        () => initialState ?? createEmptyWorkspaceState(projectId),
-    );
-    const [activeTab, setActiveTab] = useState<WorkspaceTab>("preview");
+function LiveWorkspaceBody({ snapshot }: { snapshot: ProjectWorkspaceSnapshot }) {
+    const [viewedVersionId, setViewedVersionId] = useState<string | null>(null);
     const [locator, setLocator] = useState<VisualEditLocator | null>(null);
-    const [exportNotice, setExportNotice] = useState<string | null>(null);
-    const { draft, update } = useDraft(projectId);
-    const live = initialState === undefined;
+    const [rightTab, setRightTab] = useState<RightTab>("preview");
+    const [chatWidth, setChatWidth] = useState(DEFAULT_CHAT_WIDTH);
+    const [mobilePane, setMobilePane] = useState<"chat" | "preview">("chat");
 
-    useProjectEventStream(projectId, live, setState);
-    useWorkspaceSnapshot(projectId, live, setState);
+    return (
+        <div className="flex h-screen flex-col bg-[var(--bg-canvas)]">
+            <WorkspaceTopBar
+                context={{ snapshot, versionId: viewedVersionId }}
+                onViewVersion={setViewedVersionId}
+            />
+            <MobilePaneSwitcher mobilePane={mobilePane} onSelect={setMobilePane} />
+            <LiveWorkspacePanels
+                snapshot={snapshot}
+                viewedVersionId={viewedVersionId}
+                setViewedVersionId={setViewedVersionId}
+                locator={locator}
+                setLocator={setLocator}
+                rightTab={rightTab}
+                setRightTab={setRightTab}
+                chatWidth={chatWidth}
+                setChatWidth={setChatWidth}
+                mobilePane={mobilePane}
+                setMobilePane={setMobilePane}
+            />
+        </div>
+    );
+}
 
-    const updateDraft = (next: string) => update({ text: next });
-    const setDeliveryMode = (mode: InstructionDeliveryMode) => update({ deliveryMode: mode });
-    const handleSend = () => {
-        if (!draft.text.trim()) {
-            return;
-        }
-        setState((p) => appendUserMessage(p, draft.text.trim(), draft.deliveryMode));
-        update({ text: "" });
-        setLocator(null);
-    };
-    const updateHitl = (status: "answered" | "rejected" | "pending") =>
-        setState((p) => ({
-            ...p,
-            interaction: p.interaction ? { ...p.interaction, status } : null,
-        }));
-
-    return {
-        state,
-        setState,
-        activeTab,
-        setActiveTab,
-        draft: draft.text,
-        deliveryMode: draft.deliveryMode,
-        setDeliveryMode,
-        locator,
-        setLocator,
-        exportNotice,
-        setExportNotice,
-        updateDraft,
-        handleSend,
-        updateHitl,
-    };
+function LiveWorkspace({ projectId }: { projectId: string }) {
+    const { t } = useI18n();
+    const snapshot = useProjectSnapshot(projectId);
+    if (snapshot.isPending) {
+        return (
+            <main className="flex h-screen items-center justify-center bg-[var(--bg-canvas)]">
+                <p role="status" className="text-sm text-[var(--text-secondary)]">
+                    {t.common.loading}
+                </p>
+            </main>
+        );
+    }
+    if (snapshot.isError || !snapshot.data) {
+        return (
+            <main className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6">
+                <p role="alert" className="text-sm text-[var(--danger)]">
+                    {t.errors[errorCode(snapshot.error) ?? "INTERNAL_ERROR"]}
+                </p>
+                <div className="flex items-center gap-2">
+                    <Button variant="secondary" onClick={() => void snapshot.refetch()}>
+                        {t.common.retry}
+                    </Button>
+                    <Link to="/" className="text-sm underline">
+                        {t.common.backHome}
+                    </Link>
+                </div>
+            </main>
+        );
+    }
+    return <LiveWorkspaceBody snapshot={snapshot.data} />;
 }
 
 export function WorkspacePage({ initialState }: { initialState?: WorkspaceState } = {}) {
     const { projectId = "" } = useParams();
-    const { t } = useI18n();
-    const ctrl = useWorkspaceController(projectId, initialState);
-
-    return (
-        <div className="flex h-screen flex-col bg-[var(--bg-canvas)]">
-            <WorkspaceTopBar state={ctrl.state} onOpenShareTab={() => ctrl.setActiveTab("share")} />
-            <div className="grid flex-1 grid-cols-1 lg:grid-cols-[380px_1fr] overflow-hidden">
-                <ConversationPanel
-                    status={ctrl.state.operationStatus}
-                    phase={ctrl.state.operationPhase}
-                    detailPurged={ctrl.state.detailPurged}
-                    steps={ctrl.state.steps}
-                    interaction={ctrl.state.interaction}
-                    messages={ctrl.state.messages}
-                    draft={ctrl.draft}
-                    deliveryMode={ctrl.deliveryMode}
-                    visualEditLocator={ctrl.locator}
-                    onDraftChange={ctrl.updateDraft}
-                    onDeliveryModeChange={ctrl.setDeliveryMode}
-                    onClearLocator={() => ctrl.setLocator(null)}
-                    onSendInstruction={ctrl.handleSend}
-                    onInterrupt={() => ctrl.setState((p) => ({ ...p, operationStatus: "paused" }))}
-                    onStop={() => ctrl.setState((p) => ({ ...p, operationStatus: "cancelled" }))}
-                    onResume={() => ctrl.setState((p) => ({ ...p, operationStatus: "running" }))}
-                    onApproveHitl={() => ctrl.updateHitl("answered")}
-                    onRejectHitl={() => ctrl.updateHitl("rejected")}
-                    onRevalidateHitl={() => ctrl.updateHitl("pending")}
-                />
-                <RightWorkspacePanel
-                    state={ctrl.state}
-                    activeTab={ctrl.activeTab}
-                    locator={ctrl.locator}
-                    exportNotice={ctrl.exportNotice}
-                    onSelectTab={ctrl.setActiveTab}
-                    onSetState={ctrl.setState}
-                    onSelectLocator={ctrl.setLocator}
-                    onRestoreVersion={(ver) => {
-                        ctrl.setState((p) => restoreVersionState(p, ver));
-                        ctrl.setActiveTab("preview");
-                    }}
-                    onExport={() => ctrl.setExportNotice(t.versions.exportSuccess)}
-                />
-            </div>
-        </div>
-    );
+    if (initialState) {
+        return (
+            <WorkspaceFixtureView
+                key={projectId}
+                projectId={projectId}
+                initialState={initialState}
+            />
+        );
+    }
+    return <LiveWorkspace key={projectId} projectId={projectId} />;
 }

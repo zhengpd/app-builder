@@ -8,6 +8,7 @@
     "example2": "小型电商商品与订单后台（含图片上传）",
     "example3": "个人作品集展示站（免登录、响应式）",
     "example4": "团队请假审批系统（自定义多角色权限）",
+    "loadMore": "加载更多项目",
     "projectsTitle": "我的项目",
     "viewRecent": "最近",
     "viewArchived": "归档",
@@ -19,11 +20,11 @@
     "deleteConfirmTitle": "确认删除项目？",
     "deleteConfirmBody": "删除会停止进行中的任务、撤销公开分享，项目进入回收站保留 7 天，之后永久清除。",
     "trashRetentionNotice": "回收站项目 7 天后永久清除",
-    "recoveryCodeEntry": "恢复码",
+    "recoveryCodeEntry": "保存恢复码",
     "recoveryCodeModalTitle": "签发工作区恢复码",
     "recoveryCodeOnceWarning": "恢复码明文仅显示这一次，请立即妥善保存。",
     "recoveryCodeDone": "我已保存",
-    "guideBubbleText": "首个版本已交付！可以在工作台继续迭代，或分享给他人演示。",
+    "guideBubbleText": "首个版本已交付。请保存恢复码，以便浏览器会话丢失后找回空间。",
     "guideBubbleDismiss": "知道了",
     "modeBuild": "直接构建",
     "modePlan": "先出计划",
@@ -36,5 +37,7 @@
     "projectStatusReady": "可用",
     "projectStatusArchived": "已归档",
     "projectStatusDeleted": "已删除",
-    "submitBusy": "提交中…"
+    "attachmentPending": "请等待附件上传完成。上传失败时，重试或移除该附件后再提交。",
+    "submitBusy": "提交中…",
+    "recoveryCodeRotationWarning": "签发新恢复码会使上一枚恢复码失效。请妥善保存新恢复码。"
 }

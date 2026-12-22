@@ -8,6 +8,7 @@
     "example2": "Mini e-commerce product and order admin (with image upload)",
     "example3": "Personal portfolio website (public, responsive)",
     "example4": "Team leave approval app (custom role permissions)",
+    "loadMore": "Load more projects",
     "projectsTitle": "My projects",
     "viewRecent": "Recent",
     "viewArchived": "Archived",
@@ -19,11 +20,11 @@
     "deleteConfirmTitle": "Delete this project?",
     "deleteConfirmBody": "Deleting stops running tasks, revokes public shares, and moves the project to Trash for 7 days before permanent removal.",
     "trashRetentionNotice": "Trash items are permanently removed after 7 days",
-    "recoveryCodeEntry": "Recovery code",
+    "recoveryCodeEntry": "Save a recovery code",
     "recoveryCodeModalTitle": "Issue workspace recovery code",
     "recoveryCodeOnceWarning": "The recovery code is shown only once. Save it securely now.",
     "recoveryCodeDone": "I have saved it",
-    "guideBubbleText": "Your first version is delivered! Keep iterating in the workspace, or share a live demo.",
+    "guideBubbleText": "Your first version is delivered. Save a recovery code to keep access to your workspace if you lose this browser session.",
     "guideBubbleDismiss": "Got it",
     "modeBuild": "Build",
     "modePlan": "Plan",
@@ -36,5 +37,7 @@
     "projectStatusReady": "Ready",
     "projectStatusArchived": "Archived",
     "projectStatusDeleted": "Deleted",
-    "submitBusy": "Submitting…"
+    "attachmentPending": "Wait for uploads to finish. Retry or remove any failed attachments before submitting.",
+    "submitBusy": "Submitting…",
+    "recoveryCodeRotationWarning": "Issuing a new code invalidates the previous code. Save the new code securely."
 }

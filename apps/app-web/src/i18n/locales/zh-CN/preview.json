@@ -31,5 +31,9 @@
     "stateExpiredTitle": "预览票据已过期",
     "expiredRefreshButton": "自动换发中…",
     "visualEditConfirmTitle": "确认选区？",
-    "visualEditConfirmBody": "将以此元素作为修改目标，可继续框选或取消。"
+    "visualEditConfirmBody": "将以此元素作为修改目标，可继续框选或取消。",
+    "visualEditCapture": "框选截图",
+    "screenshotConfirmTitle": "确认上传选区截图？",
+    "screenshotConfirmBody": "上传后，截图将作为本次操作的附件。",
+    "screenshotUploaded": "截图已上传"
 }

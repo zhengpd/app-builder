@@ -1,4 +1,6 @@
 {
+    "demoResetNotice": "Your previous demo was inactive. A fresh demo has been created.",
+    "demoUnavailable": "This shared app has no available demo preview.",
     "publicTitle": "Public App Demo",
     "remixButton": "Remix to My Workspace",
     "demoBadge": "Isolated Read-Only Demo",

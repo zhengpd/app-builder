@@ -29,5 +29,7 @@
     "qualityInconclusive": "无法判定",
     "qualityEvidenceLabel": "证据",
     "qualityExternalUnverified": "外部 API 未验证",
-    "qualityImpactLabel": "影响评估"
+    "qualityImpactLabel": "影响评估",
+    "diffBaselineEmpty": "无基础版本",
+    "qualityNoReport": "暂无质量报告"
 }
