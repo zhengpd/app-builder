@@ -127,11 +127,51 @@ const BUILD_SANDBOX_KEEPALIVE_CMD = [
     "trap 'exit 0' TERM INT; while true; do sleep 60; done",
 ] as const;
 
+function parseUidGid(userSpec: string): { uid: string; gid: string } {
+    const [rawUid, rawGid] = userSpec.split(":");
+    const uid = /^\d+$/.test(rawUid ?? "") ? rawUid! : "1000";
+    const gid = /^\d+$/.test(rawGid ?? "") ? rawGid! : uid;
+    return { uid, gid };
+}
+
+function appendMountsAndLabels(
+    args: string[],
+    spec: SandboxProvisionSpec,
+    mounts: readonly SandboxMount[],
+    userSpec: string,
+): void {
+    if (spec.workingDir) {
+        const hasWorkingDirMount = mounts.some((m) => m.containerPath === spec.workingDir);
+        if (spec.kind === "build" && !hasWorkingDirMount) {
+            const { uid, gid } = parseUidGid(userSpec);
+            args.push(
+                "--tmpfs",
+                `${spec.workingDir}:rw,nosuid,uid=${uid},gid=${gid},mode=0755,size=512m`,
+            );
+        }
+        args.push("-w", spec.workingDir);
+    }
+    for (const mount of mounts) {
+        args.push(
+            "-v",
+            `${mount.hostPath}:${mount.containerPath}${mount.readOnly ? ":ro" : ":rw"}`,
+        );
+    }
+    for (const [key, value] of Object.entries(spec.env ?? {})) {
+        args.push("-e", `${key}=${value}`);
+    }
+    for (const [key, value] of Object.entries(spec.labels ?? {})) {
+        args.push("--label", `${key}=${value}`);
+    }
+    args.push("--label", `appbuilder.kind=${spec.kind}`);
+}
+
 export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
     const mounts = spec.mounts ?? [];
     assertSafeMounts(mounts);
     const quota = resolveSandboxQuota(spec.kind, spec.quota);
     const networkMode = spec.networkMode ?? "none";
+    const userSpec = spec.user ?? "1000:1000";
     const args: string[] = [
         "run",
         "-d",
@@ -142,7 +182,7 @@ export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges:true",
         "--user",
-        spec.user ?? "1000:1000",
+        userSpec,
         "--cpus",
         String(quota.cpuCores),
         "--memory",
@@ -153,20 +193,7 @@ export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
     if (quota.tmpfsMb) {
         args.push("--tmpfs", `/tmp:rw,noexec,nosuid,size=${quota.tmpfsMb}m`);
     }
-    if (spec.workingDir) {
-        args.push("-w", spec.workingDir);
-    }
-    for (const mount of mounts) {
-        const suffix = mount.readOnly ? ":ro" : ":rw";
-        args.push("-v", `${mount.hostPath}:${mount.containerPath}${suffix}`);
-    }
-    for (const [key, value] of Object.entries(spec.env ?? {})) {
-        args.push("-e", `${key}=${value}`);
-    }
-    for (const [key, value] of Object.entries(spec.labels ?? {})) {
-        args.push("--label", `${key}=${value}`);
-    }
-    args.push("--label", `appbuilder.kind=${spec.kind}`);
+    appendMountsAndLabels(args, spec, mounts, userSpec);
     args.push(spec.image);
     if (spec.command && spec.command.length > 0) {
         args.push(...spec.command);
