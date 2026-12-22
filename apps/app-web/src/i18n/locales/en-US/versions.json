@@ -1,4 +1,16 @@
 {
     "historyTitle": "Version History",
-    "restoreButton": "Restore Version"
+    "restoreButton": "Restore Version",
+    "previewButton": "Historical Preview",
+    "currentBadge": "Current",
+    "candidateBadge": "Candidate",
+    "committedBadge": "Committed",
+    "codeViewerTitle": "Code Explorer",
+    "candidateTreeLabel": "Candidate Tree",
+    "committedTreeLabel": "Committed Tree",
+    "exportCodeButton": "Export Source ZIP",
+    "exportSuccess": "Source export is ready",
+    "restoreConfirmHint": "Restoring creates a new committed version from the selected history without inserting chat noise.",
+    "filesCountLabel": "files",
+    "selectFileHint": "Select a file on the left to inspect read-only source."
 }

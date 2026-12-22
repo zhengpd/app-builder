@@ -1,4 +1,18 @@
 {
     "emptyTitle": "尚无可用预览版本",
-    "historicalBanner": "正在查看历史版本（独立临时演示数据，不影响当前真实数据）"
+    "historicalBanner": "正在查看历史版本（独立临时演示数据，不影响当前真实数据）",
+    "historicalBackLatest": "回到最新版",
+    "historicalRestore": "恢复为此版本",
+    "staleBanner": "项目已切换至新版本（PREVIEW_VERSION_STALE），当前页面已阻断写入，非敏感草稿已保留。",
+    "staleReloadButton": "重新加载新版",
+    "visualEditToggle": "Visual Edit",
+    "visualEditActive": "退出点选",
+    "visualEditHint": "点击下方高亮元素以定位源码，并附加到左侧输入框。",
+    "viewportDesktop": "桌面",
+    "viewportTablet": "平板",
+    "viewportMobile": "手机",
+    "refreshButton": "刷新预览",
+    "openExternal": "新窗口打开",
+    "iframeTitle": "应用实时预览",
+    "locatorChipLabel": "定位元素"
 }

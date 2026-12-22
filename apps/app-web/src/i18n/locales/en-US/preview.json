@@ -1,4 +1,18 @@
 {
     "emptyTitle": "No preview version available yet",
-    "historicalBanner": "Viewing historical version (isolated temporary demo data, real data untouched)"
+    "historicalBanner": "Viewing a historical version (isolated demo data, does not affect live data)",
+    "historicalBackLatest": "Back to Latest",
+    "historicalRestore": "Restore This Version",
+    "staleBanner": "Project switched to a newer version (PREVIEW_VERSION_STALE). Writes are blocked while safe drafts are preserved.",
+    "staleReloadButton": "Reload Latest Version",
+    "visualEditToggle": "Visual Edit",
+    "visualEditActive": "Exit Inspect",
+    "visualEditHint": "Select a highlighted target below to attach its source locator to the composer.",
+    "viewportDesktop": "Desktop",
+    "viewportTablet": "Tablet",
+    "viewportMobile": "Mobile",
+    "refreshButton": "Refresh Preview",
+    "openExternal": "Open in New Tab",
+    "iframeTitle": "Live Application Preview",
+    "locatorChipLabel": "Located Element"
 }

@@ -1,5 +1,21 @@
 {
     "title": "Two-Step Workspace Recovery",
-    "step1": "Verify Existing Recovery Code",
-    "step2": "Save New Code and Confirm Switch"
+    "step1": "Verify Old Recovery Code",
+    "step2": "Save New Code & Confirm Switch",
+    "subtitle": "Enter your previously saved recovery code to restore your projects. A fresh recovery code will be issued.",
+    "oldCodeLabel": "Old Recovery Code",
+    "oldCodePlaceholder": "e.g. AB-XXXX-XXXX-XXXX",
+    "verifyButton": "Verify & Generate New Code",
+    "verifyingButton": "Verifying...",
+    "newCodeTitle": "Copy and save your new recovery code now",
+    "newCodeWarning": "The old code becomes invalid once you confirm. This new code is only displayed once.",
+    "copyNewCode": "Copy New Code",
+    "savedCheckbox": "I have securely saved the new recovery code above",
+    "confirmSwitchButton": "Confirm Workspace Switch",
+    "abortButton": "Abort Recovery",
+    "abortedNotice": "Recovery aborted. Your previous recovery code remains valid.",
+    "completedTitle": "Workspace Restored",
+    "completedSubtitle": "Switched to your workspace and synced your language preference.",
+    "goHomeButton": "Go to My Workspace",
+    "retryClaimButton": "Retry Claim Result"
 }

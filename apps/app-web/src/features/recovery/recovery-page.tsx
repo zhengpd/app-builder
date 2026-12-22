@@ -1,0 +1,375 @@
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { ArrowLeft, Check, CheckCircle2, Copy, Globe, KeyRound, ShieldAlert } from "lucide-react";
+import {
+    recoveryConfirmResponseSchema,
+    recoveryInitiateResponseSchema,
+} from "@app-builder/contracts";
+import { useI18n } from "../../i18n/i18n-context.js";
+import { ApiClientError, apiRequest } from "../../lib/api-client.js";
+import { Badge } from "../../components/ui/badge.js";
+import { Button } from "../../components/ui/button.js";
+import { Card } from "../../components/ui/card.js";
+
+type RecoveryStage = "step1" | "step2" | "completed";
+
+interface PendingAttempt {
+    attemptId: string;
+    pendingNewCode: string;
+    expiresAt: string;
+}
+
+function RecoveryHeader() {
+    const { t, toggleLocale } = useI18n();
+    return (
+        <header className="border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+            <div className="mx-auto flex max-w-3xl items-center justify-between px-6 py-3">
+                <Link
+                    to="/"
+                    className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>{t.common.backHome}</span>
+                </Link>
+                <Button
+                    variant="secondary"
+                    data-testid="locale-toggle"
+                    onClick={toggleLocale}
+                    className="px-3 py-1.5 text-xs"
+                >
+                    <Globe className="h-3.5 w-3.5" />
+                    <span>{t.common.switchLanguage}</span>
+                </Button>
+            </div>
+        </header>
+    );
+}
+
+function Step1Form(props: {
+    oldCode: string;
+    submitting: boolean;
+    onChange: (value: string) => void;
+    onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+    const { t } = useI18n();
+    return (
+        <form onSubmit={props.onSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    {t.recovery.oldCodeLabel}
+                </label>
+                <input
+                    data-testid="recovery-old-code-input"
+                    value={props.oldCode}
+                    onChange={(event) => props.onChange(event.target.value)}
+                    placeholder={t.recovery.oldCodePlaceholder}
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3.5 py-2.5 font-mono text-sm text-[var(--text-primary)]"
+                />
+            </div>
+            <Button
+                type="submit"
+                disabled={props.submitting || props.oldCode.trim().length < 8}
+                className="w-full"
+            >
+                <KeyRound className="h-4 w-4" />
+                <span>
+                    {props.submitting ? t.recovery.verifyingButton : t.recovery.verifyButton}
+                </span>
+            </Button>
+        </form>
+    );
+}
+
+function NewCodeCopyBox({ code }: { code: string }) {
+    const { t } = useI18n();
+    const [copied, setCopied] = useState(false);
+    const handleCopy = () => {
+        void navigator.clipboard?.writeText(code).catch(() => {});
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+    };
+
+    return (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2">
+            <p className="text-xs font-semibold text-[var(--warning)]">{t.recovery.newCodeTitle}</p>
+            <p className="text-xs text-[var(--text-secondary)]">{t.recovery.newCodeWarning}</p>
+            <div className="flex items-center gap-2 pt-1">
+                <code
+                    data-testid="recovery-new-code"
+                    className="flex-1 rounded-lg border border-amber-200 bg-[var(--bg-surface)] px-3 py-2 font-mono text-sm font-semibold text-[var(--text-primary)]"
+                >
+                    {code}
+                </code>
+                <Button variant="secondary" onClick={handleCopy} className="px-3 py-2 text-xs">
+                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copied ? t.common.copied : t.recovery.copyNewCode}</span>
+                </Button>
+            </div>
+        </div>
+    );
+}
+
+function Step2Confirm(props: {
+    attempt: PendingAttempt;
+    savedChecked: boolean;
+    submitting: boolean;
+    onToggleSaved: (checked: boolean) => void;
+    onConfirm: () => void;
+    onAbort: () => void;
+}) {
+    const { t } = useI18n();
+    return (
+        <div className="space-y-4">
+            <NewCodeCopyBox code={props.attempt.pendingNewCode} />
+            <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                <input
+                    type="checkbox"
+                    checked={props.savedChecked}
+                    onChange={(e) => props.onToggleSaved(e.target.checked)}
+                />
+                <span>{t.recovery.savedCheckbox}</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+                <Button
+                    variant="primary"
+                    disabled={!props.savedChecked || props.submitting}
+                    onClick={props.onConfirm}
+                    className="flex-1"
+                >
+                    {t.recovery.confirmSwitchButton}
+                </Button>
+                <Button variant="danger" disabled={props.submitting} onClick={props.onAbort}>
+                    {t.recovery.abortButton}
+                </Button>
+            </div>
+        </div>
+    );
+}
+
+function RecoveryCompletedView() {
+    const { t } = useI18n();
+    return (
+        <div className="space-y-4 text-center py-4">
+            <CheckCircle2 className="mx-auto h-10 w-10 text-[var(--success)]" />
+            <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    {t.recovery.completedTitle}
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                    {t.recovery.completedSubtitle}
+                </p>
+            </div>
+            <Link
+                to="/"
+                className="inline-flex items-center justify-center rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)]"
+            >
+                {t.recovery.goHomeButton}
+            </Link>
+        </div>
+    );
+}
+
+interface RecoveryActionState {
+    oldCode: string;
+    attempt: PendingAttempt | null;
+    setSubmitting: (v: boolean) => void;
+    setErrorMessage: (v: string | null) => void;
+    setNotice: (v: string | null) => void;
+    setAttempt: (v: PendingAttempt | null) => void;
+    setSavedChecked: (v: boolean) => void;
+    setStage: (v: RecoveryStage) => void;
+}
+
+async function runInitiateRecovery(state: RecoveryActionState, errors: Record<string, string>) {
+    state.setSubmitting(true);
+    state.setErrorMessage(null);
+    state.setNotice(null);
+    try {
+        const res = await apiRequest("/api/v1/recovery/initiate", {
+            method: "POST",
+            body: { recoveryCode: state.oldCode.trim() },
+            schema: recoveryInitiateResponseSchema,
+        });
+        state.setAttempt(res.data);
+        state.setStage("step2");
+    } catch (err) {
+        const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
+        state.setErrorMessage(errors[code] ?? "");
+    } finally {
+        state.setSubmitting(false);
+    }
+}
+
+async function runConfirmRecovery(
+    state: RecoveryActionState,
+    errors: Record<string, string>,
+    onLocale: (locale: "zh-CN" | "en-US") => void,
+) {
+    if (!state.attempt) {
+        return;
+    }
+    state.setSubmitting(true);
+    state.setErrorMessage(null);
+    try {
+        const res = await apiRequest("/api/v1/recovery/confirm", {
+            method: "POST",
+            body: { attemptId: state.attempt.attemptId },
+            schema: recoveryConfirmResponseSchema,
+        });
+        onLocale(res.data.locale);
+        state.setStage("completed");
+    } catch (err) {
+        const code = err instanceof ApiClientError ? err.code : "INTERNAL_ERROR";
+        state.setErrorMessage(errors[code] ?? "");
+    } finally {
+        state.setSubmitting(false);
+    }
+}
+
+async function runAbortRecovery(state: RecoveryActionState, abortedNotice: string) {
+    if (!state.attempt) {
+        return;
+    }
+    state.setSubmitting(true);
+    try {
+        await apiRequest("/api/v1/recovery/abort", {
+            method: "POST",
+            body: { attemptId: state.attempt.attemptId },
+        });
+    } catch {
+        // Reset local step even if already expired.
+    } finally {
+        state.setSubmitting(false);
+        state.setAttempt(null);
+        state.setSavedChecked(false);
+        state.setStage("step1");
+        state.setNotice(abortedNotice);
+    }
+}
+
+function RecoveryCardHeader({
+    stage,
+    errorMessage,
+    notice,
+}: {
+    stage: RecoveryStage;
+    errorMessage: string | null;
+    notice: string | null;
+}) {
+    const { t } = useI18n();
+    const step2Tone = stage === "step2" ? "accent" : stage === "completed" ? "success" : "neutral";
+
+    return (
+        <>
+            <div className="space-y-1.5">
+                <h1 className="text-xl font-semibold text-[var(--text-primary)]">
+                    {t.recovery.title}
+                </h1>
+                <p className="text-sm text-[var(--text-secondary)]">{t.recovery.subtitle}</p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+                <Badge tone={stage === "step1" ? "accent" : "success"}>1. {t.recovery.step1}</Badge>
+                <span className="text-[var(--text-muted)]">/</span>
+                <Badge tone={step2Tone}>2. {t.recovery.step2}</Badge>
+            </div>
+            {errorMessage ? (
+                <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-[var(--danger)]">
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    <span>{errorMessage}</span>
+                </div>
+            ) : null}
+            {notice ? (
+                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                    {notice}
+                </div>
+            ) : null}
+        </>
+    );
+}
+
+interface RecoveryStageBodyProps {
+    stage: RecoveryStage;
+    oldCode: string;
+    attempt: PendingAttempt | null;
+    savedChecked: boolean;
+    submitting: boolean;
+    onOldCodeChange: (v: string) => void;
+    onSavedCheckedChange: (v: boolean) => void;
+    onVerify: (event: FormEvent<HTMLFormElement>) => void;
+    onConfirm: () => void;
+    onAbort: () => void;
+}
+
+function RecoveryStageBody(props: RecoveryStageBodyProps) {
+    if (props.stage === "step1") {
+        return (
+            <Step1Form
+                oldCode={props.oldCode}
+                submitting={props.submitting}
+                onChange={props.onOldCodeChange}
+                onSubmit={props.onVerify}
+            />
+        );
+    }
+    if (props.stage === "step2" && props.attempt) {
+        return (
+            <Step2Confirm
+                attempt={props.attempt}
+                savedChecked={props.savedChecked}
+                submitting={props.submitting}
+                onToggleSaved={props.onSavedCheckedChange}
+                onConfirm={props.onConfirm}
+                onAbort={props.onAbort}
+            />
+        );
+    }
+    return <RecoveryCompletedView />;
+}
+
+export function RecoveryPage() {
+    const { t, setLocale } = useI18n();
+    const [stage, setStage] = useState<RecoveryStage>("step1");
+    const [oldCode, setOldCode] = useState("");
+    const [attempt, setAttempt] = useState<PendingAttempt | null>(null);
+    const [savedChecked, setSavedChecked] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+    const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+
+    const stateBag: RecoveryActionState = {
+        oldCode,
+        attempt,
+        setSubmitting,
+        setErrorMessage,
+        setNotice,
+        setAttempt,
+        setSavedChecked,
+        setStage,
+    };
+
+    return (
+        <div className="min-h-screen bg-[var(--bg-canvas)]">
+            <RecoveryHeader />
+            <main className="mx-auto max-w-xl px-6 py-12">
+                <Card className="p-6 space-y-5">
+                    <RecoveryCardHeader stage={stage} errorMessage={errorMessage} notice={notice} />
+                    <RecoveryStageBody
+                        stage={stage}
+                        oldCode={oldCode}
+                        attempt={attempt}
+                        savedChecked={savedChecked}
+                        submitting={submitting}
+                        onOldCodeChange={setOldCode}
+                        onSavedCheckedChange={setSavedChecked}
+                        onVerify={(e) => {
+                            e.preventDefault();
+                            void runInitiateRecovery(stateBag, t.errors);
+                        }}
+                        onConfirm={() => void runConfirmRecovery(stateBag, t.errors, setLocale)}
+                        onAbort={() => void runAbortRecovery(stateBag, t.recovery.abortedNotice)}
+                    />
+                </Card>
+            </main>
+        </div>
+    );
+}

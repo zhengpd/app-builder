@@ -3,5 +3,16 @@
     "switchLanguage": "中文",
     "recoveryCode": "Recovery Code",
     "anonymousWorkspace": "Anonymous Workspace · No Sign-up",
-    "backHome": "Back Home"
+    "backHome": "Back Home",
+    "cancel": "Cancel",
+    "confirm": "Confirm",
+    "copy": "Copy",
+    "copied": "Copied",
+    "close": "Close",
+    "loading": "Loading...",
+    "retry": "Retry",
+    "export": "Export Code",
+    "share": "Share",
+    "save": "Save",
+    "refresh": "Refresh"
 }

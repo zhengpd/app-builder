@@ -1,4 +1,13 @@
 {
     "publicTitle": "公开应用演示",
-    "remixButton": "Remix 到我的空间"
+    "remixButton": "Remix 到我的空间",
+    "demoBadge": "只读隔离演示环境",
+    "demoNotice": "当前为独立访客演示会话，不暴露原作者的对话、源码或历史版本。",
+    "reenterButton": "重新进入演示",
+    "logoutButton": "退出演示",
+    "loggedOutNotice": "你已主动退出当前演示会话，可随时点击下方按钮重新进入。",
+    "remixingState": "正在复制到我的空间...",
+    "remixSuccessNotice": "已将该应用 Remix 到你的个人空间。",
+    "versionLabel": "版本",
+    "expiredNotice": "该公开分享链接已撤销或过期。"
 }

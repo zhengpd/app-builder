@@ -1,4 +1,13 @@
 {
     "publicTitle": "Public App Demo",
-    "remixButton": "Remix to My Workspace"
+    "remixButton": "Remix to My Workspace",
+    "demoBadge": "Isolated Read-Only Demo",
+    "demoNotice": "You are viewing an isolated visitor demo. Author conversations, source code, and version history are never exposed.",
+    "reenterButton": "Re-enter Demo",
+    "logoutButton": "Log Out Demo",
+    "loggedOutNotice": "You have logged out of this demo session. Click below anytime to re-enter.",
+    "remixingState": "Remixing into your workspace...",
+    "remixSuccessNotice": "This app has been remixed into your workspace.",
+    "versionLabel": "Version",
+    "expiredNotice": "This public share link has been revoked or expired."
 }

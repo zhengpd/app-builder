@@ -64,4 +64,56 @@ describe("app-web HomePage (Browser Mode)", () => {
         expect(heading?.textContent).toBe("Describe the app you want to build");
         expect(textarea!.value).toBe("Build a personal CRM app");
     });
+
+    it("renders /projects/proj_demo workspace controls and toggles locale without losing composer draft", () => {
+        window.localStorage.removeItem("app-builder.draft.proj_demo");
+        container = document.createElement("div");
+        document.body.appendChild(container);
+        activeRoot = createRoot(container);
+
+        act(() => {
+            activeRoot?.render(<App initialPath="/projects/proj_demo" initialLocale="zh-CN" />);
+        });
+
+        const phaseProgress = container.querySelector('[data-testid="phase-progress"]');
+        const hitlCard = container.querySelector('[data-testid="hitl-card"]');
+        const interruptBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="interrupt-btn"]',
+        );
+        const stopBtn = container.querySelector<HTMLButtonElement>('[data-testid="stop-btn"]');
+        const steerBtn = container.querySelector<HTMLButtonElement>('[data-testid="mode-steer"]');
+        const appendBtn = container.querySelector<HTMLButtonElement>('[data-testid="mode-append"]');
+        const composer = container.querySelector<HTMLTextAreaElement>(
+            '[data-testid="workspace-composer"]',
+        );
+        const toggleButton = container.querySelector<HTMLButtonElement>(
+            '[data-testid="locale-toggle"]',
+        );
+
+        expect(phaseProgress).not.toBeNull();
+        expect(hitlCard).not.toBeNull();
+        expect(interruptBtn?.textContent).toContain("打断");
+        expect(stopBtn?.textContent).toContain("停止");
+        expect(steerBtn?.textContent).toBe("立即转向");
+        expect(appendBtn?.textContent).toBe("安全点追加");
+        expect(steerBtn?.getAttribute("aria-pressed")).toBe("true");
+
+        act(() => {
+            appendBtn!.click();
+            setNativeTextareaValue(composer!, "Add CSV export for filtered contacts");
+        });
+
+        expect(appendBtn?.getAttribute("aria-pressed")).toBe("true");
+        expect(composer!.value).toBe("Add CSV export for filtered contacts");
+
+        act(() => {
+            toggleButton!.click();
+        });
+
+        expect(interruptBtn?.textContent).toContain("Interrupt");
+        expect(stopBtn?.textContent).toContain("Stop");
+        expect(steerBtn?.textContent).toBe("Steer Now");
+        expect(appendBtn?.textContent).toBe("Queue at Safe Point");
+        expect(composer!.value).toBe("Add CSV export for filtered contacts");
+    });
 });

@@ -1,4 +1,16 @@
 {
     "historyTitle": "版本历史",
-    "restoreButton": "恢复此版本"
+    "restoreButton": "恢复此版本",
+    "previewButton": "历史预览",
+    "currentBadge": "当前版本",
+    "candidateBadge": "候选版本",
+    "committedBadge": "已提交版本",
+    "codeViewerTitle": "源码浏览器",
+    "candidateTreeLabel": "候选代码树",
+    "committedTreeLabel": "已提交代码树",
+    "exportCodeButton": "导出源码 ZIP",
+    "exportSuccess": "源码导出任务已就绪",
+    "restoreConfirmHint": "恢复操作将基于选定历史版本创建新正式版本，不会向对话流插入噪音消息。",
+    "filesCountLabel": "个文件",
+    "selectFileHint": "请选择左侧文件查看只读源码。"
 }
