@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { AppWindow, ExternalLink, Monitor, RefreshCw, Smartphone, Tablet } from "lucide-react";
 import { projectRequirementsResponseSchema } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
+import { EmptyState } from "../../../components/ui/empty-state.js";
+import { SegmentedControl } from "../../../components/ui/tabs.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { queryKeys } from "../../../lib/query-keys.js";
@@ -41,10 +44,11 @@ function EmptyOrGenerating(props: LivePreviewProps) {
     });
     if (!props.operationActive)
         return (
-            <div className="space-y-1 p-4 text-sm">
-                <h2>{t.preview.emptyTitle}</h2>
-                <p>{t.preview.emptyBody}</p>
-            </div>
+            <EmptyState
+                icon={<AppWindow className="h-5 w-5" />}
+                title={t.preview.emptyTitle}
+                description={t.preview.emptyBody}
+            />
         );
     return (
         <div className="space-y-2 p-4 text-sm">
@@ -77,6 +81,38 @@ function EmptyOrGenerating(props: LivePreviewProps) {
 const sizes = { desktop: "max-w-full", tablet: "max-w-[768px]", mobile: "max-w-[390px]" } as const;
 type ViewportSize = keyof typeof sizes;
 
+function ViewportSegmented({
+    size,
+    changeSize,
+}: {
+    size: ViewportSize;
+    changeSize: (size: ViewportSize) => void;
+}) {
+    const { t } = useI18n();
+    const items = [
+        { value: "desktop" as const, Icon: Monitor, text: t.preview.viewportDesktop },
+        { value: "tablet" as const, Icon: Tablet, text: t.preview.viewportTablet },
+        { value: "mobile" as const, Icon: Smartphone, text: t.preview.viewportMobile },
+    ];
+    return (
+        <SegmentedControl
+            ariaLabel={t.preview.viewportDesktop}
+            value={size}
+            onChange={changeSize}
+            options={items.map(({ value, Icon, text }) => ({
+                value,
+                title: text,
+                label: (
+                    <>
+                        <Icon className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">{text}</span>
+                    </>
+                ),
+            }))}
+        />
+    );
+}
+
 function PreviewToolbar({
     size,
     changeSize,
@@ -89,36 +125,32 @@ function PreviewToolbar({
     refresh: () => void;
 }) {
     const { t } = useI18n();
-    const options = {
-        desktop: t.preview.viewportDesktop,
-        tablet: t.preview.viewportTablet,
-        mobile: t.preview.viewportMobile,
-    };
     return (
-        <div className="flex flex-wrap items-center gap-1 p-2">
-            {(Object.keys(sizes) as ViewportSize[]).map((value) => (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5">
+            <ViewportSegmented size={size} changeSize={changeSize} />
+            <div className="flex items-center gap-1.5">
                 <Button
-                    key={value}
-                    aria-pressed={size === value}
-                    variant={size === value ? "primary" : "secondary"}
-                    onClick={() => changeSize(value)}
+                    variant="ghost"
+                    size="xs"
+                    onClick={refresh}
+                    aria-label={t.preview.refreshButton}
+                    title={t.preview.refreshButton}
                 >
-                    {options[value]}
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{t.preview.refreshButton}</span>
                 </Button>
-            ))}
-            <Button variant="secondary" onClick={refresh}>
-                {t.preview.refreshButton}
-            </Button>
-            {href ? (
-                <a
-                    className="rounded px-2 py-1 text-sm underline"
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    {t.preview.openExternal}
-                </a>
-            ) : null}
+                {href ? (
+                    <a
+                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{t.preview.openExternal}</span>
+                    </a>
+                ) : null}
+            </div>
         </div>
     );
 }

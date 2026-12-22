@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { AppWindow, Code2, GitCompare, ShieldCheck } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Tabs, type TabItem } from "../../../components/ui/tabs.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
@@ -87,8 +89,15 @@ function ReferenceToolbar({
     versionNumber?: number;
 }) {
     const { t } = useI18n();
+    const hasBadge = selection.version.kind === "candidate" || Boolean(versionNumber);
+    const hasToggle = Boolean(props.candidateId && props.currentVersionId);
+    const hasExport =
+        selection.active === "code" &&
+        selection.version.kind === "version" &&
+        Boolean(selection.version.id);
+    if (!hasBadge && !hasToggle && !hasExport) return null;
     return (
-        <div className="flex flex-wrap items-center gap-2 px-2 py-1 text-sm">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs text-[var(--text-secondary)]">
             {selection.version.kind === "candidate" ? (
                 <span>{t.versions.candidateBadge}</span>
             ) : versionNumber ? (
@@ -117,6 +126,13 @@ function ReferenceToolbar({
     );
 }
 
+function emptyPaneIcon(active: RightTab) {
+    if (active === "code") return <Code2 className="h-5 w-5" />;
+    if (active === "changes") return <GitCompare className="h-5 w-5" />;
+    if (active === "quality") return <ShieldCheck className="h-5 w-5" />;
+    return <AppWindow className="h-5 w-5" />;
+}
+
 function SecondaryPane({
     props,
     active,
@@ -130,7 +146,14 @@ function SecondaryPane({
     const { projectId } = props;
     const versions = useWorkspaceVersions(projectId);
     if (active === "preview") return null;
-    if (!version.id) return <p className="p-3 text-sm">{t.preview.emptyTitle}</p>;
+    if (!version.id)
+        return (
+            <EmptyState
+                icon={emptyPaneIcon(active)}
+                title={t.preview.emptyTitle}
+                description={t.preview.emptyBody}
+            />
+        );
     if (active === "code")
         return (
             <SourcePane
@@ -176,13 +199,13 @@ export function WorkspaceRightPane(props: WorkspaceRightPaneProps) {
             ? (props.currentVersionNumber ?? undefined)
             : undefined);
     return (
-        <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+        <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--bg-canvas)]">
             <Tabs
                 items={items}
                 active={active}
                 onSelect={setActive}
                 ariaLabel={t.workspace.tabPreview}
-                className="overflow-x-auto"
+                className="overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
             />
             <ReferenceToolbar props={props} selection={selection} versionNumber={versionNumber} />
             <HistoricalActions props={props} version={version} />

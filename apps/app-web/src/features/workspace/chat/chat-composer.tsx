@@ -1,4 +1,5 @@
-import { useRef, useState, type FormEvent, type RefObject } from "react";
+import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { Crosshair, FileText, History, Send, X } from "lucide-react";
 import {
     appendInstructionRequestSchema,
     createMessageRequestSchema,
@@ -7,6 +8,8 @@ import {
 } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { Modal } from "../../../components/ui/modal.js";
+import { Select } from "../../../components/ui/select.js";
+import { SegmentedControl } from "../../../components/ui/tabs.js";
 import { AttachmentTray } from "../../../components/attachments/attachment-tray.js";
 import { useDraft } from "../../../stores/draft-store.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
@@ -44,6 +47,11 @@ function useSubmissionId() {
     };
     return { get, reset: () => (sendKey.current = null) };
 }
+
+type MessageContent = Pick<
+    ReturnType<typeof createMessageRequestSchema.parse>,
+    "content" | "assets" | "visualEditRef"
+>;
 
 async function dispatchComposerMessage(
     props: ComposerProps,
@@ -104,11 +112,6 @@ function useSendMessage(props: ComposerProps) {
     return { draft, update, mode, setMode, attachmentPending, updatePending, send };
 }
 
-type MessageContent = Pick<
-    ReturnType<typeof createMessageRequestSchema.parse>,
-    "content" | "assets" | "visualEditRef"
->;
-
 async function sendInstruction(
     props: ComposerProps,
     data: MessageContent,
@@ -149,33 +152,30 @@ async function createMessage(
     if (parsed.success) return props.mutation.submit({ path, body: parsed.data, key: id });
 }
 
-function IdleModeToggle({
-    composer,
+function IdleModeSelect({
+    mode,
+    onChange,
     disabled,
 }: {
-    composer: ReturnType<typeof useSendMessage>;
+    mode: "build" | "plan";
+    onChange: (mode: "build" | "plan") => void;
     disabled: boolean;
 }) {
     const { t } = useI18n();
     return (
-        <div className="flex gap-2">
-            <Button
-                variant="secondary"
-                aria-pressed={composer.mode === "build"}
-                disabled={disabled}
-                onClick={() => composer.setMode("build")}
-            >
-                {t.home.modeBuild}
-            </Button>
-            <Button
-                variant="secondary"
-                aria-pressed={composer.mode === "plan"}
-                disabled={disabled}
-                onClick={() => composer.setMode("plan")}
-            >
-                {t.home.modePlan}
-            </Button>
-        </div>
+        <Select
+            ariaLabel={t.home.modeBuild}
+            value={mode}
+            onValueChange={onChange}
+            disabled={disabled}
+            size="xs"
+            className="border-transparent bg-[var(--bg-subtle)]/90 shadow-none hover:border-[var(--border-default)]"
+            popupClassName="min-w-52"
+            options={[
+                { value: "build", label: t.home.modeBuild, description: t.workspace.modeBuildDesc },
+                { value: "plan", label: t.home.modePlan, description: t.workspace.modePlanDesc },
+            ]}
+        />
     );
 }
 
@@ -189,28 +189,32 @@ function DeliveryModes({
     disabled: boolean;
 }) {
     const { t } = useI18n();
-    if (!operation) return <IdleModeToggle composer={composer} disabled={disabled} />;
+    if (!operation) {
+        return (
+            <IdleModeSelect mode={composer.mode} onChange={composer.setMode} disabled={disabled} />
+        );
+    }
     return (
-        <div className="flex flex-wrap gap-2">
-            <Button
-                variant="secondary"
-                data-testid="mode-steer"
-                disabled={disabled}
-                aria-pressed={composer.draft.deliveryMode === "steer"}
-                onClick={() => composer.update({ deliveryMode: "steer" })}
-            >
-                {t.workspace.steerMode}
-            </Button>
-            <Button
-                variant="secondary"
-                data-testid="mode-append"
-                disabled={disabled}
-                aria-pressed={composer.draft.deliveryMode === "append_at_safe_point"}
-                onClick={() => composer.update({ deliveryMode: "append_at_safe_point" })}
-            >
-                {t.workspace.appendMode}
-            </Button>
-        </div>
+        <SegmentedControl
+            ariaLabel={t.workspace.deliveryModeLabel}
+            value={composer.draft.deliveryMode}
+            onChange={(deliveryMode) => composer.update({ deliveryMode })}
+            disabled={disabled}
+            options={[
+                {
+                    value: "steer",
+                    label: t.workspace.steerMode,
+                    title: t.workspace.steerModeHint,
+                    testId: "mode-steer",
+                },
+                {
+                    value: "append_at_safe_point",
+                    label: t.workspace.appendMode,
+                    title: t.workspace.appendModeHint,
+                    testId: "mode-append",
+                },
+            ]}
+        />
     );
 }
 
@@ -238,6 +242,7 @@ function PausedChoices({
         >
             <div className="flex flex-wrap gap-2">
                 <Button
+                    size="sm"
                     onClick={() => {
                         close();
                         void send();
@@ -245,10 +250,10 @@ function PausedChoices({
                 >
                     {t.workspace.pausedChoiceSteer}
                 </Button>
-                <Button variant="secondary" onClick={() => void control("resume")}>
+                <Button variant="secondary" size="sm" onClick={() => void control("resume")}>
                     {t.workspace.pausedChoiceContinue}
                 </Button>
-                <Button variant="danger" onClick={() => void control("stop")}>
+                <Button variant="danger" size="sm" onClick={() => void control("stop")}>
                     {t.workspace.stopButton}
                 </Button>
             </div>
@@ -256,46 +261,86 @@ function PausedChoices({
     );
 }
 
+function ContextChip({
+    icon,
+    label,
+    title,
+    tone = "accent",
+    onClear,
+    clearLabel,
+    testId,
+}: {
+    icon: ReactNode;
+    label: string;
+    title?: string;
+    tone?: "accent" | "warning";
+    onClear?: () => void;
+    clearLabel: string;
+    testId?: string;
+}) {
+    const cls =
+        tone === "warning"
+            ? "border-amber-200/90 bg-amber-50/80 text-[var(--warning)]"
+            : "border-blue-200/80 bg-[var(--accent-subtle)] text-[var(--accent)]";
+    return (
+        <span
+            data-testid={testId}
+            title={title}
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${cls}`}
+        >
+            {icon}
+            <span className="truncate">{label}</span>
+            {onClear ? (
+                <button
+                    type="button"
+                    aria-label={clearLabel}
+                    onClick={onClear}
+                    className="rounded p-0.5 transition-colors hover:bg-black/5 cursor-pointer"
+                >
+                    <X className="h-3 w-3" />
+                </button>
+            ) : null}
+        </span>
+    );
+}
+
 function ComposerContext({ props }: { props: ComposerProps }) {
     const { t } = useI18n();
+    const isHistorical = Boolean(
+        props.viewingVersionId && props.currentVersionId !== props.viewingVersionId,
+    );
+    if (!isHistorical && !props.planArtifactRef && !props.visualEditLocator) return null;
+    const shortPlanId = props.planArtifactRef ? props.planArtifactRef.slice(-6) : "";
     return (
-        <>
-            {props.viewingVersionId && props.currentVersionId !== props.viewingVersionId ? (
-                <div className="flex items-center gap-2 text-xs">
-                    <span>{t.workspace.composerBaseHint}</span>
-                    {props.onBackToLatest ? (
-                        <Button variant="ghost" onClick={props.onBackToLatest}>
-                            {t.workspace.composerBackToLatest}
-                        </Button>
-                    ) : null}
-                </div>
+        <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
+            {isHistorical ? (
+                <ContextChip
+                    tone="warning"
+                    icon={<History className="h-3 w-3 shrink-0" />}
+                    label={t.workspace.composerBaseHint}
+                    clearLabel={t.workspace.composerBackToLatest}
+                    onClear={props.onBackToLatest}
+                />
             ) : null}
             {props.planArtifactRef ? (
-                <div className="flex items-center gap-2 text-xs" data-testid="plan-ref-chip">
-                    <span>
-                        {t.workspace.planRefAttached} · {props.planArtifactRef}
-                    </span>
-                    {props.onClearPlanRef ? (
-                        <Button variant="ghost" onClick={props.onClearPlanRef}>
-                            {t.workspace.clearChip}
-                        </Button>
-                    ) : null}
-                </div>
+                <ContextChip
+                    testId="plan-ref-chip"
+                    icon={<FileText className="h-3 w-3 shrink-0" />}
+                    label={`${props.mode === "build" ? t.workspace.planBuildAttached : t.workspace.planRefAttached} #${shortPlanId}`}
+                    title={props.planArtifactRef}
+                    clearLabel={t.workspace.clearChip}
+                    onClear={props.onClearPlanRef}
+                />
             ) : null}
             {props.visualEditLocator ? (
-                <div className="flex items-center gap-2 text-xs">
-                    <span>
-                        {t.workspace.visualEditAttached} · {props.visualEditLocator.sourceFile}:
-                        {props.visualEditLocator.sourceLine}
-                    </span>
-                    {props.onClearLocator ? (
-                        <Button variant="ghost" onClick={props.onClearLocator}>
-                            {t.workspace.clearChip}
-                        </Button>
-                    ) : null}
-                </div>
+                <ContextChip
+                    icon={<Crosshair className="h-3 w-3 shrink-0" />}
+                    label={`${props.visualEditLocator.sourceFile}:${props.visualEditLocator.sourceLine}`}
+                    clearLabel={t.workspace.clearChip}
+                    onClear={props.onClearLocator}
+                />
             ) : null}
-        </>
+        </div>
     );
 }
 
@@ -326,13 +371,44 @@ function ComposerTextarea({
                     event.currentTarget.form?.requestSubmit();
                 }
             }}
-            className="w-full resize-y rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-sm"
+            className="w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
         />
     );
 }
 
-export function ChatComposer(props: ComposerProps) {
+function ComposerFooterBar({
+    attachButton,
+    props,
+    composer,
+    disabled,
+    canSend,
+}: {
+    attachButton: ReactNode;
+    props: ComposerProps;
+    composer: ReturnType<typeof useSendMessage>;
+    disabled: boolean;
+    canSend: boolean;
+}) {
     const { t } = useI18n();
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-[var(--bg-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-2">
+            <div className="flex items-center gap-1.5">
+                {attachButton}
+                <DeliveryModes
+                    operation={props.operation}
+                    composer={composer}
+                    disabled={disabled}
+                />
+            </div>
+            <Button type="submit" size="xs" disabled={!canSend}>
+                <Send className="h-3 w-3" />
+                <span>{t.workspace.composerSend}</span>
+            </Button>
+        </div>
+    );
+}
+
+export function ChatComposer(props: ComposerProps) {
     const composer = useSendMessage(props);
     const [choosePaused, setChoosePaused] = useState(false);
     const disabled = props.blocked || props.mutation.busy;
@@ -344,32 +420,31 @@ export function ChatComposer(props: ComposerProps) {
         else void composer.send();
     }
     return (
-        <form
-            className="shrink-0 border-t border-[var(--border-default)] pt-2 space-y-2"
-            onSubmit={submit}
-        >
-            <ComposerContext props={props} />
-            <ComposerTextarea props={props} composer={composer} disabled={disabled} />
-            <AttachmentTray
-                projectId={props.projectId}
-                attachments={composer.draft.attachments.map((asset) => ({
-                    ...asset,
-                    mimeType: "",
-                }))}
-                onChange={(attachments) => composer.update({ attachments })}
-                onPendingChange={composer.updatePending}
-                disabled={disabled}
-                maxFiles={props.operation ? 6 : 12}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <DeliveryModes
-                    operation={props.operation}
-                    composer={composer}
+        <form className="shrink-0 pt-1" onSubmit={submit}>
+            <div className="composer-shell rounded-xl border border-[var(--border-strong)]/90 bg-[var(--bg-surface)] shadow-xs transition-all">
+                <ComposerContext props={props} />
+                <AttachmentTray
+                    projectId={props.projectId}
+                    attachments={composer.draft.attachments.map((asset) => ({
+                        ...asset,
+                        mimeType: "",
+                    }))}
+                    onChange={(attachments) => composer.update({ attachments })}
+                    onPendingChange={composer.updatePending}
                     disabled={disabled}
-                />
-                <Button type="submit" disabled={!canSend}>
-                    {t.workspace.composerSend}
-                </Button>
+                    maxFiles={props.operation ? 6 : 12}
+                    renderFooter={(attachButton) => (
+                        <ComposerFooterBar
+                            attachButton={attachButton}
+                            props={props}
+                            composer={composer}
+                            disabled={disabled}
+                            canSend={canSend}
+                        />
+                    )}
+                >
+                    <ComposerTextarea props={props} composer={composer} disabled={disabled} />
+                </AttachmentTray>
             </div>
             {choosePaused ? (
                 <PausedChoices

@@ -3,6 +3,7 @@ import type { InteractionKind, OperationDetailResponse } from "@app-builder/cont
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Card } from "../../../components/ui/card.js";
+import { MarkdownContent } from "../../../components/ui/markdown-content.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { TranslationBundle } from "../../../i18n/index.js";
 import { projectChatPath } from "./chat-data.js";
@@ -60,12 +61,12 @@ function InteractionText({ payload }: { payload: Record<string, unknown> }) {
         ? payload.bullets.filter((item): item is string => typeof item === "string")
         : [];
     return (
-        <div className="space-y-1 text-sm">
+        <div className="space-y-2 text-sm">
             {text.map((item, i) => (
-                <p key={i}>{item}</p>
+                <MarkdownContent key={i} content={item} />
             ))}
             {bullets.length ? (
-                <ul className="list-disc pl-4">
+                <ul className="list-disc space-y-1 pl-4">
                     {bullets.map((item, i) => (
                         <li key={i}>{item}</li>
                     ))}
@@ -94,6 +95,7 @@ function ClarificationAnswer({
                         <Button
                             key={opt.id}
                             variant={opt.recommended ? "primary" : "secondary"}
+                            className="h-auto whitespace-normal py-1.5 text-left"
                             disabled={disabled}
                             onClick={() => onAnswer(opt.label, opt.id)}
                         >
@@ -109,7 +111,8 @@ function ClarificationAnswer({
                 <input
                     aria-label={t.workspace.hitlClarificationTitle}
                     maxLength={4000}
-                    className="min-w-0 flex-1 rounded-md border px-2 py-1 text-sm"
+                    disabled={disabled}
+                    className="min-w-0 flex-1 rounded-md border px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
                     value={answer}
                     onChange={(event) => setAnswer(event.target.value)}
                 />
@@ -173,22 +176,33 @@ function PendingInteractionActions({
     busy,
     respond,
     revise,
+    activePlanRef,
+    activePlanMode,
 }: {
     interaction: Interaction;
     busy: boolean;
     respond: RespondFn;
     revise: (artifactId: string | null) => void;
+    activePlanRef?: string | null;
+    activePlanMode?: "build" | "plan";
 }) {
     const { t } = useI18n();
     const { kind, promptPayload } = interaction;
     const planArtifactId =
         typeof promptPayload.planArtifactId === "string" ? promptPayload.planArtifactId : null;
+    const isRevisingThis =
+        Boolean(planArtifactId && activePlanRef === planArtifactId) && activePlanMode === "plan";
     return (
         <div className="flex flex-wrap gap-2">
             <PrimaryInteractionAction interaction={interaction} busy={busy} respond={respond} />
             {kind === "plan_approval" ? (
-                <Button variant="secondary" disabled={busy} onClick={() => revise(planArtifactId)}>
-                    {t.workspace.hitlModifyPlan}
+                <Button
+                    variant="secondary"
+                    disabled={busy || isRevisingThis}
+                    aria-pressed={isRevisingThis || undefined}
+                    onClick={() => revise(planArtifactId)}
+                >
+                    {isRevisingThis ? t.workspace.planCardRevising : t.workspace.hitlModifyPlan}
                 </Button>
             ) : null}
             <Button variant="ghost" disabled={busy} onClick={() => respond("reject")}>
@@ -198,19 +212,21 @@ function PendingInteractionActions({
     );
 }
 
-export function ChatInteractionCard({
-    projectId,
-    interaction,
-    mutation,
-    revise,
-}: {
+interface ChatInteractionCardProps {
     projectId: string;
     interaction: Interaction;
     mutation: ChatMutation;
+    disabled?: boolean;
+    activePlanRef?: string | null;
+    activePlanMode?: "build" | "plan";
     revise: (artifactId: string | null) => void;
-}) {
+}
+
+export function ChatInteractionCard(props: ChatInteractionCardProps) {
+    const { projectId, interaction, mutation, disabled = false, revise } = props;
     const { t } = useI18n();
     const { kind, status, promptPayload } = interaction;
+    const isBusy = mutation.busy || disabled;
     const path = `${projectChatPath(projectId)}/operations/${encodeURIComponent(interaction.operationId)}/interactions/${encodeURIComponent(interaction.id)}`;
     const respond: RespondFn = (decision, payload) =>
         void mutation.submit({ path: `${path}/respond`, body: { decision, payload } });
@@ -227,7 +243,7 @@ export function ChatInteractionCard({
                     </p>
                     <Button
                         variant="secondary"
-                        disabled={mutation.busy}
+                        disabled={isBusy}
                         onClick={() => void mutation.submit({ path: `${path}/revalidate` })}
                     >
                         {t.workspace.hitlRevalidate}
@@ -236,9 +252,11 @@ export function ChatInteractionCard({
             ) : status === "pending" ? (
                 <PendingInteractionActions
                     interaction={interaction}
-                    busy={mutation.busy}
+                    busy={isBusy}
                     respond={respond}
                     revise={revise}
+                    activePlanRef={props.activePlanRef}
+                    activePlanMode={props.activePlanMode}
                 />
             ) : null}
         </Card>

@@ -1,22 +1,27 @@
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Card } from "../../../components/ui/card.js";
+import { MarkdownContent } from "../../../components/ui/markdown-content.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { DisplayMessage } from "./chat-data.js";
 
 export interface MessageCardActions {
     onRevisePlan?: (artifactId: string | null) => void;
     onStartBuildFromPlan?: (artifactId: string) => void;
+    revisePlanDisabled?: boolean;
+    startBuildDisabled?: boolean;
+    activePlanRef?: string | null;
+    activePlanMode?: "build" | "plan";
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
     onOpenQuality?: () => void;
     onOpenVersions?: () => void;
 }
 
-function usageLabel(usageKind: string, home: ReturnType<typeof useI18n>["t"]["home"]): string {
-    if (usageKind === "web_asset") return home.usageWebAsset;
-    if (usageKind === "issue_screenshot") return home.usageIssueScreenshot;
-    return home.usageStyleReference;
+function usageLabel(usageKind: string, common: ReturnType<typeof useI18n>["t"]["common"]): string {
+    if (usageKind === "web_asset") return common.attachmentUsageWeb;
+    if (usageKind === "issue_screenshot") return common.attachmentUsageIssue;
+    return common.attachmentUsageStyle;
 }
 
 export function MessageAttachmentList({ assets }: { assets: DisplayMessage["assets"] }) {
@@ -38,7 +43,7 @@ export function MessageAttachmentList({ assets }: { assets: DisplayMessage["asse
                         />
                     ) : null}
                     <span className="max-w-36 truncate">{asset.filename}</span>
-                    <Badge tone="neutral">{usageLabel(asset.usageKind, t.home)}</Badge>
+                    <Badge tone="neutral">{usageLabel(asset.usageKind, t.common)}</Badge>
                 </div>
             ))}
         </div>
@@ -59,29 +64,95 @@ function readStr(value: unknown): string | null {
     return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-export function PlanMessageCard({
-    message,
+function PlanCardActions({
+    artifactId,
     actions,
+    superseded,
+    isRevising,
+    isBuilding,
 }: {
+    artifactId: string | null;
+    actions: MessageCardActions;
+    superseded: boolean;
+    isRevising: boolean;
+    isBuilding: boolean;
+}) {
+    const { t } = useI18n();
+    const reviseDisabled = Boolean(actions.revisePlanDisabled) || isRevising;
+    const startBuildDisabled = Boolean(actions.startBuildDisabled) || isBuilding;
+    if (!actions.onRevisePlan && !(artifactId && actions.onStartBuildFromPlan)) return null;
+    return (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+            {actions.onRevisePlan ? (
+                <Button
+                    variant={superseded && !isRevising ? "ghost" : "secondary"}
+                    size="xs"
+                    disabled={reviseDisabled}
+                    aria-pressed={isRevising || undefined}
+                    onClick={() => actions.onRevisePlan?.(artifactId)}
+                >
+                    {isRevising ? t.workspace.planCardRevising : t.workspace.hitlModifyPlan}
+                </Button>
+            ) : null}
+            {artifactId && actions.onStartBuildFromPlan ? (
+                <Button
+                    variant={superseded && !isBuilding ? "secondary" : "primary"}
+                    size="xs"
+                    disabled={startBuildDisabled}
+                    aria-pressed={isBuilding || undefined}
+                    onClick={() => actions.onStartBuildFromPlan?.(artifactId)}
+                >
+                    {isBuilding
+                        ? t.workspace.planCardSelectedBuild
+                        : t.workspace.planCardStartBuild}
+                </Button>
+            ) : null}
+        </div>
+    );
+}
+
+interface PlanMessageCardProps {
     message: DisplayMessage;
     actions: MessageCardActions;
-}) {
+    superseded?: boolean;
+}
+
+function planCardTone(isAttached: boolean, superseded: boolean): string {
+    if (isAttached) return "border-[var(--accent)] ring-1 ring-[var(--accent)]/25";
+    if (superseded) return "border-[var(--border-default)] bg-[var(--bg-subtle)]/40";
+    return "border-[var(--accent)]/40";
+}
+
+export function PlanMessageCard({ message, actions, superseded = false }: PlanMessageCardProps) {
     const { t } = useI18n();
     const meta = message.metadata;
     const revision = readNum(meta.revision);
     const artifactId = readStr(meta.planArtifactId) ?? readStr(meta.artifactId);
     const criteria = stringList(meta.acceptanceCriteria ?? meta.bullets);
+    const isAttached = Boolean(artifactId && actions.activePlanRef === artifactId);
+    const isRevising = isAttached && actions.activePlanMode === "plan";
+    const isBuilding = isAttached && actions.activePlanMode === "build";
     return (
-        <Card className="space-y-2 border-[var(--accent)]/40 p-3" data-testid="plan-message-card">
+        <Card
+            className={`space-y-2 p-3 ${planCardTone(isAttached, superseded)}`}
+            data-testid="plan-message-card"
+            data-superseded={superseded ? "true" : undefined}
+            data-attached={isAttached ? "true" : undefined}
+        >
             <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold">{t.workspace.planCardTitle}</span>
-                {revision ? (
-                    <Badge tone="accent">
-                        {t.workspace.planCardRevision} #{revision}
-                    </Badge>
-                ) : null}
+                <div className="flex items-center gap-1.5">
+                    {superseded ? (
+                        <Badge tone="neutral">{t.workspace.planCardSuperseded}</Badge>
+                    ) : null}
+                    {revision ? (
+                        <Badge tone={superseded ? "neutral" : "accent"}>
+                            {t.workspace.planCardRevision} #{revision}
+                        </Badge>
+                    ) : null}
+                </div>
             </div>
-            <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+            <MarkdownContent content={message.content} />
             {criteria.length ? (
                 <ul className="list-disc space-y-0.5 pl-4 text-xs text-[var(--text-secondary)]">
                     {criteria.map((item, idx) => (
@@ -89,18 +160,13 @@ export function PlanMessageCard({
                     ))}
                 </ul>
             ) : null}
-            <div className="flex flex-wrap gap-2 pt-1">
-                {actions.onRevisePlan ? (
-                    <Button variant="secondary" onClick={() => actions.onRevisePlan?.(artifactId)}>
-                        {t.workspace.hitlModifyPlan}
-                    </Button>
-                ) : null}
-                {artifactId && actions.onStartBuildFromPlan ? (
-                    <Button onClick={() => actions.onStartBuildFromPlan?.(artifactId)}>
-                        {t.workspace.planCardStartBuild}
-                    </Button>
-                ) : null}
-            </div>
+            <PlanCardActions
+                artifactId={artifactId}
+                actions={actions}
+                superseded={superseded}
+                isRevising={isRevising}
+                isBuilding={isBuilding}
+            />
         </Card>
     );
 }
@@ -143,25 +209,33 @@ function DeliveryStats({ meta }: { meta: Record<string, unknown> }) {
 
 export function DeliveryActionLinks({ actions }: { actions: MessageCardActions }) {
     const { t } = useI18n();
+    if (
+        !actions.onOpenPreview &&
+        !actions.onOpenChanges &&
+        !actions.onOpenQuality &&
+        !actions.onOpenVersions
+    ) {
+        return null;
+    }
     return (
         <div className="flex flex-wrap gap-1.5 pt-1">
             {actions.onOpenPreview ? (
-                <Button variant="secondary" onClick={actions.onOpenPreview}>
+                <Button variant="secondary" size="xs" onClick={actions.onOpenPreview}>
                     {t.workspace.successCardOpenPreview}
                 </Button>
             ) : null}
             {actions.onOpenChanges ? (
-                <Button variant="ghost" onClick={actions.onOpenChanges}>
+                <Button variant="ghost" size="xs" onClick={actions.onOpenChanges}>
                     {t.workspace.successCardViewChanges}
                 </Button>
             ) : null}
             {actions.onOpenQuality ? (
-                <Button variant="ghost" onClick={actions.onOpenQuality}>
+                <Button variant="ghost" size="xs" onClick={actions.onOpenQuality}>
                     {t.workspace.successCardViewQuality}
                 </Button>
             ) : null}
             {actions.onOpenVersions ? (
-                <Button variant="ghost" onClick={actions.onOpenVersions}>
+                <Button variant="ghost" size="xs" onClick={actions.onOpenVersions}>
                     {t.workspace.successCardViewVersions}
                 </Button>
             ) : null}
@@ -184,7 +258,7 @@ export function DeliveryResultCard({
                 <span className="text-xs font-semibold">{t.workspace.successCardTitle}</span>
                 {versionNumber ? <Badge tone="success">V{versionNumber}</Badge> : null}
             </div>
-            <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+            <MarkdownContent content={message.content} />
             <DeliveryStats meta={message.metadata} />
             <DeliveryActionLinks actions={actions} />
         </Card>
@@ -216,7 +290,9 @@ export function InstructionFollowupCard({ message }: { message: DisplayMessage }
                     </Badge>
                 ) : null}
             </div>
-            <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+            <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed">
+                {message.content}
+            </p>
             <MessageAttachmentList assets={message.assets} />
         </Card>
     );
@@ -224,12 +300,20 @@ export function InstructionFollowupCard({ message }: { message: DisplayMessage }
 
 export function ErrorNoticeCard({ message }: { message: DisplayMessage }) {
     const { t } = useI18n();
+    const code = readStr(message.metadata.errorCode);
+    const localized = code ? t.errors[code as keyof typeof t.errors] : undefined;
+    const text = localized ?? message.content;
     return (
-        <Card className="space-y-1 border-red-200 bg-red-50/40 p-3" data-testid="error-notice-card">
+        <Card
+            className="space-y-1 border-red-200/80 bg-red-50/40 p-3"
+            data-testid="error-notice-card"
+        >
             <span className="text-xs font-semibold text-[var(--danger)]">
                 {t.workspace.errorNoticeTitle}
             </span>
-            <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+                {text}
+            </p>
         </Card>
     );
 }

@@ -5,6 +5,7 @@ import type { TranslationBundle } from "../../i18n/index.js";
 import { apiRequestWithProgress } from "../../lib/api-transfer.js";
 import { errorMessage } from "../../lib/error-messages.js";
 import { cn } from "../../lib/cn.js";
+import { Select } from "../ui/select.js";
 
 export type AttachmentUsageKind = "style_reference" | "web_asset" | "issue_screenshot";
 
@@ -173,20 +174,18 @@ function UsageSelect({
         web_asset: t.common.attachmentUsageWeb,
         issue_screenshot: t.common.attachmentUsageIssue,
     };
+    const options = USAGE_OPTIONS.map((option) => ({ value: option, label: labels[option] }));
     return (
-        <select
-            aria-label={label}
+        <Select
+            ariaLabel={label}
             value={value}
             disabled={disabled}
-            onChange={(event) => onChange(event.target.value as AttachmentUsageKind)}
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]"
-        >
-            {USAGE_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                    {labels[option]}
-                </option>
-            ))}
-        </select>
+            size="xs"
+            options={options}
+            onValueChange={onChange}
+            className="h-6 px-1.5 text-[11px] shadow-none"
+            popupClassName="min-w-32"
+        />
     );
 }
 
@@ -368,7 +367,7 @@ function TrayAddButton({
                 data-testid="attachment-add"
                 onClick={() => inputRef.current?.click()}
                 className={cn(
-                    "inline-flex items-center gap-1.5 self-start rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer",
+                    "inline-flex h-7 items-center gap-1.5 self-start rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer",
                     disabled && "opacity-50 cursor-not-allowed",
                 )}
             >

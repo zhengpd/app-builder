@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { Globe, ShieldAlert } from "lucide-react";
 import { publicShareInfoSchema } from "@app-builder/contracts";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
@@ -8,6 +9,7 @@ import { errorCode } from "../../lib/error-messages.js";
 import { queryKeys } from "../../lib/query-keys.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
+import { EmptyState } from "../../components/ui/empty-state.js";
 import { VisitorDemo } from "./visitor-demo.js";
 import { useSession } from "../session/session-context.js";
 
@@ -62,6 +64,32 @@ function usePublicShare(shareToken: string) {
     return { share, remix, remixing, failure, status, refresh };
 }
 
+function ShareErrorState({
+    code,
+    onRefresh,
+}: {
+    code: ReturnType<typeof errorCode>;
+    onRefresh: () => void;
+}) {
+    const { t } = useI18n();
+    const isStale = code === "BASE_VERSION_STALE";
+    return (
+        <div role="alert" className="flex flex-1 items-center justify-center">
+            <EmptyState
+                icon={<ShieldAlert className="h-5 w-5 text-[var(--warning)]" />}
+                title={
+                    isStale ? t.sharing.baseVersionChangedBody : t.errors[code ?? "INTERNAL_ERROR"]
+                }
+                action={
+                    <Button size="sm" onClick={onRefresh}>
+                        {isStale ? t.sharing.baseVersionRefreshButton : t.common.retry}
+                    </Button>
+                }
+            />
+        </div>
+    );
+}
+
 function ShareDetails({
     shareToken,
     state,
@@ -73,26 +101,24 @@ function ShareDetails({
     const { share, failure } = state;
     const code = failure ?? errorCode(share.error);
     if (code === "SHARE_REVOKED_OR_EXPIRED") {
-        return <p role="alert">{t.sharing.expiredNotice}</p>;
-    }
-    if (share.isPending) {
-        return <p role="status">{t.common.loading}</p>;
-    }
-    if (share.isError || code === "BASE_VERSION_STALE") {
         return (
-            <div role="alert" className="space-y-3">
-                <p>
-                    {code === "BASE_VERSION_STALE"
-                        ? t.sharing.baseVersionChangedBody
-                        : t.errors[code ?? "INTERNAL_ERROR"]}
-                </p>
-                <Button onClick={() => void state.refresh()}>
-                    {code === "BASE_VERSION_STALE"
-                        ? t.sharing.baseVersionRefreshButton
-                        : t.common.retry}
-                </Button>
+            <div role="alert" className="flex flex-1 items-center justify-center">
+                <EmptyState
+                    icon={<ShieldAlert className="h-5 w-5 text-[var(--danger)]" />}
+                    title={t.sharing.expiredNotice}
+                />
             </div>
         );
+    }
+    if (share.isPending) {
+        return (
+            <p role="status" className="py-12 text-center text-xs text-[var(--text-muted)]">
+                {t.common.loading}
+            </p>
+        );
+    }
+    if (share.isError || code === "BASE_VERSION_STALE") {
+        return <ShareErrorState code={code} onRefresh={() => void state.refresh()} />;
     }
     return (
         <>
@@ -116,18 +142,21 @@ function SharePageContent({ shareToken }: { shareToken: string }) {
     const data = state.share.isError ? undefined : state.share.data;
     return (
         <div className="flex min-h-dvh flex-col bg-[var(--bg-canvas)]">
-            <header className="flex min-h-[52px] flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2">
+            <header className="flex min-h-[52px] flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="font-semibold">{data?.title ?? t.sharing.publicTitle}</h1>
+                    <h1 className="text-sm font-semibold text-[var(--text-primary)]">
+                        {data?.title ?? t.sharing.publicTitle}
+                    </h1>
                     {data ? (
-                        <Badge tone="accent">
+                        <Badge tone="accent" className="font-mono">
                             {t.sharing.versionLabel} V{data.currentVersionNumber}
                         </Badge>
                     ) : null}
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                     {data?.remixAllowed && state.failure !== "SHARE_REVOKED_OR_EXPIRED" ? (
                         <Button
+                            size="sm"
                             disabled={
                                 state.remixing ||
                                 state.status !== "ready" ||
@@ -139,11 +168,14 @@ function SharePageContent({ shareToken }: { shareToken: string }) {
                         </Button>
                     ) : null}
                     <Button
-                        variant="secondary"
+                        variant="ghost"
+                        size="sm"
                         data-testid="locale-toggle"
                         onClick={() => void setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+                        className="px-2.5 text-xs"
                     >
-                        {t.common.switchLanguage}
+                        <Globe className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        <span>{t.common.switchLanguage}</span>
                     </Button>
                 </div>
             </header>

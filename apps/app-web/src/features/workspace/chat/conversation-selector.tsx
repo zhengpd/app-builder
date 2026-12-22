@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from "react";
+import { Archive, History, MoreHorizontal, Pencil, Plus, RotateCcw } from "lucide-react";
 import { conversationDtoSchema, type ConversationDto } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
+import { Dropdown, DropdownItem } from "../../../components/ui/dropdown.js";
 import { Modal } from "../../../components/ui/modal.js";
+import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { projectChatPath } from "./chat-data.js";
 import type { ChatMutation } from "./chat-mutations.js";
@@ -12,6 +15,7 @@ interface SelectorProps {
     selected: ConversationDto | undefined;
     select: (id: string) => void;
     mutation: ChatMutation;
+    onOpenPlans: () => void;
 }
 
 function RenameConversation({
@@ -44,77 +48,18 @@ function RenameConversation({
                     value={title}
                     maxLength={120}
                     onChange={(event) => setTitle(event.target.value)}
-                    className="w-full rounded-md border px-2 py-1"
+                    className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs"
                 />
-                <Button type="submit" disabled={!title.trim() || busy}>
-                    {t.common.save}
-                </Button>
+                <div className="flex justify-end gap-2 pt-1">
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={close}>
+                        {t.common.cancel}
+                    </Button>
+                    <Button type="submit" size="sm" disabled={!title.trim() || busy}>
+                        {t.common.save}
+                    </Button>
+                </div>
             </form>
         </Modal>
-    );
-}
-
-function ConversationActions({
-    selected,
-    busy,
-    onRename,
-    onToggleArchive,
-}: {
-    selected: ConversationDto;
-    busy: boolean;
-    onRename: () => void;
-    onToggleArchive: () => void;
-}) {
-    const { t } = useI18n();
-    return (
-        <div className="flex flex-wrap gap-2">
-            <Button variant="ghost" disabled={busy} onClick={onRename}>
-                {t.workspace.conversationRename}
-            </Button>
-            <Button variant="ghost" disabled={busy} onClick={onToggleArchive}>
-                {selected.status === "active" ? t.workspace.conversationArchive : t.common.restore}
-            </Button>
-        </div>
-    );
-}
-
-function ConversationSelectBar({
-    conversations,
-    selected,
-    select,
-    busy,
-    onCreate,
-}: {
-    conversations: readonly ConversationDto[];
-    selected: ConversationDto | undefined;
-    select: (id: string) => void;
-    busy: boolean;
-    onCreate: () => void;
-}) {
-    const { t } = useI18n();
-    return (
-        <div className="flex flex-wrap gap-2">
-            <select
-                aria-label={t.workspace.conversationsTitle}
-                value={selected?.id ?? ""}
-                onChange={(event) => select(event.target.value)}
-                disabled={busy || !conversations.length}
-                className="min-w-0 flex-1 rounded-md border bg-[var(--bg-surface)] px-2 py-1"
-            >
-                {!conversations.length ? (
-                    <option value="">{t.workspace.conversationsTitle}</option>
-                ) : null}
-                {conversations.map((item) => (
-                    <option key={item.id} value={item.id}>
-                        {item.title}
-                        {item.status === "archived" ? ` · ${t.home.viewArchived}` : ""}
-                    </option>
-                ))}
-            </select>
-            <Button variant="secondary" disabled={busy} onClick={onCreate}>
-                {t.workspace.conversationNew}
-            </Button>
-        </div>
     );
 }
 
@@ -147,36 +92,120 @@ function useConversationActions(
     return { create, patch };
 }
 
-export function ConversationSelector({
-    projectId,
+function ConversationMoreMenu({
+    selected,
+    busy,
+    onOpenPlans,
+    onRename,
+    onToggleArchive,
+}: {
+    selected: ConversationDto | undefined;
+    busy: boolean;
+    onOpenPlans: () => void;
+    onRename: () => void;
+    onToggleArchive: () => void;
+}) {
+    const { t } = useI18n();
+    return (
+        <Dropdown
+            trigger={<MoreHorizontal className="h-3.5 w-3.5" />}
+            triggerLabel={t.common.more}
+            triggerClassName="h-7 w-7 px-0"
+        >
+            <DropdownItem onSelect={onOpenPlans}>
+                <History className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>{t.workspace.plansHistoryTitle}</span>
+            </DropdownItem>
+            {selected ? (
+                <>
+                    <DropdownItem disabled={busy} onSelect={onRename}>
+                        <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        <span>{t.workspace.conversationRename}</span>
+                    </DropdownItem>
+                    <DropdownItem disabled={busy} onSelect={onToggleArchive}>
+                        {selected.status === "active" ? (
+                            <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        ) : (
+                            <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        )}
+                        <span>
+                            {selected.status === "active"
+                                ? t.workspace.conversationArchive
+                                : t.common.restore}
+                        </span>
+                    </DropdownItem>
+                </>
+            ) : null}
+        </Dropdown>
+    );
+}
+
+function ConversationOptionsSelect({
     conversations,
     selected,
     select,
-    mutation,
-}: SelectorProps) {
+    disabled,
+}: {
+    conversations: readonly ConversationDto[];
+    selected: ConversationDto | undefined;
+    select: (id: string) => void;
+    disabled: boolean;
+}) {
+    const { t } = useI18n();
+    const options = conversations.length
+        ? conversations.map((item) => ({
+              value: item.id,
+              label: `${item.title}${item.status === "archived" ? ` · ${t.home.viewArchived}` : ""}`,
+          }))
+        : [{ value: "", label: t.workspace.conversationsTitle }];
+    return (
+        <Select
+            ariaLabel={t.workspace.conversationsTitle}
+            value={selected?.id ?? ""}
+            onValueChange={(next) => next && select(next)}
+            options={options}
+            disabled={disabled || !conversations.length}
+            size="xs"
+            className="min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-[13px] font-medium shadow-none hover:border-[var(--border-default)] hover:bg-[var(--bg-subtle)]/70"
+            popupClassName="min-w-52"
+        />
+    );
+}
+
+export function ConversationSelector(props: SelectorProps) {
+    const { projectId, conversations, selected, select, mutation, onOpenPlans } = props;
+    const { t } = useI18n();
     const [renaming, setRenaming] = useState(false);
     const actions = useConversationActions(projectId, selected, select, mutation);
+    const toggleArchive = () =>
+        selected &&
+        void actions.patch({ status: selected.status === "active" ? "archived" : "active" });
+
     return (
-        <div className="space-y-2">
-            <ConversationSelectBar
+        <div className="flex items-center gap-1.5">
+            <ConversationOptionsSelect
                 conversations={conversations}
                 selected={selected}
                 select={select}
-                busy={mutation.busy}
-                onCreate={() => void actions.create()}
+                disabled={mutation.busy}
             />
-            {selected ? (
-                <ConversationActions
-                    selected={selected}
-                    busy={mutation.busy}
-                    onRename={() => setRenaming(true)}
-                    onToggleArchive={() =>
-                        void actions.patch({
-                            status: selected.status === "active" ? "archived" : "active",
-                        })
-                    }
-                />
-            ) : null}
+            <Button
+                variant="secondary"
+                size="icon-xs"
+                disabled={mutation.busy}
+                aria-label={t.workspace.conversationNew}
+                title={t.workspace.conversationNew}
+                onClick={() => void actions.create()}
+            >
+                <Plus className="h-3.5 w-3.5" />
+            </Button>
+            <ConversationMoreMenu
+                selected={selected}
+                busy={mutation.busy}
+                onOpenPlans={onOpenPlans}
+                onRename={() => setRenaming(true)}
+                onToggleArchive={toggleArchive}
+            />
             {selected && renaming ? (
                 <RenameConversation
                     key={selected.id}

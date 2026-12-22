@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import type { ReactNode } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
 import { cn } from "../../lib/cn.js";
 import { Button } from "./button.js";
@@ -17,138 +17,37 @@ export interface ModalProps {
     widthClassName?: string;
 }
 
-const FOCUSABLE =
-    'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
-
-function trapTabKey(event: KeyboardEvent, panel: HTMLElement) {
-    if (event.key !== "Tab") {
-        return;
-    }
-    const nodes = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.offsetParent !== null,
-    );
-    if (nodes.length === 0) {
-        return;
-    }
-    const first = nodes[0]!;
-    const last = nodes[nodes.length - 1]!;
-    if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-    }
-}
-
-function useModalFocus(
-    open: boolean,
-    onClose: () => void,
-    panelRef: React.RefObject<HTMLDivElement | null>,
-) {
-    const restoreRef = useRef<HTMLElement | null>(null);
-    useEffect(() => {
-        if (!open) {
-            return;
-        }
-        restoreRef.current = document.activeElement as HTMLElement | null;
-        const panel = panelRef.current;
-        const target = panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel;
-        target?.focus();
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.stopPropagation();
-                onClose();
-                return;
-            }
-            if (panel) {
-                trapTabKey(event, panel);
-            }
-        };
-        document.addEventListener("keydown", onKeyDown, true);
-        return () => {
-            document.removeEventListener("keydown", onKeyDown, true);
-            restoreRef.current?.focus();
-        };
-    }, [open, onClose, panelRef]);
-}
-
-interface ModalContentProps {
-    titleId: string;
-    title: string;
-    description?: string;
-    danger: boolean;
-    closeLabel: string;
-    onClose: () => void;
-    children?: ReactNode;
-    footer?: ReactNode;
-}
-
 function ModalHeader({
-    titleId,
     title,
     description,
     danger,
     closeLabel,
     onClose,
-}: ModalContentProps) {
+}: Pick<ModalProps, "title" | "description" | "danger" | "closeLabel" | "onClose">) {
     return (
-        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-3.5">
             <div>
-                <h2
-                    id={titleId}
+                <Dialog.Title
                     className={cn(
                         "text-sm font-semibold",
                         danger ? "text-[var(--danger)]" : "text-[var(--text-primary)]",
                     )}
                 >
                     {title}
-                </h2>
+                </Dialog.Title>
                 {description ? (
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">{description}</p>
+                    <Dialog.Description className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                        {description}
+                    </Dialog.Description>
                 ) : null}
             </div>
-            <button
-                type="button"
+            <Dialog.Close
                 aria-label={closeLabel}
                 onClick={onClose}
-                className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
             >
                 <X className="h-4 w-4" />
-            </button>
-        </div>
-    );
-}
-
-function ModalPanel({
-    panelRef,
-    widthClassName,
-    children,
-    footer,
-    ...content
-}: ModalContentProps & {
-    panelRef: React.RefObject<HTMLDivElement | null>;
-    widthClassName: string;
-}) {
-    return (
-        <div
-            ref={panelRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={content.titleId}
-            tabIndex={-1}
-            className={cn(
-                "w-full rounded-xl bg-[var(--bg-surface)] shadow-xl outline-none",
-                widthClassName,
-            )}
-        >
-            <ModalHeader {...content} />
-            <div className="px-5 py-4 text-sm text-[var(--text-primary)]">{children}</div>
-            {footer ? (
-                <div className="flex justify-end gap-2 border-t border-[var(--border-default)] px-5 py-3">
-                    {footer}
-                </div>
-            ) : null}
+            </Dialog.Close>
         </div>
     );
 }
@@ -164,39 +63,41 @@ export function Modal({
     closeLabel,
     widthClassName = "max-w-md",
 }: ModalProps) {
-    const titleId = useId();
-    const panelRef = useRef<HTMLDivElement>(null);
-
-    useModalFocus(open, onClose, panelRef);
-
-    if (!open) {
-        return null;
-    }
-
-    return createPortal(
-        <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-            onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                    onClose();
-                }
+    return (
+        <Dialog.Root
+            open={open}
+            onOpenChange={(nextOpen) => {
+                if (!nextOpen) onClose();
             }}
         >
-            <ModalPanel
-                panelRef={panelRef}
-                titleId={titleId}
-                title={title}
-                description={description}
-                danger={danger}
-                closeLabel={closeLabel}
-                onClose={onClose}
-                widthClassName={widthClassName}
-                footer={footer}
-            >
-                {children}
-            </ModalPanel>
-        </div>,
-        document.body,
+            <Dialog.Portal>
+                <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-[1px]" />
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                    <Dialog.Popup
+                        className={cn(
+                            "w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl outline-none",
+                            widthClassName,
+                        )}
+                    >
+                        <ModalHeader
+                            title={title}
+                            description={description}
+                            danger={danger}
+                            closeLabel={closeLabel}
+                            onClose={onClose}
+                        />
+                        <div className="px-5 py-4 text-[13px] text-[var(--text-primary)]">
+                            {children}
+                        </div>
+                        {footer ? (
+                            <div className="flex justify-end gap-2 border-t border-[var(--border-default)] px-5 py-3">
+                                {footer}
+                            </div>
+                        ) : null}
+                    </Dialog.Popup>
+                </div>
+            </Dialog.Portal>
+        </Dialog.Root>
     );
 }
 
@@ -225,11 +126,12 @@ export function ConfirmModal(props: ConfirmModalProps) {
             closeLabel={props.closeLabel}
             footer={
                 <>
-                    <Button variant="secondary" onClick={props.onClose}>
+                    <Button variant="secondary" size="sm" onClick={props.onClose}>
                         {props.cancelLabel}
                     </Button>
                     <Button
                         variant={props.danger ? "danger" : "primary"}
+                        size="sm"
                         onClick={props.onConfirm}
                         disabled={props.busy}
                         data-testid="confirm-modal-confirm"

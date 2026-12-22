@@ -13,6 +13,7 @@ import {
     type ProjectWorkspaceSnapshot,
 } from "@app-builder/contracts";
 import { Button } from "../../components/ui/button.js";
+import { SegmentedControl } from "../../components/ui/tabs.js";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
 import { errorCode } from "../../lib/error-messages.js";
@@ -71,23 +72,17 @@ function MobilePaneSwitcher({
 }) {
     const { t } = useI18n();
     return (
-        <div className="flex items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 lg:hidden">
-            <Button
-                variant={mobilePane === "chat" ? "primary" : "secondary"}
-                aria-pressed={mobilePane === "chat"}
-                onClick={() => onSelect("chat")}
-                className="flex-1 py-1 text-xs"
-            >
-                {t.workspace.conversationTitle}
-            </Button>
-            <Button
-                variant={mobilePane === "preview" ? "primary" : "secondary"}
-                aria-pressed={mobilePane === "preview"}
-                onClick={() => onSelect("preview")}
-                className="flex-1 py-1 text-xs"
-            >
-                {t.workspace.tabPreview}
-            </Button>
+        <div className="flex border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 lg:hidden">
+            <SegmentedControl
+                ariaLabel={t.workspace.conversationTitle}
+                value={mobilePane}
+                onChange={onSelect}
+                className="w-full"
+                options={[
+                    { value: "chat", label: t.workspace.conversationTitle },
+                    { value: "preview", label: t.workspace.tabPreview },
+                ]}
+            />
         </div>
     );
 }

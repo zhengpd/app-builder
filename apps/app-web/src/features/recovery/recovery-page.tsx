@@ -25,22 +25,23 @@ function RecoveryHeader() {
     const { t, locale } = useI18n();
     const { setLocale } = useSession();
     return (
-        <header className="border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
-            <div className="mx-auto flex max-w-3xl items-center justify-between px-6 py-3">
+        <header className="sticky top-0 z-30 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur-sm">
+            <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
                 <Link
                     to="/"
-                    className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                 >
                     <ArrowLeft className="h-4 w-4" />
                     <span>{t.common.backHome}</span>
                 </Link>
                 <Button
-                    variant="secondary"
+                    variant="ghost"
+                    size="sm"
                     data-testid="locale-toggle"
                     onClick={() => void setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
-                    className="px-3 py-1.5 text-xs"
+                    className="px-2.5 text-xs"
                 >
-                    <Globe className="h-3.5 w-3.5" />
+                    <Globe className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>{t.common.switchLanguage}</span>
                 </Button>
             </div>
@@ -72,11 +73,12 @@ function Step1Form(props: {
                     value={props.oldCode}
                     onChange={(event) => props.onChange(event.target.value)}
                     placeholder={t.recovery.oldCodePlaceholder}
-                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3.5 py-2.5 font-mono text-sm text-[var(--text-primary)]"
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 font-mono text-[13px] text-[var(--text-primary)] shadow-xs transition-colors focus:border-[var(--accent)] focus:outline-none"
                 />
             </div>
             <Button
                 type="submit"
+                size="md"
                 disabled={props.submitting || props.oldCode.trim().length < 8}
                 className="w-full"
             >
@@ -110,7 +112,7 @@ function NewCodeCopyBox({ code }: { code: string }) {
                 >
                     {code}
                 </code>
-                <Button variant="secondary" onClick={handleCopy} className="px-3 py-2 text-xs">
+                <Button variant="secondary" size="sm" onClick={handleCopy}>
                     {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copied ? t.common.copied : t.recovery.copyNewCode}</span>
                 </Button>
@@ -301,11 +303,13 @@ function RecoveryCardHeader({
 
     return (
         <>
-            <div className="space-y-1.5">
-                <h1 className="text-xl font-semibold text-[var(--text-primary)]">
+            <div className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
                     {t.recovery.title}
                 </h1>
-                <p className="text-sm text-[var(--text-secondary)]">{t.recovery.subtitle}</p>
+                <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                    {t.recovery.subtitle}
+                </p>
             </div>
             <div className="flex items-center gap-2 text-xs">
                 <Badge tone={stage === "step1" ? "accent" : "success"}>1. {t.recovery.step1}</Badge>

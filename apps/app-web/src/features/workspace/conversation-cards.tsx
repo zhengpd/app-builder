@@ -4,6 +4,7 @@ import {
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Loader2,
     RefreshCw,
     ShieldAlert,
 } from "lucide-react";
@@ -75,34 +76,38 @@ function getToolStatusMeta(
     return map[status];
 }
 
-export function PhaseProgressBar({
-    status,
-    phase,
-}: {
-    status: OperationStatus;
-    phase: OperationPhase;
-}) {
+function phaseStatusTone(status: OperationStatus): BadgeTone {
+    if (status === "failed") return "danger";
+    if (status === "paused" || status === "waiting_for_user") return "warning";
+    if (status === "succeeded") return "success";
+    return "info";
+}
+
+export function PhaseProgressBar(props: { status: OperationStatus; phase: OperationPhase }) {
+    const { status, phase } = props;
     const { t } = useI18n();
     const activeIdx = ORDERED_PHASES.indexOf(phase);
-    const tone: BadgeTone =
-        status === "failed"
-            ? "danger"
-            : status === "paused" || status === "waiting_for_user"
-              ? "warning"
-              : status === "succeeded"
-                ? "success"
-                : "info";
-
+    const isRunning = status === "running" || status === "preparing" || status === "queued";
     return (
         <div
             data-testid="phase-progress"
-            className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 space-y-2.5"
+            className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-xs"
         >
             <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[var(--text-primary)]">
-                    {getPhaseLabel(phase, t.workspace)}
+                <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                    {isRunning ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                    ) : status === "succeeded" ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+                    ) : null}
+                    <span className="truncate">{getPhaseLabel(phase, t.workspace)}</span>
+                    {activeIdx >= 0 ? (
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                            {activeIdx + 1}/{ORDERED_PHASES.length}
+                        </span>
+                    ) : null}
                 </span>
-                <Badge tone={tone} data-testid="operation-status-badge">
+                <Badge tone={phaseStatusTone(status)} data-testid="operation-status-badge">
                     {getStatusLabel(status, t.workspace)}
                 </Badge>
             </div>
@@ -110,11 +115,16 @@ export function PhaseProgressBar({
                 {ORDERED_PHASES.map((item, idx) => {
                     const color =
                         idx === activeIdx
-                            ? "bg-[var(--accent)]"
+                            ? `bg-[var(--accent)] ${isRunning ? "animate-pulse" : ""}`
                             : idx < activeIdx
                               ? "bg-[var(--success)]"
                               : "bg-[var(--border-default)]";
-                    return <div key={item} className={`h-1.5 rounded-full ${color}`} />;
+                    return (
+                        <div
+                            key={item}
+                            className={`h-1.5 rounded-full transition-colors ${color}`}
+                        />
+                    );
                 })}
             </div>
         </div>

@@ -33,7 +33,7 @@ function useTabNavigation<T extends string>(
     return { refs, onKeyDown };
 }
 
-/** Accessible tab strip with Left/Right keyboard navigation. */
+/** Accessible underline tab strip with Left/Right keyboard navigation. */
 export function Tabs<T extends string>({
     items,
     active,
@@ -47,18 +47,13 @@ export function Tabs<T extends string>({
         <div
             role="tablist"
             aria-label={ariaLabel}
-            className={cn(
-                "flex items-center gap-1 border-b border-[var(--border-default)] px-4 pt-2",
-                className,
-            )}
+            className={cn("flex items-center gap-1 px-4", className)}
         >
             {items.map((item, index) => (
                 <button
                     key={item.id}
                     ref={(el) => {
-                        if (el) {
-                            refs.current.set(item.id, el);
-                        }
+                        if (el) refs.current.set(item.id, el);
                     }}
                     type="button"
                     role="tab"
@@ -68,15 +63,75 @@ export function Tabs<T extends string>({
                     onClick={() => onSelect(item.id)}
                     onKeyDown={(event) => onKeyDown(event, index)}
                     className={cn(
-                        "border-b-2 px-3 py-2 text-xs font-medium cursor-pointer",
+                        "relative h-10 border-b-2 px-3 text-[13px] font-medium transition-colors cursor-pointer",
                         active === item.id
-                            ? "border-[var(--accent)] text-[var(--accent)]"
+                            ? "border-[var(--accent)] text-[var(--text-primary)]"
                             : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                     )}
                 >
                     {item.label}
                 </button>
             ))}
+        </div>
+    );
+}
+
+export interface SegmentedOption<T extends string> {
+    value: T;
+    label: ReactNode;
+    title?: string;
+    testId?: string;
+}
+
+export interface SegmentedControlProps<T extends string> {
+    options: ReadonlyArray<SegmentedOption<T>>;
+    value: T;
+    onChange: (value: T) => void;
+    ariaLabel: string;
+    disabled?: boolean;
+    className?: string;
+}
+
+/** Subtle neutral track with white active pill (never brand-blue primary fill). */
+export function SegmentedControl<T extends string>({
+    options,
+    value,
+    onChange,
+    ariaLabel,
+    disabled = false,
+    className,
+}: SegmentedControlProps<T>) {
+    return (
+        <div
+            role="group"
+            aria-label={ariaLabel}
+            className={cn(
+                "inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5",
+                className,
+            )}
+        >
+            {options.map((opt) => {
+                const active = opt.value === value;
+                return (
+                    <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled}
+                        title={opt.title}
+                        data-testid={opt.testId}
+                        onClick={() => onChange(opt.value)}
+                        className={cn(
+                            "inline-flex h-7 items-center justify-center gap-1 rounded-md px-2.5 text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50",
+                            active
+                                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        )}
+                    >
+                        {opt.label}
+                    </button>
+                );
+            })}
         </div>
     );
 }

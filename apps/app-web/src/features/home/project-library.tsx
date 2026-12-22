@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { FolderOpen, Layers, MoreHorizontal, Search, Trash2 } from "lucide-react";
+import { FolderKanban, MoreHorizontal, Search } from "lucide-react";
 import { projectSummarySchema, type ProjectView } from "@app-builder/contracts";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
+import { Dropdown, DropdownItem } from "../../components/ui/dropdown.js";
 import { EmptyState } from "../../components/ui/empty-state.js";
 import { Modal } from "../../components/ui/modal.js";
+import { Tabs } from "../../components/ui/tabs.js";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
-import { cn } from "../../lib/cn.js";
 import { errorCode } from "../../lib/error-messages.js";
 import { useSession } from "../session/session-context.js";
 
@@ -44,8 +45,12 @@ function useProjectLibrary(view: ProjectView, search: string) {
             name?: string;
         }) => {
             const url = `/api/v1/projects/${encodeURIComponent(id)}`;
-            if (action === "restore") return apiRequest(`${url}/restore-trash`, { method: "POST" });
-            if (action === "delete") return apiRequest(url, { method: "DELETE" });
+            if (action === "restore") {
+                return apiRequest(`${url}/restore-trash`, { method: "POST" });
+            }
+            if (action === "delete") {
+                return apiRequest(url, { method: "DELETE" });
+            }
             return apiRequest(url, {
                 method: "PATCH",
                 body: action === "rename" ? { name } : { archived: action === "archive" },
@@ -56,104 +61,37 @@ function useProjectLibrary(view: ProjectView, search: string) {
     return { list, mutation, status };
 }
 
-function useDismissOnOutside(
-    open: boolean,
-    ref: RefObject<HTMLDivElement | null>,
-    close: () => void,
-) {
-    useEffect(() => {
-        if (!open) return;
-        const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();
-        const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-        document.addEventListener("mousedown", onDown);
-        document.addEventListener("keydown", onKey);
-        return () => {
-            document.removeEventListener("mousedown", onDown);
-            document.removeEventListener("keydown", onKey);
-        };
-    }, [open, ref, close]);
-}
-
-function MenuPopover({
+function ProjectCardActions({
+    trashed,
     archived,
-    onSelect,
+    onAction,
 }: {
-    archived: boolean;
-    onSelect: (a: ProjectAction) => void;
-}) {
-    const { t } = useI18n();
-    const items: Array<{ action: ProjectAction; label: string; danger?: boolean }> = [
-        { action: "rename", label: t.common.rename },
-        {
-            action: archived ? "unarchive" : "archive",
-            label: archived ? t.common.restore : t.common.archive,
-        },
-        { action: "delete", label: t.common.delete, danger: true },
-    ];
-    return (
-        <div
-            role="menu"
-            className="absolute right-0 z-20 mt-1 w-36 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-md"
-        >
-            {items.map(({ action, label, danger }) => (
-                <button
-                    key={action}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => onSelect(action)}
-                    className={cn(
-                        "block w-full px-3 py-1.5 text-left text-xs cursor-pointer",
-                        danger
-                            ? "text-[var(--danger)] hover:bg-red-50"
-                            : "text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]",
-                    )}
-                >
-                    {label}
-                </button>
-            ))}
-        </div>
-    );
-}
-
-interface CardMenuProps {
     trashed: boolean;
     archived: boolean;
     onAction: (action: ProjectAction) => void;
-}
-
-function ProjectCardMenu({ trashed, archived, onAction }: CardMenuProps) {
+}) {
     const { t } = useI18n();
-    const [open, setOpen] = useState(false);
-    const ref = useRef<HTMLDivElement>(null);
-    useDismissOnOutside(open, ref, () => setOpen(false));
-    if (trashed)
+    if (trashed) {
         return (
-            <Button
-                variant="ghost"
-                className="shrink-0 px-2 py-1 text-xs"
-                onClick={() => onAction("restore")}
-            >
+            <Button variant="secondary" size="xs" onClick={() => onAction("restore")}>
                 {t.home.restoreProject}
             </Button>
         );
-    const select = (action: ProjectAction) => {
-        setOpen(false);
-        onAction(action);
-    };
+    }
     return (
-        <div ref={ref} className="relative shrink-0">
-            <button
-                type="button"
-                aria-label={t.common.actionsMenuLabel}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                onClick={() => setOpen((prev) => !prev)}
-                className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-                <MoreHorizontal aria-hidden="true" className="h-4 w-4" />
-            </button>
-            {open ? <MenuPopover archived={archived} onSelect={select} /> : null}
-        </div>
+        <Dropdown
+            trigger={<MoreHorizontal className="h-4 w-4 text-[var(--text-muted)]" />}
+            triggerLabel={t.common.more}
+            triggerClassName="h-7 w-7 border-transparent bg-transparent px-0 shadow-none hover:border-transparent hover:bg-[var(--bg-subtle)]"
+        >
+            <DropdownItem onSelect={() => onAction("rename")}>{t.common.rename}</DropdownItem>
+            <DropdownItem onSelect={() => onAction(archived ? "unarchive" : "archive")}>
+                {archived ? t.common.restore : t.common.archive}
+            </DropdownItem>
+            <DropdownItem danger onSelect={() => onAction("delete")}>
+                {t.common.delete}
+            </DropdownItem>
+        </Dropdown>
     );
 }
 
@@ -162,133 +100,112 @@ function ProjectMetadata({ project }: { project: Project }) {
     const days = project.purgeAfter
         ? Math.max(0, Math.ceil((Date.parse(project.purgeAfter) - Date.now()) / 86_400_000))
         : null;
-    const waiting = project.activeOperation?.status === "waiting_for_user";
     return (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
             {project.currentVersionNumber ? (
-                <Badge tone="neutral">V{project.currentVersionNumber}</Badge>
+                <span className="font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+                    V{project.currentVersionNumber}
+                </span>
             ) : null}
             {project.activeOperation ? (
-                <Badge tone={waiting ? "warning" : "info"}>
-                    {waiting ? t.workspace.statusWaitingForUser : t.home.projectStatusBuilding}
+                <Badge
+                    tone={
+                        project.activeOperation.status === "waiting_for_user" ? "warning" : "info"
+                    }
+                >
+                    {project.activeOperation.status === "waiting_for_user"
+                        ? t.workspace.statusWaitingForUser
+                        : t.home.projectStatusBuilding}
                 </Badge>
             ) : null}
             {project.hasActiveShare ? <Badge tone="accent">{t.common.share}</Badge> : null}
             {days !== null ? (
-                <Badge tone="danger">
+                <span>
                     {t.common.remainingDaysLabel} {days}
-                </Badge>
+                </span>
             ) : null}
         </div>
     );
 }
 
-interface ProjectCardProps {
+function ProjectCard({
+    project,
+    onAction,
+    editor,
+}: {
     project: Project;
     editor?: ReactNode;
     onAction: (action: ProjectAction) => void;
-}
-
-function ProjectCard({ project, onAction, editor }: ProjectCardProps) {
-    const trashed = !!project.deletedAt;
+}) {
     return (
-        <article className="flex min-w-0 flex-col rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xs transition-colors hover:border-[var(--border-strong)]">
-            <div className="overflow-hidden rounded-t-xl border-b border-[var(--border-default)]">
-                {project.thumbnailUrl && !trashed ? (
-                    <img
-                        src={project.thumbnailUrl}
-                        alt=""
-                        loading="lazy"
-                        className="aspect-video w-full object-cover"
-                    />
-                ) : (
-                    <div className="flex aspect-video w-full items-center justify-center bg-[var(--bg-subtle)] text-[var(--text-muted)]">
-                        <Layers aria-hidden="true" className="h-7 w-7 opacity-40" />
-                    </div>
-                )}
-            </div>
-            <div className="flex flex-1 flex-col gap-2.5 p-3.5">
-                <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                        {editor ??
-                            (trashed ? (
-                                <h3 className="truncate text-sm font-medium text-[var(--text-primary)]">
-                                    {project.name}
-                                </h3>
-                            ) : (
-                                <Link
-                                    className="block truncate text-sm font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
-                                    to={`/projects/${encodeURIComponent(project.id)}`}
-                                >
-                                    {project.name}
-                                </Link>
-                            ))}
-                    </div>
-                    {!editor ? (
-                        <ProjectCardMenu
-                            trashed={trashed}
-                            archived={!!project.archivedAt}
-                            onAction={onAction}
-                        />
-                    ) : null}
+        <article className="group flex min-w-0 flex-col rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-xs transition-all hover:border-[var(--border-strong)]">
+            {project.thumbnailUrl && !project.deletedAt ? (
+                <img
+                    src={project.thumbnailUrl}
+                    alt=""
+                    loading="lazy"
+                    className="mb-3 aspect-video w-full rounded-lg border border-[var(--border-default)] object-cover"
+                />
+            ) : null}
+            <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                    {editor ??
+                        (project.deletedAt ? (
+                            <h3 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                                {project.name}
+                            </h3>
+                        ) : (
+                            <Link
+                                className="block truncate text-[13px] font-medium text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent)]"
+                                to={`/projects/${encodeURIComponent(project.id)}`}
+                            >
+                                {project.name}
+                            </Link>
+                        ))}
+                    <ProjectMetadata project={project} />
                 </div>
-                <ProjectMetadata project={project} />
+                <ProjectCardActions
+                    trashed={!!project.deletedAt}
+                    archived={!!project.archivedAt}
+                    onAction={onAction}
+                />
             </div>
         </article>
     );
 }
 
-interface LibraryHeaderProps {
+function LibraryHeader({
+    view,
+    changeView,
+    search,
+    changeSearch,
+}: {
     view: ProjectView;
     changeView: (value: ProjectView) => void;
     search: string;
     changeSearch: (value: string) => void;
-}
-
-function ViewTabs({ view, changeView }: Pick<LibraryHeaderProps, "view" | "changeView">) {
-    const { t } = useI18n();
-    const views = {
-        home: t.home.viewRecent,
-        archived: t.home.viewArchived,
-        trashed: t.home.viewTrash,
-    };
-    return (
-        <div role="group" className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-1">
-            {(Object.keys(views) as ProjectView[]).map((key) => (
-                <button
-                    key={key}
-                    type="button"
-                    aria-pressed={key === view}
-                    onClick={() => changeView(key)}
-                    className={cn(
-                        "rounded-md px-3 py-1 text-xs font-medium transition-all cursor-pointer",
-                        key === view
-                            ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    )}
-                >
-                    {views[key]}
-                </button>
-            ))}
-        </div>
-    );
-}
-
-function LibraryHeader({ view, changeView, search, changeSearch }: LibraryHeaderProps) {
+}) {
     const { t } = useI18n();
     return (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+        <div className="flex flex-col gap-3 border-b border-[var(--border-default)] pb-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-4">
+                <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                     {t.home.projectsTitle}
                 </h2>
-                <ViewTabs view={view} changeView={changeView} />
-            </div>
-            <div className="relative w-full sm:w-64">
-                <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+                <Tabs
+                    ariaLabel={t.home.projectsTitle}
+                    active={view}
+                    onSelect={changeView}
+                    className="px-0"
+                    items={[
+                        { id: "home", label: t.home.viewRecent },
+                        { id: "archived", label: t.home.viewArchived },
+                        { id: "trashed", label: t.home.viewTrash },
+                    ]}
                 />
+            </div>
+            <div className="relative w-full sm:w-60">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                     type="search"
                     value={search}
@@ -296,7 +213,7 @@ function LibraryHeader({ view, changeView, search, changeSearch }: LibraryHeader
                     aria-label={t.common.searchPlaceholder}
                     placeholder={t.common.searchPlaceholder}
                     onChange={(event) => changeSearch(event.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1.5 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-xs transition-colors focus:border-[var(--accent)] focus:outline-none"
                 />
             </div>
         </div>
@@ -318,39 +235,49 @@ function ProjectActionForm({ selection, mutation, close }: ProjectActionProps) {
     const { t } = useI18n();
     const [name, setName] = useState(selection.project.name);
     const { action, project } = selection;
-    const submit = (event: FormEvent) => {
-        event.preventDefault();
-        if (!mutation.isPending)
-            mutation.mutate({ id: project.id, action, name: name.trim() }, { onSuccess: close });
-    };
-    const isRename = action === "rename";
     return (
-        <form className="space-y-3" onSubmit={submit}>
-            {isRename ? (
+        <form
+            className="space-y-2.5"
+            onSubmit={(event) => {
+                event.preventDefault();
+                if (!mutation.isPending) {
+                    mutation.mutate(
+                        { id: project.id, action, name: name.trim() },
+                        { onSuccess: close },
+                    );
+                }
+            }}
+        >
+            {action === "rename" ? (
                 <input
                     value={name}
                     aria-label={t.home.renameProject}
                     required
                     maxLength={120}
                     onChange={(event) => setName(event.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-default)] px-3 py-2"
+                    className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
                 />
             ) : null}
             {mutation.isError ? (
-                <p role="alert">{t.errors[errorCode(mutation.error) ?? "INTERNAL_ERROR"]}</p>
+                <p role="alert" className="text-xs text-[var(--danger)]">
+                    {t.errors[errorCode(mutation.error) ?? "INTERNAL_ERROR"]}
+                </p>
             ) : null}
-            <Button
-                type="submit"
-                variant={action === "delete" ? "danger" : "primary"}
-                disabled={mutation.isPending || (isRename && !name.trim())}
-            >
-                {isRename ? t.common.save : t.common.confirm}
-            </Button>
-            {isRename ? (
-                <Button variant="ghost" onClick={close}>
-                    {t.common.cancel}
+            <div className="flex items-center gap-2">
+                <Button
+                    type="submit"
+                    size="xs"
+                    variant={action === "delete" ? "danger" : "primary"}
+                    disabled={mutation.isPending || (action === "rename" && !name.trim())}
+                >
+                    {action === "rename" ? t.common.save : t.common.confirm}
                 </Button>
-            ) : null}
+                {action === "rename" ? (
+                    <Button variant="ghost" size="xs" onClick={close}>
+                        {t.common.cancel}
+                    </Button>
+                ) : null}
+            </div>
         </form>
     );
 }
@@ -358,18 +285,19 @@ function ProjectActionForm({ selection, mutation, close }: ProjectActionProps) {
 function ProjectActionDialog({ selection, mutation, close }: ProjectActionProps) {
     const { t } = useI18n();
     const { action, project } = selection;
-    const title =
-        action === "delete"
-            ? t.home.deleteConfirmTitle
-            : action === "archive"
-              ? t.home.archiveProject
-              : t.home.restoreProject;
+    const titles = {
+        rename: t.home.renameProject,
+        archive: t.home.archiveProject,
+        unarchive: t.home.restoreProject,
+        delete: t.home.deleteConfirmTitle,
+        restore: t.home.restoreProject,
+    };
     return (
         <Modal
             open
             onClose={close}
             closeLabel={t.common.close}
-            title={title}
+            title={titles[action]}
             danger={action === "delete"}
             description={action === "delete" ? t.home.deleteConfirmBody : project.name}
         >
@@ -378,40 +306,49 @@ function ProjectActionDialog({ selection, mutation, close }: ProjectActionProps)
     );
 }
 
-type ProjectList = ReturnType<typeof useProjectLibrary>["list"];
-
-function LibraryFeedback({ list, view }: { list: ProjectList; view: ProjectView }) {
+function LibraryFeedback({
+    list,
+    view,
+}: {
+    list: ReturnType<typeof useProjectLibrary>["list"];
+    view: ProjectView;
+}) {
     const { t } = useI18n();
-    const isTrashed = view === "trashed";
-    const EmptyIcon = isTrashed ? Trash2 : FolderOpen;
-    const isEmpty = list.data?.pages[0]?.data.length === 0;
-    if (list.isPending)
+    if (list.isPending) {
         return (
-            <p role="status" className="text-sm text-[var(--text-secondary)]">
+            <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">
                 {t.common.loading}
             </p>
         );
-    if (list.isError)
+    }
+    if (list.isError) {
         return (
             <div
                 role="alert"
-                className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-[var(--danger)]"
+                className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50/50 px-4 py-3 text-xs text-[var(--danger)]"
             >
                 <p>{t.errors[errorCode(list.error) ?? "INTERNAL_ERROR"]}</p>
-                <Button variant="secondary" onClick={() => void list.refetch()}>
+                <Button variant="secondary" size="xs" onClick={() => void list.refetch()}>
                     {t.common.retry}
                 </Button>
             </div>
         );
-    if (!isEmpty) return null;
-    return (
-        <EmptyState
-            icon={<EmptyIcon aria-hidden="true" className="h-8 w-8" />}
-            title={isTrashed ? t.home.emptyTrashTitle : t.home.emptyProjectsTitle}
-            description={isTrashed ? t.home.trashRetentionNotice : t.home.emptyProjectsBody}
-            className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] py-12"
-        />
-    );
+    }
+    if (list.data?.pages[0]?.data.length === 0) {
+        return (
+            <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/70">
+                <EmptyState
+                    icon={<FolderKanban className="h-5 w-5" />}
+                    title={view === "trashed" ? t.home.emptyTrashTitle : t.home.emptyProjectsTitle}
+                    description={
+                        view === "trashed" ? t.home.trashRetentionNotice : t.home.emptyProjectsBody
+                    }
+                    className="py-10"
+                />
+            </div>
+        );
+    }
+    return null;
 }
 
 export function ProjectLibrary({ onDelivered }: { onDelivered: () => void }) {
@@ -419,14 +356,15 @@ export function ProjectLibrary({ onDelivered }: { onDelivered: () => void }) {
     const [search, setSearch] = useState("");
     const [selection, setSelection] = useState<Selection | null>(null);
     const { list, mutation, status } = useProjectLibrary(view, search);
-    const delivered = list.data?.pages.some((p) => p.data.some((x) => !!x.currentVersionNumber));
+    const delivered = list.data?.pages.some((page) =>
+        page.data.some((project) => !!project.currentVersionNumber),
+    );
     useEffect(() => {
         if (delivered) onDelivered();
     }, [delivered, onDelivered]);
     if (status !== "ready") return null;
-    const close = () => setSelection(null);
     return (
-        <section className="mt-8 space-y-4">
+        <section className="space-y-4 border-t border-[var(--border-default)] pt-6">
             <LibraryHeader
                 view={view}
                 changeView={setView}
@@ -441,41 +379,42 @@ export function ProjectLibrary({ onDelivered }: { onDelivered: () => void }) {
                 setSelection={setSelection}
             />
             {selection && selection.action !== "rename" ? (
-                <ProjectActionDialog selection={selection} mutation={mutation} close={close} />
+                <ProjectActionDialog
+                    selection={selection}
+                    mutation={mutation}
+                    close={() => setSelection(null)}
+                />
             ) : null}
         </section>
     );
 }
 
-interface LibraryGridProps {
-    list: ProjectList;
+function LibraryGrid(props: {
+    list: ReturnType<typeof useProjectLibrary>["list"];
     selection: Selection | null;
     mutation: ProjectActionProps["mutation"];
     setSelection: (selection: Selection | null) => void;
-}
-
-function LibraryGrid({ list, selection, mutation, setSelection }: LibraryGridProps) {
+}) {
+    const { list, selection, mutation, setSelection } = props;
     const { t } = useI18n();
     const projects = list.data?.pages.flatMap((page) => page.data) ?? [];
     if (projects.length === 0) return null;
-    const close = () => setSelection(null);
+    const renderEditor = (project: Project) =>
+        selection?.action === "rename" && selection.project.id === project.id ? (
+            <ProjectActionForm
+                selection={selection}
+                mutation={mutation}
+                close={() => setSelection(null)}
+            />
+        ) : undefined;
     return (
         <>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {projects.map((project) => (
                     <ProjectCard
                         key={project.id}
                         project={project}
-                        editor={
-                            selection?.action === "rename" &&
-                            selection.project.id === project.id ? (
-                                <ProjectActionForm
-                                    selection={selection}
-                                    mutation={mutation}
-                                    close={close}
-                                />
-                            ) : undefined
-                        }
+                        editor={renderEditor(project)}
                         onAction={(action) => {
                             mutation.reset();
                             setSelection({ project, action });
@@ -487,6 +426,7 @@ function LibraryGrid({ list, selection, mutation, setSelection }: LibraryGridPro
                 <div className="flex justify-center pt-2">
                     <Button
                         variant="secondary"
+                        size="sm"
                         disabled={list.isFetchingNextPage}
                         onClick={() => void list.fetchNextPage()}
                     >

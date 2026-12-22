@@ -58,6 +58,27 @@ function isChatBlocked(params: {
     );
 }
 
+function getPlanActionGates(params: {
+    selected: { status: string } | undefined;
+    messagesPending: boolean;
+    liveOperation: string;
+    operationLoaded: boolean;
+    active: { kind: string; status: string } | undefined;
+    mutationBusy: boolean;
+}): { reviseDisabled: boolean; startBuildDisabled: boolean } {
+    const baseDisabled =
+        !params.selected ||
+        params.selected.status === "archived" ||
+        params.messagesPending ||
+        Boolean(params.liveOperation && !params.operationLoaded) ||
+        params.mutationBusy;
+    const pausedBuild = params.active?.kind === "build" && params.active.status === "paused";
+    return {
+        reviseDisabled: baseDisabled || Boolean(params.active && !pausedBuild),
+        startBuildDisabled: baseDisabled || Boolean(params.active),
+    };
+}
+
 function pickConversation<T extends { id: string; status: string }>(
     list: readonly T[] | undefined,
     selectedId: string,
@@ -86,15 +107,19 @@ function useWorkspaceChat(props: ChatWorkspacePanelProps, composerMode: "build" 
     const activeInConv = active?.conversationId
         ? active.conversationId === selected?.id
         : fetchedMessages.some((item) => item.operationId === active?.id);
-    const blocked = isChatBlocked({
+    const gateInput = {
         selected,
         messagesPending: messages.isPending,
         liveOperation,
         operationLoaded: Boolean(operation.data),
         active,
+    };
+    const blocked = isChatBlocked({
+        ...gateInput,
         activeInConversation: activeInConv,
         composerMode,
     });
+    const planGates = getPlanActionGates({ ...gateInput, mutationBusy: mutation.busy });
     const select = (id: string) => {
         setSelectedId(id);
         setCreatedOperation("");
@@ -108,6 +133,7 @@ function useWorkspaceChat(props: ChatWorkspacePanelProps, composerMode: "build" 
         operation,
         ...streamState,
         blocked,
+        planGates,
         instructionOperation: activeInConv ? active : undefined,
         displayed: mergeMessages(fetchedMessages, streamState.stream.messages, selected?.id ?? ""),
         setCreatedOperation,
@@ -173,42 +199,38 @@ function ChatErrorBanner({ error, projectId }: { error: unknown; projectId: stri
     );
 }
 
-function ChatProgress({
+function TimelineFooter({
     props,
     chat,
-    revise,
+    ui,
 }: {
     props: ChatWorkspacePanelProps;
     chat: WorkspaceChat;
-    revise: (artifactId: string | null) => void;
+    ui: PanelFocus;
 }) {
-    const { t } = useI18n();
     const { operation, mutation } = chat;
+    if (!operation.data) return null;
+    const archived = chat.selected?.status === "archived";
     return (
-        <div className="max-h-[35vh] shrink-0 space-y-2 overflow-auto">
-            {chat.connection === "reconnecting" ? (
-                <p role="status" className="text-xs">
-                    {t.errors.STREAM_INTERRUPTED}
-                </p>
-            ) : null}
-            {operation.isError ? <QueryError retry={() => void operation.refetch()} /> : null}
-            {operation.data ? (
-                <ChatOperation
-                    {...props}
-                    operation={operation.data}
-                    mutation={mutation}
-                    streamSteps={chat.stream.steps}
-                    stepStartedAt={chat.stepStartedAt}
-                    onOperationCreated={chat.setCreatedOperation}
-                />
-            ) : null}
-            {operation.data?.interactions?.map((interaction) => (
+        <div className="space-y-3 pt-1">
+            <ChatOperation
+                {...props}
+                operation={operation.data}
+                mutation={mutation}
+                streamSteps={chat.stream.steps}
+                stepStartedAt={chat.stepStartedAt}
+                onOperationCreated={chat.setCreatedOperation}
+            />
+            {operation.data.interactions?.map((interaction) => (
                 <ChatInteractionCard
                     key={interaction.id}
                     {...props}
                     interaction={interaction}
                     mutation={mutation}
-                    revise={revise}
+                    disabled={archived}
+                    activePlanRef={ui.planArtifactRef}
+                    activePlanMode={ui.composerMode}
+                    revise={(id) => ui.focusWithPlan("plan", id)}
                 />
             ))}
         </div>
@@ -226,25 +248,20 @@ function ChatHeaderBar({
     onSelectConversation: (id: string) => void;
     onOpenPlans: () => void;
 }) {
-    const { t } = useI18n();
     return (
-        <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-                {chat.conversations.isError ? (
-                    <QueryError retry={() => void chat.conversations.refetch()} />
-                ) : (
-                    <ConversationSelector
-                        {...props}
-                        conversations={chat.conversations.data ?? []}
-                        selected={chat.selected}
-                        select={onSelectConversation}
-                        mutation={chat.mutation}
-                    />
-                )}
-            </div>
-            <Button variant="ghost" onClick={onOpenPlans}>
-                {t.workspace.plansHistoryTitle}
-            </Button>
+        <div className="border-b border-[var(--border-default)] pb-2.5">
+            {chat.conversations.isError ? (
+                <QueryError retry={() => void chat.conversations.refetch()} />
+            ) : (
+                <ConversationSelector
+                    {...props}
+                    conversations={chat.conversations.data ?? []}
+                    selected={chat.selected}
+                    select={onSelectConversation}
+                    mutation={chat.mutation}
+                    onOpenPlans={onOpenPlans}
+                />
+            )}
         </div>
     );
 }
@@ -252,13 +269,17 @@ function ChatHeaderBar({
 function ChatMessagesSection({
     props,
     chat,
-    focusWithPlan,
+    ui,
 }: {
     props: ChatWorkspacePanelProps;
     chat: WorkspaceChat;
-    focusWithPlan: (mode: "plan" | "build", id: string | null) => void;
+    ui: PanelFocus;
 }) {
     if (chat.messages.isError) return <QueryError retry={() => void chat.messages.refetch()} />;
+    const op = chat.operation.data;
+    const footerKey = op
+        ? `${op.id}:${op.status}:${op.phase ?? ""}:${op.interactions?.length ?? 0}:${chat.stream.steps.length}`
+        : "";
     return (
         <MessageList
             key={chat.selected?.id}
@@ -267,9 +288,15 @@ function ChatMessagesSection({
             hasEarlier={chat.messages.hasNextPage}
             loadingEarlier={chat.messages.isFetchingNextPage}
             loadEarlier={() => chat.messages.fetchNextPage()}
+            footerKey={footerKey}
+            footer={<TimelineFooter props={props} chat={chat} ui={ui} />}
             actions={{
-                onRevisePlan: (id) => focusWithPlan("plan", id),
-                onStartBuildFromPlan: (id) => focusWithPlan("build", id),
+                onRevisePlan: (id) => ui.focusWithPlan("plan", id),
+                onStartBuildFromPlan: (id) => ui.focusWithPlan("build", id),
+                revisePlanDisabled: chat.planGates.reviseDisabled,
+                startBuildDisabled: chat.planGates.startBuildDisabled,
+                activePlanRef: ui.planArtifactRef,
+                activePlanMode: ui.composerMode,
                 onOpenPreview: props.onOpenPreview,
                 onOpenChanges: props.onOpenChanges,
                 onOpenQuality: props.onOpenQuality,
@@ -301,6 +328,24 @@ function usePanelFocus() {
     };
 }
 
+type PanelFocus = ReturnType<typeof usePanelFocus>;
+
+function ChatConnectionNotices({ chat }: { chat: WorkspaceChat }) {
+    const { t } = useI18n();
+    return (
+        <>
+            {chat.connection === "reconnecting" ? (
+                <p role="status" className="text-xs text-[var(--text-muted)]">
+                    {t.errors.STREAM_INTERRUPTED}
+                </p>
+            ) : null}
+            {chat.operation.isError ? (
+                <QueryError retry={() => void chat.operation.refetch()} />
+            ) : null}
+        </>
+    );
+}
+
 export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
     const { t } = useI18n();
     const ui = usePanelFocus();
@@ -311,7 +356,7 @@ export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
     };
     return (
         <section
-            className="flex h-full min-h-0 flex-1 flex-col gap-2 border-r border-[var(--border-default)] p-3"
+            className="flex h-full min-h-0 flex-1 flex-col gap-2.5 border-r border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
             aria-label={t.workspace.conversationTitle}
         >
             <ChatHeaderBar
@@ -320,8 +365,8 @@ export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
                 onSelectConversation={selectConversation}
                 onOpenPlans={() => ui.setPlansOpen(true)}
             />
-            <ChatProgress props={props} chat={chat} revise={(id) => ui.focusWithPlan("plan", id)} />
-            <ChatMessagesSection props={props} chat={chat} focusWithPlan={ui.focusWithPlan} />
+            <ChatConnectionNotices chat={chat} />
+            <ChatMessagesSection props={props} chat={chat} ui={ui} />
             <ChatErrorBanner error={chat.mutation.error} projectId={props.projectId} />
             <ChatComposer
                 {...props}
@@ -342,6 +387,10 @@ export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
                 onClose={() => ui.setPlansOpen(false)}
                 onRevise={(id) => ui.focusWithPlan("plan", id)}
                 onStartBuild={(id) => ui.focusWithPlan("build", id)}
+                reviseDisabled={chat.planGates.reviseDisabled}
+                startBuildDisabled={chat.planGates.startBuildDisabled}
+                activePlanRef={ui.planArtifactRef}
+                activePlanMode={ui.composerMode}
             />
         </section>
     );

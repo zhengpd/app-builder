@@ -87,6 +87,7 @@
     "loadEarlierMessages": "Load earlier messages",
     "messageStreaming": "Generating…",
     "longStepHeartbeat": "Still running the current step, elapsed",
+    "queuedStalledHint": "Waiting in queue longer than expected; verify the background worker is running",
     "hitlClarificationTitle": "Clarification needed",
     "hitlDeliveryConfirmationTitle": "Delivery confirmation",
     "hitlBaseVersionTitle": "Base version confirmation",
@@ -140,8 +141,12 @@
     "emptyMessagesHint": "Describe what you want to build or attach reference images to start.",
     "planCardTitle": "Implementation Plan",
     "planCardRevision": "Revision",
+    "planCardSuperseded": "Superseded",
     "planCardStartBuild": "Start Build from Plan",
+    "planCardRevising": "Attached to revise",
+    "planCardSelectedBuild": "Selected for build",
     "planRefAttached": "Revising plan",
+    "planBuildAttached": "Building from plan",
     "plansHistoryTitle": "Saved Plans",
     "plansHistoryEmpty": "No saved plans yet.",
     "instructionFollowupTitle": "In-flight Instruction",
@@ -159,5 +164,7 @@
     "hitlRecommendedBadge": "Recommended",
     "hitlOptionsLabel": "Options",
     "rateLimitCountdown": "Too many requests. Retry in:",
-    "baseVersionStaleAction": "Refresh Project State"
+    "baseVersionStaleAction": "Refresh Project State",
+    "modeBuildDesc": "Plan internally and build a live preview directly",
+    "modePlanDesc": "Draft a plan and acceptance checklist before building"
 }

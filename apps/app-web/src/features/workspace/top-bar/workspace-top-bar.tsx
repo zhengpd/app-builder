@@ -1,13 +1,15 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
+import { ArrowLeft, Download, Globe, MoreHorizontal, Share2, Shield } from "lucide-react";
 import {
     versionSummaryDtoSchema,
     type projectWorkspaceSnapshotSchema,
 } from "@app-builder/contracts";
-import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
+import { Dropdown, DropdownItem } from "../../../components/ui/dropdown.js";
 import { Modal } from "../../../components/ui/modal.js";
+import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { apiDownload } from "../../../lib/api-transfer.js";
@@ -87,6 +89,33 @@ function projectActionCopy(
     return { title, description };
 }
 
+function ProjectActionButtons({
+    action,
+    pending,
+    close,
+}: {
+    action: ProjectAction;
+    pending: boolean;
+    close: () => void;
+}) {
+    const { t } = useI18n();
+    return (
+        <div className="flex justify-end gap-2 pt-1">
+            <Button variant="secondary" size="sm" disabled={pending} onClick={close}>
+                {t.common.cancel}
+            </Button>
+            <Button
+                type="submit"
+                size="sm"
+                variant={action === "delete" ? "danger" : "primary"}
+                disabled={pending}
+            >
+                {pending ? t.common.loading : t.common.confirm}
+            </Button>
+        </div>
+    );
+}
+
 function ProjectActionDialog(props: {
     action: ProjectAction;
     context: ProjectContext;
@@ -119,19 +148,15 @@ function ProjectActionDialog(props: {
                         required
                         maxLength={120}
                         aria-label={t.home.renameProject}
-                        className="w-full rounded border border-[var(--border-default)] p-2"
+                        className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs"
                     />
                 ) : null}
                 {mutation.isError ? (
-                    <p role="alert">{t.errors[errorCode(mutation.error) ?? "INTERNAL_ERROR"]}</p>
+                    <p role="alert" className="text-xs text-[var(--danger)]">
+                        {t.errors[errorCode(mutation.error) ?? "INTERNAL_ERROR"]}
+                    </p>
                 ) : null}
-                <Button
-                    type="submit"
-                    variant={action === "delete" ? "danger" : "primary"}
-                    disabled={mutation.isPending}
-                >
-                    {mutation.isPending ? t.common.loading : t.common.confirm}
-                </Button>
+                <ProjectActionButtons action={action} pending={mutation.isPending} close={close} />
             </form>
         </Modal>
     );
@@ -157,63 +182,59 @@ export function VersionPicker({
                 })
             ).data,
     });
+    if (!snapshot.currentVersionId) return null;
+    const latestLabel = snapshot.currentVersionNumber
+        ? `V${snapshot.currentVersionNumber}`
+        : t.workspace.composerBackToLatest;
+    const options = [
+        { value: "", label: latestLabel },
+        ...(versions.data
+            ?.filter((version) => !version.isCurrent)
+            .map((version) => ({
+                value: version.id,
+                label: `V${version.versionNumber} · ${version.summary}`,
+            })) ?? []),
+    ];
     return (
-        <select
-            aria-label={t.versions.versionDropdownLabel}
+        <Select
+            ariaLabel={t.versions.versionDropdownLabel}
             value={versionId ?? ""}
-            onChange={(event) => onViewVersion(event.target.value || null)}
-            className="min-w-0 max-w-44 rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-sm"
-        >
-            <option value="">{t.workspace.composerBackToLatest}</option>
-            {versions.data
-                ?.filter((version) => !version.isCurrent)
-                .map((version) => (
-                    <option key={version.id} value={version.id}>
-                        V{version.versionNumber} · {version.summary}
-                    </option>
-                ))}
-        </select>
+            onValueChange={(next) => onViewVersion(next || null)}
+            options={options}
+            size="sm"
+            className="max-w-44 rounded-full border-transparent bg-[var(--bg-subtle)] px-2.5 font-mono text-xs shadow-none hover:border-[var(--border-default)]"
+            popupClassName="min-w-48"
+        />
     );
 }
 
-function MoreActionsSelect({
+function MoreActionsMenu({
     archivedAt,
     versionId,
-    opened,
     onOpen,
 }: {
     archivedAt: string | null;
     versionId: string | null;
-    opened: ProjectDialog | null;
-    onOpen: (dialog: ProjectDialog | null) => void;
+    onOpen: (dialog: ProjectDialog) => void;
 }) {
     const { t } = useI18n();
     return (
-        <select
-            aria-label={t.common.more}
-            value={opened ?? ""}
-            onChange={(event) => {
-                const action = event.target.value;
-                if (
-                    action === "rename" ||
-                    action === "archive" ||
-                    action === "delete" ||
-                    action === "remix"
-                )
-                    onOpen(action);
-            }}
-            className="rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-sm"
+        <Dropdown
+            trigger={<MoreHorizontal className="h-4 w-4" />}
+            triggerLabel={t.common.more}
+            triggerClassName="h-8 w-8 px-0"
         >
-            <option value="">{t.common.more}</option>
-            <option value="rename">{t.common.rename}</option>
-            <option value="archive">
+            <DropdownItem onSelect={() => onOpen("rename")}>{t.common.rename}</DropdownItem>
+            <DropdownItem onSelect={() => onOpen("archive")}>
                 {archivedAt ? t.workspace.unarchiveProjectAction : t.common.archive}
-            </option>
-            <option value="delete">{t.common.delete}</option>
-            <option value="remix" disabled={!versionId}>
+            </DropdownItem>
+            <DropdownItem disabled={!versionId} onSelect={() => onOpen("remix")}>
                 {t.workspace.ownerRemixAction}
-            </option>
-        </select>
+            </DropdownItem>
+            <DropdownItem danger onSelect={() => onOpen("delete")}>
+                {t.common.delete}
+            </DropdownItem>
+        </Dropdown>
     );
 }
 
@@ -227,14 +248,29 @@ function useExportMutation(projectId: string) {
     });
 }
 
-function ToolbarActions(props: {
-    context: ProjectContext;
-    opened: ProjectDialog | null;
-    onOpen: (dialog: ProjectDialog | null) => void;
-}) {
-    const { context, opened, onOpen } = props;
+function LocaleToggleButton() {
     const { t, locale } = useI18n();
     const { setLocale } = useSession();
+    return (
+        <Button
+            variant="ghost"
+            size="sm"
+            data-testid="locale-toggle"
+            onClick={() => void setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+            className="px-2.5 text-xs"
+        >
+            <Globe className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>{t.common.switchLanguage}</span>
+        </Button>
+    );
+}
+
+function ToolbarActions(props: {
+    context: ProjectContext;
+    onOpen: (dialog: ProjectDialog) => void;
+}) {
+    const { context, onOpen } = props;
+    const { t } = useI18n();
     const { snapshot } = context;
     const versionId = context.versionId ?? snapshot.currentVersionId;
     const exported = useExportMutation(snapshot.id);
@@ -242,37 +278,36 @@ function ToolbarActions(props: {
         ? t.workspace.adminReset
         : t.workspace.adminInitialize;
     return (
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
             {snapshot.appAdmin.authEnabled ? (
-                <Button variant="secondary" onClick={() => onOpen("admin")}>
-                    {adminLabel}
+                <Button variant="secondary" size="sm" onClick={() => onOpen("admin")}>
+                    <Shield className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>{adminLabel}</span>
                 </Button>
             ) : null}
-            <Button variant="secondary" onClick={() => onOpen("share")}>
-                {t.common.share}
+            <Button variant="secondary" size="sm" onClick={() => onOpen("share")}>
+                <Share2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>{t.common.share}</span>
             </Button>
             <Button
                 variant="secondary"
+                size="sm"
                 disabled={!versionId || exported.isPending}
                 onClick={() => versionId && exported.mutate(versionId)}
             >
-                {t.common.export}
+                <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>{t.common.export}</span>
             </Button>
-            <MoreActionsSelect
+            <MoreActionsMenu
                 archivedAt={snapshot.archivedAt}
                 versionId={versionId}
-                opened={opened}
                 onOpen={onOpen}
             />
-            <Button
-                variant="secondary"
-                data-testid="locale-toggle"
-                onClick={() => void setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
-            >
-                {t.common.switchLanguage}
-            </Button>
+            <LocaleToggleButton />
             {exported.isError ? (
-                <p role="alert">{t.errors[errorCode(exported.error) ?? "INTERNAL_ERROR"]}</p>
+                <p role="alert" className="text-xs text-[var(--danger)]">
+                    {t.errors[errorCode(exported.error) ?? "INTERNAL_ERROR"]}
+                </p>
             ) : null}
         </div>
     );
@@ -330,24 +365,25 @@ export function WorkspaceTopBar({
     const [dialog, setDialog] = useState<ProjectDialog | null>(null);
     const { snapshot } = context;
     return (
-        <header className="flex min-h-[52px] flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Link to="/" className="text-sm hover:underline">
-                    {t.common.backHome}
+        <header className="flex min-h-[52px] flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+                <Link
+                    to="/"
+                    aria-label={t.common.backHome}
+                    title={t.common.backHome}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                    <ArrowLeft className="h-4 w-4" />
                 </Link>
-                <h1 data-testid="workspace-title" className="truncate font-semibold">
+                <h1
+                    data-testid="workspace-title"
+                    className="truncate text-sm font-semibold text-[var(--text-primary)]"
+                >
                     {snapshot.name}
                 </h1>
-                {snapshot.currentVersionNumber ? (
-                    <Badge tone="accent">V{snapshot.currentVersionNumber}</Badge>
-                ) : null}
                 <VersionPicker context={context} onViewVersion={onViewVersion} />
             </div>
-            <ToolbarActions
-                context={context}
-                opened={dialog === "share" || dialog === "admin" ? null : dialog}
-                onOpen={setDialog}
-            />
+            <ToolbarActions context={context} onOpen={setDialog} />
             <ToolbarDialog dialog={dialog} context={context} close={() => setDialog(null)} />
         </header>
     );

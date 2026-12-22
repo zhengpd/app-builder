@@ -22,16 +22,24 @@ export function EmptyState({
         <div
             data-testid={testId}
             className={cn(
-                "flex h-full flex-col items-center justify-center gap-2 p-8 text-center",
+                "flex h-full flex-col items-center justify-center gap-2.5 p-8 text-center",
                 className,
             )}
         >
-            {icon ? <div className="text-[var(--text-muted)]">{icon}</div> : null}
-            <p className="text-sm font-medium text-[var(--text-primary)]">{title}</p>
-            {description ? (
-                <p className="max-w-sm text-xs text-[var(--text-secondary)]">{description}</p>
+            {icon ? (
+                <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                    {icon}
+                </div>
             ) : null}
-            {action ? <div className="mt-2">{action}</div> : null}
+            <div className="space-y-1">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">{title}</p>
+                {description ? (
+                    <p className="max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
+                        {description}
+                    </p>
+                ) : null}
+            </div>
+            {action ? <div className="mt-1">{action}</div> : null}
         </div>
     );
 }

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, ChevronDown, Loader2, Pause, Play, Square } from "lucide-react";
 import { agentRoles, type OperationDetailResponse } from "@app-builder/contracts";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Card } from "../../../components/ui/card.js";
+import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { ChatStep } from "../../../lib/sse-reducer.js";
 import { getPhaseLabel, getStatusLabel, PhaseProgressBar, StepRow } from "../conversation-cards.js";
@@ -33,6 +35,29 @@ function useElapsedSeconds(running: boolean, startedAt: number | undefined): num
     return Math.max(0, Math.floor((now - startedAt) / 1000));
 }
 
+function LiveStepItem({ step }: { step: ChatStep }) {
+    const dur = formatDuration(step.durationMs);
+    const running = step.status === "running";
+    return (
+        <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                {running ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--info)]" />
+                ) : (
+                    <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--success)]" />
+                )}
+                <span className="truncate">{step.title}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+                <Badge tone={running ? "info" : "neutral"}>{step.role}</Badge>
+                {dur ? (
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">{dur}</span>
+                ) : null}
+            </span>
+        </div>
+    );
+}
+
 function LiveStepsBar({
     steps,
     stepStartedAt,
@@ -52,27 +77,16 @@ function LiveStepsBar({
     return (
         <div
             data-testid="live-steps-bar"
-            className="space-y-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-xs"
+            className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 text-xs"
         >
-            {steps.slice(-4).map((step) => {
-                const dur = formatDuration(step.durationMs);
-                return (
-                    <div key={step.id} className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium">{step.title}</span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                            <Badge tone={step.status === "running" ? "info" : "neutral"}>
-                                {step.role}
-                            </Badge>
-                            {dur ? <span className="font-mono text-[11px]">{dur}</span> : null}
-                        </span>
-                    </div>
-                );
-            })}
+            {steps.slice(-4).map((step) => (
+                <LiveStepItem key={step.id} step={step} />
+            ))}
             {elapsed >= HEARTBEAT_THRESHOLD_SEC ? (
                 <p
                     role="status"
                     data-testid="long-step-heartbeat"
-                    className="text-[var(--text-muted)]"
+                    className="text-[11px] text-[var(--text-muted)]"
                 >
                     {t.workspace.longStepHeartbeat} {elapsed}s
                 </p>
@@ -84,12 +98,20 @@ function LiveStepsBar({
 function StepDetailsBody({ steps }: { steps: ReturnType<typeof useOperationSteps> }) {
     const { t } = useI18n();
     return (
-        <div className="mt-2 space-y-2">
-            {steps.isPending ? <p role="status">{t.common.loading}</p> : null}
-            {steps.isError ? (
-                <Button onClick={() => void steps.refetch()}>{t.common.retry}</Button>
+        <div className="mt-2 space-y-2 border-t border-[var(--border-default)]/70 pt-2">
+            {steps.isPending ? (
+                <p role="status" className="text-xs text-[var(--text-muted)]">
+                    {t.common.loading}
+                </p>
             ) : null}
-            {steps.data?.detailPurged ? <p>{t.workspace.detailPurgedNotice}</p> : null}
+            {steps.isError ? (
+                <Button size="xs" variant="secondary" onClick={() => void steps.refetch()}>
+                    {t.common.retry}
+                </Button>
+            ) : null}
+            {steps.data?.detailPurged ? (
+                <p className="text-xs text-[var(--text-muted)]">{t.workspace.detailPurgedNotice}</p>
+            ) : null}
             {steps.data?.steps.map((step) => (
                 <div key={step.id} className="space-y-1">
                     <StepRow step={step} />
@@ -112,31 +134,35 @@ function StepDetails({ projectId, operationId }: { projectId: string; operationI
     const [open, setOpen] = useState(false);
     const [role, setRole] = useState("");
     const steps = useOperationSteps(projectId, operationId, open, role || undefined);
+    const roleOptions = [
+        { value: "", label: t.workspace.stepsFilterAllRoles },
+        ...agentRoles.map((item) => ({ value: item, label: item })),
+    ];
     return (
-        <div className="rounded-lg border border-[var(--border-default)] p-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button
-                    variant="ghost"
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2">
+                <button
+                    type="button"
                     data-testid="steps-toggle"
                     aria-expanded={open}
                     onClick={() => setOpen(!open)}
+                    className="flex flex-1 items-center justify-between gap-2 py-0.5 text-left text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
                 >
-                    {t.workspace.stepsTitle}
-                </Button>
+                    <span>{t.workspace.stepsTitle}</span>
+                    <ChevronDown
+                        className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${open ? "rotate-180" : ""}`}
+                    />
+                </button>
                 {open ? (
-                    <select
-                        aria-label={t.workspace.stepsFilterLabel}
+                    <Select
+                        ariaLabel={t.workspace.stepsFilterLabel}
                         value={role}
-                        onChange={(event) => setRole(event.target.value)}
-                        className="rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-xs"
-                    >
-                        <option value="">{t.workspace.stepsFilterAllRoles}</option>
-                        {agentRoles.map((item) => (
-                            <option key={item} value={item}>
-                                {item}
-                            </option>
-                        ))}
-                    </select>
+                        onValueChange={setRole}
+                        options={roleOptions}
+                        size="xs"
+                        className="h-6 px-2 text-[11px]"
+                        popupClassName="min-w-28"
+                    />
                 ) : null}
             </div>
             {open ? <StepDetailsBody steps={steps} /> : null}
@@ -168,35 +194,77 @@ function OperationControls({
     const action = (name: "interrupt" | "stop" | "resume") =>
         void mutation.submit({ path: `${path}/${name}` });
     return (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
             <Button
                 variant="secondary"
+                size="xs"
                 data-testid="interrupt-btn"
                 disabled={
                     mutation.busy || operation.kind !== "build" || operation.status !== "running"
                 }
                 onClick={() => action("interrupt")}
             >
-                {t.workspace.interruptButton}
+                <Pause className="h-3 w-3" />
+                <span>{t.workspace.interruptButton}</span>
             </Button>
             <Button
                 variant="danger"
+                size="xs"
                 data-testid="stop-btn"
                 disabled={mutation.busy || operation.status === "cancelling"}
                 onClick={() => action("stop")}
             >
-                {t.workspace.stopButton}
+                <Square className="h-3 w-3" />
+                <span>{t.workspace.stopButton}</span>
             </Button>
             {operation.status === "paused" ? (
                 <Button
                     variant="secondary"
+                    size="xs"
                     disabled={mutation.busy}
                     onClick={() => action("resume")}
                 >
-                    {t.workspace.resumeButton}
+                    <Play className="h-3 w-3" />
+                    <span>{t.workspace.resumeButton}</span>
                 </Button>
             ) : null}
         </div>
+    );
+}
+
+function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRetry: () => void }) {
+    const { t } = useI18n();
+    const { operation, mutation } = props;
+    const error = operation.errorCode && t.errors[operation.errorCode as keyof typeof t.errors];
+    return (
+        <Card className="space-y-2 border-red-200/80 p-3">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                <AlertCircle className="h-4 w-4 text-[var(--danger)]" />
+                <h3>{t.workspace.failureCardTitle}</h3>
+            </div>
+            <div className="space-y-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                {operation.phase ? (
+                    <p>
+                        {t.workspace.failureCardPhase} ·{" "}
+                        {getPhaseLabel(operation.phase, t.workspace)}
+                    </p>
+                ) : null}
+                {error ? <p>{error}</p> : null}
+                {props.currentVersionId ? (
+                    <p className="text-[var(--text-muted)]">{t.workspace.failureCardKeepVersion}</p>
+                ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <Button variant="secondary" size="xs" disabled={mutation.busy} onClick={onRetry}>
+                    {t.workspace.failureCardRetry}
+                </Button>
+                {props.onOpenQuality ? (
+                    <Button variant="secondary" size="xs" onClick={props.onOpenQuality}>
+                        {t.workspace.failureCardQualityEntry}
+                    </Button>
+                ) : null}
+            </div>
+        </Card>
     );
 }
 
@@ -210,38 +278,48 @@ function OperationResult(props: OperationProps) {
         });
         if (result?.operationId) props.onOperationCreated(result.operationId);
     }
-    if (operation.status === "cancelled") return <p>{t.workspace.statusCancelled}</p>;
+    if (operation.status === "cancelled") {
+        return <p className="text-xs text-[var(--text-muted)]">{t.workspace.statusCancelled}</p>;
+    }
     if (operation.status === "succeeded") {
-        if (operation.kind === "plan") return <p>{t.workspace.phasePlanning}</p>;
+        if (operation.kind === "plan") {
+            return (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-3 py-2 text-xs text-[var(--text-primary)]">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+                    <span>{t.workspace.phasePlanning}</span>
+                </div>
+            );
+        }
         return (
-            <Card className="space-y-2 border-emerald-200 p-3">
-                <h3 className="text-sm font-semibold">{t.workspace.successCardTitle}</h3>
+            <Card className="space-y-2 border-emerald-200/90 p-3">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                    <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
+                    <h3>{t.workspace.successCardTitle}</h3>
+                </div>
                 <DeliveryActionLinks actions={props} />
             </Card>
         );
     }
-    const error = operation.errorCode && t.errors[operation.errorCode as keyof typeof t.errors];
+    return <OperationFailureCard props={props} onRetry={() => void retry()} />;
+}
+
+function QueuedWaitWarning({ operation }: { operation: OperationDetailResponse }) {
+    const { t } = useI18n();
+    const isWaiting = operation.status === "queued" || operation.status === "preparing";
+    const startedMs = operation.createdAt ? Date.parse(operation.createdAt) : undefined;
+    const elapsed = useElapsedSeconds(
+        isWaiting,
+        Number.isFinite(startedMs) ? startedMs : undefined,
+    );
+    if (!isWaiting || elapsed < HEARTBEAT_THRESHOLD_SEC) return null;
     return (
-        <Card className="space-y-2 p-3">
-            <h3 className="font-semibold">{t.workspace.failureCardTitle}</h3>
-            {operation.phase ? (
-                <p>
-                    {t.workspace.failureCardPhase} · {getPhaseLabel(operation.phase, t.workspace)}
-                </p>
-            ) : null}
-            {error ? <p>{error}</p> : null}
-            <p>{t.workspace.failureCardKeepVersion}</p>
-            <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" disabled={mutation.busy} onClick={() => void retry()}>
-                    {t.workspace.failureCardRetry}
-                </Button>
-                {props.onOpenQuality ? (
-                    <Button variant="ghost" onClick={props.onOpenQuality}>
-                        {t.workspace.failureCardQualityEntry}
-                    </Button>
-                ) : null}
-            </div>
-        </Card>
+        <p
+            role="status"
+            data-testid="queued-wait-warning"
+            className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+            {t.workspace.queuedStalledHint} ({elapsed}s)
+        </p>
     );
 }
 
@@ -252,20 +330,31 @@ export function ChatOperation(props: OperationProps) {
     return (
         <div className="space-y-2">
             {operation.kind === "restore" && active ? (
-                <div role="status" className="text-sm">
+                <div
+                    role="status"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-[var(--text-primary)]"
+                >
                     <p>{t.workspace.restoreBannerTitle}</p>
                     {props.onOpenVersions ? (
-                        <Button variant="ghost" onClick={props.onOpenVersions}>
+                        <Button variant="ghost" size="xs" onClick={props.onOpenVersions}>
                             {t.workspace.restoreBannerJump}
                         </Button>
                     ) : null}
                 </div>
             ) : null}
-            {operation.phase ? (
-                <PhaseProgressBar status={operation.status} phase={operation.phase} />
-            ) : (
-                <p data-testid="phase-progress">{getStatusLabel(operation.status, t.workspace)}</p>
-            )}
+            {operation.status !== "failed" ? (
+                operation.phase ? (
+                    <PhaseProgressBar status={operation.status} phase={operation.phase} />
+                ) : (
+                    <p
+                        data-testid="phase-progress"
+                        className="text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                        {getStatusLabel(operation.status, t.workspace)}
+                    </p>
+                )
+            ) : null}
+            <QueuedWaitWarning operation={operation} />
             {props.streamSteps?.length ? (
                 <LiveStepsBar
                     steps={props.streamSteps}

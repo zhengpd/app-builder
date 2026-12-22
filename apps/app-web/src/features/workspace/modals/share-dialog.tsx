@@ -8,6 +8,7 @@ import {
 } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { Modal } from "../../../components/ui/modal.js";
+import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { apiRequest } from "../../../lib/api-client.js";
 import { errorCode } from "../../../lib/error-messages.js";
@@ -142,23 +143,26 @@ function CreateShareForm({
         "30d": t.sharing.expiry30d,
         never: t.sharing.expiryNever,
     };
+    const selectOptions = shareExpiryPresets.map((value) => ({
+        value,
+        label: options[value],
+    }));
     return (
         <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-col gap-1 text-sm">
-                {t.sharing.expiryLabel}
-                <select
+            <div className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-[var(--text-secondary)]">
+                    {t.sharing.expiryLabel}
+                </span>
+                <Select
+                    ariaLabel={t.sharing.expiryLabel}
                     value={expiry}
-                    onChange={(e) => setExpiry(e.target.value as ShareExpiryPreset)}
-                    className="rounded border p-2"
-                >
-                    {shareExpiryPresets.map((value) => (
-                        <option key={value} value={value}>
-                            {options[value]}
-                        </option>
-                    ))}
-                </select>
-            </label>
-            <Button disabled={!hasVersion || busy} onClick={() => onCreate(expiry)}>
+                    onValueChange={setExpiry}
+                    options={selectOptions}
+                    size="sm"
+                    className="min-w-32"
+                />
+            </div>
+            <Button size="sm" disabled={!hasVersion || busy} onClick={() => onCreate(expiry)}>
                 {t.workspace.shareCreateButton}
             </Button>
         </div>

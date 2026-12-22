@@ -12,14 +12,15 @@
 | Brand | `--accent` / `--accent-hover` / `--accent-subtle` | `#2563EB` / `#1D4ED8` / `#EFF6FF` | 主操作按钮、激活态、焦点环与轻量高亮底 |
 | Semantic | `--success` / `--warning` / `--danger` / `--info` | `#16A34A` / `#D97706` / `#DC2626` / `#0284C7` | 验收通过 / 等待确认与降级 / 失败与删除 / 运行中 |
 | Typography | `--font-sans` / `--font-mono` | `Inter, "PingFang SC", "Noto Sans SC", system-ui, sans-serif` / `"JetBrains Mono", ui-monospace, monospace` | 界面正文 / 代码、版本号与恢复码 |
-| Spacing / Radius | 字号 / 网格 / 圆角 | `12 / 13 / 14 / 16 / 20 / 28px`；4px 基数；圆角 `6px` / `10px` / `14px` | 控件 / 卡片 / 弹窗统一尺度 |
+| Spacing / Radius | 字号 / 网格 / 圆角 / 控件尺度 | `11 / 12 / 13 / 14 / 15 / 28px`；4px 基数；圆角 `6px` / `8px` / `12px` / `16px`；控件高度阶梯 `xs: 28px` / `sm: 32px` / `md: 36px` | 侧栏紧凑操作 / 顶栏与表单 / 页面主 CTA 统一尺度 |
+| Primitives | `components/ui/` | 基于 `@base-ui/react`（`Select`、`Menu`、`Dialog`、`Popover`）+ shadcn 源码级封装，禁用浏览器原生 `<select>` 与双层边框输入框；模式与视图切换使用中性底槽 `SegmentedControl` 或下划线 `Tabs`，全页仅主 CTA 与激活 Tab 指示线使用品牌蓝 | 统一无障碍、Portal 防裁切与克制用色 |
 
 ## 2. 页面路由与布局结构
 
 | 路由 | 页面 | 核心内容 |
 |---|---|---|
-| `/` | 首页 | 顶栏（Logo、中/EN 切换、恢复码入口，首次交付 V1 后出现一次性可关闭引导气泡）→ 首屏居中输入卡（拖拽/粘贴/上传图片并选用途、`Build / Plan` 切换、4 条内置于前端双语 `home.json` 的可编辑示例）→ `最近 / 归档 / 回收站` 项目网格（标题关键词筛选、真实预览缩略图、版本号、运行/等待/分享徽标与回收站剩余天数） |
-| `/projects/:projectId` | 项目工作台 | 52px 顶栏（返回、内联重命名、版本下拉、应用管理员入口、导出、分享、更多：归档/删除/Remix、语言切换）+ 左右分栏（左 Chat 默认 `400px` 可拖拽 `320–560px`；右工作区占 ≥ 65%） |
+| `/` | 首页 | `max-w-5xl` 56px 顶栏（极简 Logo、右上角「匿名空间 ▾」Popover 收纳状态说明/保存恢复码/找回空间与首次交付 V1 引导气泡、ghost 中/EN 切换）→ `max-w-3xl` 聚焦创作区（无内框一体化输入卡：拖拽/粘贴/上传图片并选用途、中性 `SegmentedControl` 切换 `直接构建 / 先出计划`、全页唯一主蓝提交按钮；4 条分主标题与能力标签的紧凑示例卡）→ `max-w-5xl` 对齐项目区（单行标题 + 下划线 `最近 / 归档 / 回收站` Tabs + 图标搜索框；桌面 3 列网格，卡片操作收纳进 `···` 菜单，空态使用居中 `EmptyState`） |
+| `/projects/:projectId` | 项目工作台 | 52px 顶栏（`←` 返回图标、项目名、Base UI `Select` 版本胶囊 `Vn ▾`、应用管理员入口、分享、导出、`···` Menu：重命名/归档/Remix/删除、ghost 语言切换）+ 左右分栏（左 Chat 默认 `400px` 可拖拽 `320–560px`，单行会话头 `[Select ▾] [+] [···]`、一体化底部输入卡含上下文 Chip 与紧凑模式下拉；右工作区占 ≥ 65%，无版本时展示居中 `EmptyState`） |
 | `/s/:shareToken` | 公开分享页 | 极简访客顶栏（脱敏标题、当前版本号、演示说明、主动退出后的「重新进入演示」、已授权时展示「Remix 到我的空间」；不暴露对话、源码与历史）+ 全屏泛域名演示 `<iframe>` |
 | `/recover` | 空间两步恢复 | Step 1 验旧码并展示待保存新码（勾选已保存）→ Step 2 确认切换；断网提供同设备凭据与幂等键「重试领取结果」入口 |
 

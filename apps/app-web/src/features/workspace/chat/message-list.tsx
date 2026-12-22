@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
+import { MarkdownContent } from "../../../components/ui/markdown-content.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { DisplayMessage } from "./chat-data.js";
 import {
@@ -42,15 +43,34 @@ function MessageHeader({ message }: { message: DisplayMessage }) {
     );
 }
 
+function findLatestPlanMessageId(messages: readonly DisplayMessage[]): string | null {
+    let latestId: string | null = null;
+    let maxRevision = -Infinity;
+    for (const msg of messages) {
+        if (msg.type !== "plan_card") continue;
+        const rev =
+            typeof msg.metadata.revision === "number" && Number.isFinite(msg.metadata.revision)
+                ? msg.metadata.revision
+                : null;
+        if (rev === null || rev >= maxRevision) {
+            if (rev !== null) maxRevision = rev;
+            latestId = msg.id;
+        }
+    }
+    return latestId;
+}
+
 function StructuredCard({
     message,
     actions,
+    superseded,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
+    superseded: boolean;
 }) {
     if (message.type === "plan_card")
-        return <PlanMessageCard message={message} actions={actions} />;
+        return <PlanMessageCard message={message} actions={actions} superseded={superseded} />;
     if (message.type === "delivery_result")
         return <DeliveryResultCard message={message} actions={actions} />;
     if (message.type === "instruction_followup")
@@ -61,24 +81,33 @@ function StructuredCard({
 function MessageItem({
     message,
     actions,
+    superseded,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
+    superseded: boolean;
 }) {
     const { t } = useI18n();
     if (message.type !== "chat") {
         return (
             <div>
                 <MessageHeader message={message} />
-                <StructuredCard message={message} actions={actions} />
+                <StructuredCard message={message} actions={actions} superseded={superseded} />
             </div>
         );
     }
-    const bg = message.role === "user" ? "bg-[var(--bg-subtle)]" : "bg-[var(--bg-surface)]";
+    const bg =
+        message.role === "user"
+            ? "bg-[var(--bg-subtle)]/90 border border-[var(--border-default)]/60"
+            : "bg-[var(--bg-surface)]";
     return (
-        <article className={`rounded-lg p-3 text-sm ${bg}`}>
+        <article className={`rounded-xl px-3 py-2.5 text-[13px] leading-relaxed ${bg}`}>
             <MessageHeader message={message} />
-            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+            {message.role === "user" ? (
+                <p className="whitespace-pre-wrap break-words">{message.content}</p>
+            ) : (
+                <MarkdownContent content={message.content} />
+            )}
             {message.streaming ? (
                 <span className="mt-1 block text-xs text-[var(--text-muted)]">
                     {t.workspace.messageStreaming}
@@ -89,7 +118,7 @@ function MessageItem({
     );
 }
 
-function useAutoScroll(messages: DisplayMessage[], loadingEarlier: boolean) {
+function useAutoScroll(messages: DisplayMessage[], loadingEarlier: boolean, footerKey?: string) {
     const viewport = useRef<HTMLDivElement>(null);
     const previous = useRef<{ height: number; top: number } | null>(null);
     const [follow, setFollow] = useState(true);
@@ -103,7 +132,7 @@ function useAutoScroll(messages: DisplayMessage[], loadingEarlier: boolean) {
         } else if (follow && !previous.current) {
             element.scrollTop = element.scrollHeight;
         }
-    }, [follow, messages, loadingEarlier]);
+    }, [follow, messages, loadingEarlier, footerKey]);
     const preserveBeforeLoad = () => {
         const element = viewport.current;
         if (element) previous.current = { height: element.scrollHeight, top: element.scrollTop };
@@ -122,24 +151,49 @@ function EmptyOrLoading({ loading, empty }: { loading?: boolean; empty: boolean 
     );
 }
 
-export function MessageList(props: {
+interface MessageListProps {
     messages: DisplayMessage[];
     loadingInitial?: boolean;
     hasEarlier: boolean;
     loadingEarlier: boolean;
     loadEarlier: () => Promise<unknown>;
     actions?: MessageCardActions;
-}) {
-    const {
-        messages,
-        loadingInitial,
-        hasEarlier,
-        loadingEarlier,
-        loadEarlier,
-        actions = {},
-    } = props;
+    footer?: ReactNode;
+    footerKey?: string;
+}
+
+function EarlierButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
     const { t } = useI18n();
-    const scroll = useAutoScroll(messages, loadingEarlier);
+    return (
+        <div className="flex justify-center">
+            <Button variant="ghost" size="xs" disabled={loading} onClick={onClick}>
+                {loading ? t.common.loading : t.workspace.loadEarlierMessages}
+            </Button>
+        </div>
+    );
+}
+
+function BackToBottomButton({ onClick }: { onClick: () => void }) {
+    const { t } = useI18n();
+    return (
+        <div className="flex justify-center pt-1.5">
+            <Button
+                variant="secondary"
+                size="xs"
+                className="rounded-full px-3 shadow-xs"
+                onClick={onClick}
+            >
+                {t.workspace.backToBottom}
+            </Button>
+        </div>
+    );
+}
+
+export function MessageList(props: MessageListProps) {
+    const { messages, loadingInitial, hasEarlier, loadingEarlier, loadEarlier } = props;
+    const actions = props.actions ?? {};
+    const scroll = useAutoScroll(messages, loadingEarlier, props.footerKey);
+    const latestPlanId = findLatestPlanMessageId(messages);
     const showEarlier = () => {
         scroll.preserveBeforeLoad();
         void loadEarlier();
@@ -148,27 +202,34 @@ export function MessageList(props: {
         <div className="flex min-h-0 flex-1 flex-col">
             <div
                 ref={scroll.viewport}
-                className="min-h-0 flex-1 space-y-3 overflow-auto"
+                className="min-h-0 flex-1 space-y-3 overflow-auto pr-0.5"
                 onScroll={(event) => {
                     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
                     scroll.setFollow(scrollHeight - scrollTop - clientHeight < 40);
                 }}
             >
                 {hasEarlier ? (
-                    <Button variant="ghost" disabled={loadingEarlier} onClick={showEarlier}>
-                        {loadingEarlier ? t.common.loading : t.workspace.loadEarlierMessages}
-                    </Button>
+                    <EarlierButton loading={loadingEarlier} onClick={showEarlier} />
                 ) : null}
-                <EmptyOrLoading loading={loadingInitial} empty={messages.length === 0} />
+                <EmptyOrLoading
+                    loading={loadingInitial}
+                    empty={messages.length === 0 && !props.footer}
+                />
                 {messages.map((message) => (
-                    <MessageItem key={message.id} message={message} actions={actions} />
+                    <MessageItem
+                        key={message.id}
+                        message={message}
+                        actions={actions}
+                        superseded={
+                            message.type === "plan_card" &&
+                            latestPlanId !== null &&
+                            message.id !== latestPlanId
+                        }
+                    />
                 ))}
+                {props.footer}
             </div>
-            {!scroll.follow ? (
-                <Button variant="ghost" onClick={() => scroll.setFollow(true)}>
-                    {t.workspace.backToBottom}
-                </Button>
-            ) : null}
+            {!scroll.follow ? <BackToBottomButton onClick={() => scroll.setFollow(true)} /> : null}
         </div>
     );
 }

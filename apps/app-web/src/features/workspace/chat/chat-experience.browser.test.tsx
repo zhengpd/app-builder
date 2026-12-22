@@ -115,8 +115,12 @@ describe("Chat structured cards & 7-kind HITL (Browser Mode)", () => {
     });
 
     it("renders clarification options, base_version choices, and screenshot guidance", () => {
-        const submit = vi.fn(async () => ({}));
-        const mutation: ChatMutation = { submit, busy: false, error: null };
+        const submit = vi.fn(async () => undefined);
+        const mutation: ChatMutation = {
+            submit: submit as unknown as ChatMutation["submit"],
+            busy: false,
+            error: null,
+        };
         const root = renderNode(
             <div>
                 <ChatInteractionCard
@@ -189,5 +193,131 @@ describe("Chat structured cards & 7-kind HITL (Browser Mode)", () => {
             }),
         );
         expect(root.textContent).toContain("Capture Region");
+    });
+
+    it("marks older plan cards as superseded, respects disabled gates, and reflects attached plan state", () => {
+        const onRevisePlan = vi.fn();
+        const onStartBuildFromPlan = vi.fn();
+        const messages: DisplayMessage[] = [
+            {
+                id: "m1",
+                sequence: 1,
+                role: "assistant",
+                type: "plan_card",
+                status: "completed",
+                content: "Initial plan",
+                metadata: { revision: 1, planArtifactId: "art_plan_1" },
+                createdAt: "2026-12-22T12:00:00.000Z",
+                operationId: "op_1",
+                assets: [],
+                streaming: false,
+            },
+            {
+                id: "m2",
+                sequence: 2,
+                role: "assistant",
+                type: "plan_card",
+                status: "completed",
+                content: "Revised plan",
+                metadata: { revision: 2, planArtifactId: "art_plan_2" },
+                createdAt: "2026-12-22T12:02:00.000Z",
+                operationId: "op_2",
+                assets: [],
+                streaming: false,
+            },
+        ];
+        const root = renderNode(
+            <MessageList
+                messages={messages}
+                hasEarlier={false}
+                loadingEarlier={false}
+                loadEarlier={async () => {}}
+                actions={{
+                    onRevisePlan,
+                    onStartBuildFromPlan,
+                    revisePlanDisabled: false,
+                    startBuildDisabled: true,
+                    activePlanRef: "art_plan_2",
+                    activePlanMode: "plan",
+                }}
+            />,
+        );
+        const cards = [...root.querySelectorAll('[data-testid="plan-message-card"]')];
+        expect(cards).toHaveLength(2);
+        expect(cards[0]?.getAttribute("data-superseded")).toBe("true");
+        expect(cards[0]?.textContent).toContain("Superseded");
+        expect(cards[1]?.getAttribute("data-superseded")).toBeNull();
+        expect(cards[1]?.getAttribute("data-attached")).toBe("true");
+
+        const latestButtons = [...(cards[1]?.querySelectorAll("button") ?? [])];
+        const reviseBtn = latestButtons[0];
+        const buildBtn = latestButtons[1];
+        expect(reviseBtn?.textContent).toContain("Attached to revise");
+        expect(reviseBtn?.disabled).toBe(true);
+        expect(buildBtn?.disabled).toBe(true);
+
+        act(() => {
+            reviseBtn?.click();
+            buildBtn?.click();
+        });
+        expect(onRevisePlan).not.toHaveBeenCalled();
+        expect(onStartBuildFromPlan).not.toHaveBeenCalled();
+    });
+
+    it("disables interaction actions when conversation is archived or plan is already attached", () => {
+        const submit = vi.fn(async () => undefined);
+        const revise = vi.fn();
+        const mutation: ChatMutation = {
+            submit: submit as unknown as ChatMutation["submit"],
+            busy: false,
+            error: null,
+        };
+        const root = renderNode(
+            <div>
+                <ChatInteractionCard
+                    projectId="proj_1"
+                    mutation={mutation}
+                    disabled
+                    revise={revise}
+                    interaction={{
+                        id: "int_arch",
+                        operationId: "op_1",
+                        kind: "clarification",
+                        blockingScope: "operation",
+                        status: "pending",
+                        promptPayload: { question: "Pick one", options: ["A"] },
+                        expiresAt: null,
+                        resolvedAt: null,
+                    }}
+                />
+                <ChatInteractionCard
+                    projectId="proj_1"
+                    mutation={mutation}
+                    activePlanRef="art_plan_9"
+                    activePlanMode="plan"
+                    revise={revise}
+                    interaction={{
+                        id: "int_plan",
+                        operationId: "op_2",
+                        kind: "plan_approval",
+                        blockingScope: "operation",
+                        status: "pending",
+                        promptPayload: { planArtifactId: "art_plan_9", summary: "Approve plan" },
+                        expiresAt: null,
+                        resolvedAt: null,
+                    }}
+                />
+            </div>,
+        );
+        const cards = [...root.querySelectorAll('[data-testid="hitl-card"]')];
+        const archivedInput = cards[0]?.querySelector("input");
+        expect(archivedInput?.disabled).toBe(true);
+        for (const btn of cards[0]?.querySelectorAll("button") ?? []) {
+            expect(btn.disabled).toBe(true);
+        }
+        const attachedModify = [...(cards[1]?.querySelectorAll("button") ?? [])].find((b) =>
+            b.textContent?.includes("Attached to revise"),
+        );
+        expect(attachedModify?.disabled).toBe(true);
     });
 });

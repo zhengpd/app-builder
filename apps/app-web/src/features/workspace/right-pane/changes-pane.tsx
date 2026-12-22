@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { VersionSummaryDto } from "@app-builder/contracts";
+import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { QueryFeedback } from "./query-feedback.js";
 import { useWorkspaceDiff, type VersionRef } from "./version-queries.js";
@@ -11,8 +12,6 @@ interface ChangesPaneProps {
     initialTarget: VersionRef;
     candidateId?: string | null;
 }
-
-const selectCls = "rounded border border-[var(--border-default)] bg-[var(--bg-surface)] p-1";
 
 function VersionSelect({
     label,
@@ -27,20 +26,22 @@ function VersionSelect({
     versions: VersionSummaryDto[];
     extraOption?: { value: string; label: string };
 }) {
+    const options = [
+        ...(extraOption ? [extraOption] : []),
+        ...versions.map((v) => ({ value: v.id, label: `V${v.versionNumber}` })),
+    ];
     return (
-        <label className="grid gap-1 text-sm">
-            {label}
-            <select value={value} onChange={(e) => onChange(e.target.value)} className={selectCls}>
-                {extraOption ? (
-                    <option value={extraOption.value}>{extraOption.label}</option>
-                ) : null}
-                {versions.map((v) => (
-                    <option key={v.id} value={v.id}>
-                        V{v.versionNumber}
-                    </option>
-                ))}
-            </select>
-        </label>
+        <div className="grid gap-1 text-xs">
+            <span className="font-medium text-[var(--text-secondary)]">{label}</span>
+            <Select
+                ariaLabel={label}
+                value={value}
+                onValueChange={onChange}
+                options={options}
+                size="xs"
+                className="min-w-32"
+            />
+        </div>
     );
 }
 

@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/i18n-context.js";
 import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import { Card } from "../../components/ui/card.js";
+import { Select } from "../../components/ui/select.js";
 import type { WorkspaceState } from "./types/workspace-model.js";
 
 function ShareLinkRow({ url }: { url: string }) {
@@ -43,19 +44,22 @@ function ShareExpiryField({
 
     return (
         <div className="space-y-1.5">
-            <label className="text-xs font-medium text-[var(--text-secondary)]">
+            <span className="block text-xs font-medium text-[var(--text-secondary)]">
                 {t.workspace.shareExpiryLabel}
-            </label>
-            <select
+            </span>
+            <Select
+                ariaLabel={t.workspace.shareExpiryLabel}
                 value={value}
-                onChange={(e) => onChange(e.target.value as ShareExpiryPreset)}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)]"
-            >
-                <option value="1d">{t.workspace.shareExpiry1d}</option>
-                <option value="7d">{t.workspace.shareExpiry7d}</option>
-                <option value="30d">{t.workspace.shareExpiry30d}</option>
-                <option value="never">{t.workspace.shareExpiryNever}</option>
-            </select>
+                onValueChange={onChange}
+                size="sm"
+                className="w-full"
+                options={[
+                    { value: "1d", label: t.workspace.shareExpiry1d },
+                    { value: "7d", label: t.workspace.shareExpiry7d },
+                    { value: "30d", label: t.workspace.shareExpiry30d },
+                    { value: "never", label: t.workspace.shareExpiryNever },
+                ]}
+            />
         </div>
     );
 }
