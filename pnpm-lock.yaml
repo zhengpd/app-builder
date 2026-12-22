@@ -16,10 +16,10 @@ importers:
         version: 22.20.8
       '@vitejs/plugin-react':
         specifier: ^4.5.0
-        version: 4.7.0(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+        version: 4.7.0(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       '@vitest/browser-playwright':
         specifier: latest
-        version: 5.1.2(playwright@1.66.1)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
+        version: 5.1.2(playwright@1.66.1)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
       playwright:
         specifier: ^1.52.0
         version: 1.66.1
@@ -28,7 +28,7 @@ importers:
         version: 5.9.3
       vite-plus:
         specifier: latest
-        version: 1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
+        version: 1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
 
   apps/app-web:
     dependencies:
@@ -75,6 +75,9 @@ importers:
 
   apps/backend:
     dependencies:
+      '@alibaba-group/opensandbox':
+        specifier: ^1.3.1
+        version: 1.3.1
       '@app-builder/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -83,7 +86,7 @@ importers:
         version: 5.81.6
       drizzle-orm:
         specifier: ^0.41.0
-        version: 0.41.0(@types/pg@8.23.1)(gel@2.2.1)(pg@8.23.1)
+        version: 0.41.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(gel@2.2.1)(pg@8.23.1)
       fastify:
         specifier: ^5.3.2
         version: 5.12.10
@@ -120,6 +123,10 @@ importers:
         version: 3.25.76
 
 packages:
+
+  '@alibaba-group/opensandbox@1.3.1':
+    resolution: {integrity: sha512-D9v4jK76BK06vaGxu8zw5fJco+PWXkJFdDqJTZF+Stq/v7pJNCmstCjfK6dkf9+S9VB1c1I2Q4yH3tuHlzuW0A==}
+    engines: {node: '>=20'}
 
   '@babel/code-frame@7.29.20':
     resolution: {integrity: sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA==}
@@ -718,6 +725,10 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@opentelemetry/api@1.10.0':
+    resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
+    engines: {node: '>=8.0.0'}
+
   '@oxc-project/runtime@0.163.0':
     resolution: {integrity: sha512-g96nmZOYk0xnAgk7qApw880sAFKUqWn5ImOK7yBg/26LLBse9Eh1n3O9c/QZMzcRHCYJsyTDYrouFyejzBnmmA==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -1093,149 +1104,6 @@ packages:
 
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
-
-  '@rollup/rollup-android-arm-eabi@4.71.1':
-    resolution: {integrity: sha512-fjrqCsxCK3mDnavo+hryrEbNpQFq2OzxPdYRPbJMnZ6462VKyv2Y+z8fWh/CZq+ET/vFmluDCRn8qkxt3ZpPUQ==}
-    cpu: [arm]
-    os: [android]
-
-  '@rollup/rollup-android-arm64@4.71.1':
-    resolution: {integrity: sha512-iKhyIycmVFTY0brmT7Ht/LzO4yUQQdKowWI7CXpjGXX4RmD7NpifO158LbEneDuOKVnjXCxbBahuNV/CG+oAdg==}
-    cpu: [arm64]
-    os: [android]
-
-  '@rollup/rollup-android-x64@4.71.1':
-    resolution: {integrity: sha512-73+KsBIRg5Q7C8G88LV4kyj5ZNKBa7iUim2/GwcsH3rCUIlDQSORU9DfPvjx2NZhVB1fQBoTxrVOUigS3jcjiQ==}
-    cpu: [x64]
-    os: [android]
-
-  '@rollup/rollup-darwin-arm64@4.71.1':
-    resolution: {integrity: sha512-FHyAoBKingANmbD/b0Wjq9MxK4oy3x2j/0ewMthgyG06A44gb7h+BZIVw34hmSvlJdmjxYUWgHfqYSSzw6fqRQ==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@rollup/rollup-darwin-x64@4.71.1':
-    resolution: {integrity: sha512-wliuy7lnWh/x108qibnsa/5uRLKSFUhglV9AKMl8yHCzTpINbj95QjfJXSzsWhrTQQj8mA82lBRukQazRxv3mA==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@rollup/rollup-freebsd-arm64@4.71.1':
-    resolution: {integrity: sha512-/xJZcBAzP+H60LJ4OjZDvsGUoPsDvGgLsabetXTxyiE7uyPSFEM58A0wCQVIWCBL3093xqQ3WQ+m0tVl4PvdrA==}
-    cpu: [arm64]
-    os: [freebsd]
-
-  '@rollup/rollup-freebsd-x64@4.71.1':
-    resolution: {integrity: sha512-NteDe2ZJQTNr9zGYnHn/RleLshjjlMp0/aaz9T7PTAl3KnDRx42iSXWqRZrDwJds05y9W3XnaqDii8sox/GAVQ==}
-    cpu: [x64]
-    os: [freebsd]
-
-  '@rollup/rollup-linux-arm-gnueabihf@4.71.1':
-    resolution: {integrity: sha512-b3Ac6ceH7MONNLygO0hFACEfm+t4hfquu3Qo9i+Bq34l0Gg1zffBdcut639wx4UhISLnzr+wAN3BmmsWSJcYXw==}
-    cpu: [arm]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-arm-musleabihf@4.71.1':
-    resolution: {integrity: sha512-ehe7bdOI3lF+t0A1MBfKmfJeB1MsA/+iu7NIGwijFRxfXHD018sfnpTSczhlejfeD5gor40jmgxveBdoaXxL4w==}
-    cpu: [arm]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-linux-arm64-gnu@4.71.1':
-    resolution: {integrity: sha512-6Iwen4xKerrzWHUwwyxIERx8YiPce3KXD0buLNrhyx+ErEFBXS7B/c3sMA5q6C2LBy+Qh3G7SgN7wbWgN5QiOQ==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-arm64-musl@4.71.1':
-    resolution: {integrity: sha512-NA+pAfbiFwYlME7qE/BHKWht7/y3wCxpkwSmiJ5OW2+Ofux2hY0smWbSye42Dby8CggXHIDzghUfcI3cvjtSbg==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-linux-loong64-gnu@4.71.1':
-    resolution: {integrity: sha512-uJxkfNn9TprNzxdvn1E/0oaYzpAkeu9EfIGK6wsAiZj13Xc0neV3/pyBfGkXfF/Ay+le7qBjfhSMVk/V15X9Xw==}
-    cpu: [loong64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-loong64-musl@4.71.1':
-    resolution: {integrity: sha512-Tzs+MKtKCwKcHLw1Sd3iRJxK3Lb2dqjbkhA2BPvTjph/UvRBhUwqOjo3hzLxT7j2gh87f1G72JGP0kD6x4KH6w==}
-    cpu: [loong64]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-linux-ppc64-gnu@4.71.1':
-    resolution: {integrity: sha512-b8RrQWKF917qd6tiViqEiIJcEEKHKEoHhaErAwgCdyifYRmAZLG/FWyYGyTas0h6Q1lrU1OuSXqQLL1AzY544g==}
-    cpu: [ppc64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-ppc64-musl@4.71.1':
-    resolution: {integrity: sha512-VVndaQZhb1ZSOuh/GeHqyRVJJ+ThYkLfY+drKgOuN6cMo1HTBcbLp5o5QiOXcIA87OpcHqqSLJjhOwKXaDSPVw==}
-    cpu: [ppc64]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-linux-riscv64-gnu@4.71.1':
-    resolution: {integrity: sha512-LehnrnI6x2L3afZPZltECU5TBDLR8SDqJ9HcgC2C9dsdDUZsaQUhcMiihSt0c13NLSmhStgA7ENT/jn1nMG8Kw==}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-riscv64-musl@4.71.1':
-    resolution: {integrity: sha512-20fj2AMKQkY20lD4aS12UndiHHAoruJLRPzeGWAOjXWC7OAMNpXkC3Q1bX9vc2KaoHY7z9URHY0lahp5PEGBTg==}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-linux-s390x-gnu@4.71.1':
-    resolution: {integrity: sha512-HyuWTKxamkXkIsl3tubGd+lrxr3popiJ3v96hYBCHLPTbwGymjVD4d/TC5I6K61R9nxX74L92heFu0lub0s6uA==}
-    cpu: [s390x]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-x64-gnu@4.71.1':
-    resolution: {integrity: sha512-fY3Xg/5OXMbBVGsVkXfHE5qrVeKOFX02+VXhrU0mYXO2583c4cXYaXYpFLuhNFmuXt2xjff074Vwptb3SrojVg==}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rollup/rollup-linux-x64-musl@4.71.1':
-    resolution: {integrity: sha512-XnU6zgMUGg/Wz17ByU7nvBv2ZZ+ckf4dbjlNHf6VoQGOq/B3/w27KOCE9tAHNdnmV79YnfNpxQc1f8bq34k3Ow==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@rollup/rollup-openbsd-x64@4.71.1':
-    resolution: {integrity: sha512-zXNu7ZFZpjvGblDH2urAm9Ued6wgY7lULgJ6iQQXljIuT96MkR7aouORtKhq873VWoNwzEMfIA3l2aD9fKSJPQ==}
-    cpu: [x64]
-    os: [openbsd]
-
-  '@rollup/rollup-openharmony-arm64@4.71.1':
-    resolution: {integrity: sha512-qOCv9tnXy1SMLkojF1h4hLTZB02CorS3mKzN+a7/q5g7iqZBdVTXzlDk/6yPzvJdaMmamRGLnc+O5kx9ulmcPQ==}
-    cpu: [arm64]
-    os: [openharmony]
-
-  '@rollup/rollup-win32-arm64-msvc@4.71.1':
-    resolution: {integrity: sha512-VDXSfAHbFtFCVAUSxktlj5fjQEjoEfyp4+waR1t/AGV71hJrm/EFT2q2GwExhS7MZ7nFljMPZnld/WBTKBXePQ==}
-    cpu: [arm64]
-    os: [win32]
-
-  '@rollup/rollup-win32-ia32-msvc@4.71.1':
-    resolution: {integrity: sha512-auU34+gvKT+xKM3Z82q3wpBgQwVsD+XGKt7A66tuLZ126vcmrEDHEKK8ml3OOTGai9bnuqcg8z2jngv9e9nSHw==}
-    cpu: [ia32]
-    os: [win32]
-
-  '@rollup/rollup-win32-x64-gnu@4.71.1':
-    resolution: {integrity: sha512-1/uH2o6WnCEvlNDy58H1bxR6MCFECfBxKPTenBgnVoG5EhC15xjsRYiDri+lnZXdxLMNJ2pSEDH85tML5S9WAA==}
-    cpu: [x64]
-    os: [win32]
-
-  '@rollup/rollup-win32-x64-msvc@4.71.1':
-    resolution: {integrity: sha512-YYcodNoko0rmfbnCZIy5m9TXIHNy1c5AxtQBANLZqvUQCVY5EmV4rZNQes15IIk/xJg9ISV0FVie4IzdWTOe8Q==}
-    cpu: [x64]
-    os: [win32]
 
   '@tailwindcss/node@4.3.5':
     resolution: {integrity: sha512-yT53FzV4ke0cr/BguDxhWMpm5MJu1O2muzk+tKw6lKHjODAsYArBbWwFbJiaksfzFv1tpkO9QHGzmfs1hJT66g==}
@@ -1973,6 +1841,9 @@ packages:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
     hasBin: true
 
+  jose@5.10.0:
+    resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
+
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
@@ -2069,6 +1940,9 @@ packages:
     resolution: {integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==}
     engines: {node: '>= 12.0.0'}
 
+  lru-cache@10.4.3:
+    resolution: {integrity: sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ==}
+
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
 
@@ -2136,6 +2010,12 @@ packages:
   on-exit-leak-free@2.1.2:
     resolution: {integrity: sha512-0eJJY6hXLGf1udHwfNftBqH+g73EU4B504nZeKpz1sYRKafAghwxEJunB2O7rDZkL4PGfsMVnTXZ2EjibbqcsA==}
     engines: {node: '>=14.0.0'}
+
+  openapi-fetch@0.14.1:
+    resolution: {integrity: sha512-l7RarRHxlEZYjMLd/PR0slfMVse2/vvIAGm75/F7J6MlQ8/b9uUQmUF2kCPrQhJqMXSxmYWObVgeYXbFYzZR+A==}
+
+  openapi-typescript-helpers@0.0.15:
+    resolution: {integrity: sha512-opyTPaunsklCBpTK8JGef6mfPhLSnyy5a0IN9vKtx3+4aExf+KxEqYwIy3hqkedXIB97u357uLMJsOnm3GVjsw==}
 
   oxfmt@0.83.0:
     resolution: {integrity: sha512-adO1lpcbDm74FxJyBCbVUmYGP7I2mNYk+7nph3lcKVgmRklELS3x2dXVB0Os/tVN3DxY/13bWqGaXxRcKismSA==}
@@ -2335,11 +2215,6 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
 
-  rollup@4.71.1:
-    resolution: {integrity: sha512-5Wu/klxqKQmw8Nm0fihfD8bLQjvHMxaqp1sfJlfWg1mMkKpHcvxeBte2r3Jl1H9Dedm+BheVRtF6Arfsy0+0AQ==}
-    engines: {node: '>=18.0.0', npm: '>=8.0.0'}
-    hasBin: true
-
   safe-regex2@5.1.2:
     resolution: {integrity: sha512-tAtCGFPPP02VroDVzp4daGi6bC7jWG+41D47GKf18FeH/ubvKQHT9VmhAkvtjNOmJwqtApzWeUpEhkyEYULvmw==}
     hasBin: true
@@ -2468,6 +2343,10 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
+    engines: {node: '>=20.18.1'}
+
   update-browserslist-db@1.4.0:
     resolution: {integrity: sha512-WPJuOnjI9FWDct4fB+ej4Mz8opLaw5CDcZ2t44tFZ0vIQVYWzBhWR3mkixuUj/A7+vY4V9+ApOZ2YYLwdgq46w==}
     hasBin: true
@@ -2488,46 +2367,6 @@ packages:
       '@vitest/browser-webdriverio':
         optional: true
       playwright:
-        optional: true
-
-  vite@7.3.8:
-    resolution: {integrity: sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    hasBin: true
-    peerDependencies:
-      '@types/node': ^20.19.0 || >=22.12.0
-      jiti: '>=1.21.0'
-      less: ^4.0.0
-      lightningcss: ^1.21.0
-      sass: ^1.70.0
-      sass-embedded: ^1.70.0
-      stylus: '>=0.54.8'
-      sugarss: ^5.0.0
-      terser: ^5.16.0
-      tsx: ^4.8.1
-      yaml: ^2.4.2
-    peerDependenciesMeta:
-      '@types/node':
-        optional: true
-      jiti:
-        optional: true
-      less:
-        optional: true
-      lightningcss:
-        optional: true
-      sass:
-        optional: true
-      sass-embedded:
-        optional: true
-      stylus:
-        optional: true
-      sugarss:
-        optional: true
-      terser:
-        optional: true
-      tsx:
-        optional: true
-      yaml:
         optional: true
 
   vite@8.4.5:
@@ -2674,6 +2513,14 @@ packages:
         optional: true
 
 snapshots:
+
+  '@alibaba-group/opensandbox@1.3.1':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      jose: 5.10.0
+      lru-cache: 10.4.3
+      openapi-fetch: 0.14.1
+      undici: 7.30.5
 
   '@babel/code-frame@7.29.20':
     dependencies:
@@ -3080,6 +2927,8 @@ snapshots:
   '@msgpackr-extract/msgpackr-extract-win32-x64@3.0.7':
     optional: true
 
+  '@opentelemetry/api@1.10.0': {}
+
   '@oxc-project/runtime@0.163.0': {}
 
   '@oxc-project/types@0.163.0': {}
@@ -3264,84 +3113,6 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@rollup/rollup-android-arm-eabi@4.71.1':
-    optional: true
-
-  '@rollup/rollup-android-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-android-x64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-darwin-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-darwin-x64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-freebsd-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-freebsd-x64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm-gnueabihf@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm-musleabihf@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-arm64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-loong64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-loong64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-ppc64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-ppc64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-riscv64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-riscv64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-s390x-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-x64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-linux-x64-musl@4.71.1':
-    optional: true
-
-  '@rollup/rollup-openbsd-x64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-openharmony-arm64@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-arm64-msvc@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-ia32-msvc@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-x64-gnu@4.71.1':
-    optional: true
-
-  '@rollup/rollup-win32-x64-msvc@4.71.1':
-    optional: true
-
   '@tailwindcss/node@4.3.5':
     dependencies:
       '@jridgewell/remapping': 2.3.5
@@ -3508,7 +3279,7 @@ snapshots:
     dependencies:
       csstype: 3.2.4
 
-  '@vitejs/plugin-react@4.7.0(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))':
+  '@vitejs/plugin-react@4.7.0(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))':
     dependencies:
       '@babel/core': 7.29.21
       '@babel/plugin-transform-react-jsx-self': 7.29.7(@babel/core@7.29.21)
@@ -3516,29 +3287,29 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-beta.27
       '@types/babel__core': 7.20.5
       react-refresh: 0.17.0
-      vite: 7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)
+      vite: 8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
     transitivePeerDependencies:
       - supports-color
 
-  '@vitest/browser-playwright@5.1.2(playwright@1.66.1)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)':
+  '@vitest/browser-playwright@5.1.2(playwright@1.66.1)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)':
     dependencies:
-      '@vitest/browser': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
-      '@vitest/mocker': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      '@vitest/browser': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/mocker': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       playwright: 1.66.1
       tinyrainbow: 3.2.1
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
     transitivePeerDependencies:
       - bufferutil
       - msw
       - utf-8-validate
       - vite
 
-  '@vitest/browser-preview@5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)':
+  '@vitest/browser-preview@5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)':
     dependencies:
       '@testing-library/dom': 10.4.2
       '@testing-library/user-event': 14.6.15(@testing-library/dom@10.4.2)
-      '@vitest/browser': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      '@vitest/browser': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
     transitivePeerDependencies:
       - bufferutil
       - msw
@@ -3555,7 +3326,7 @@ snapshots:
       pngjs: 7.0.0
       sirv: 3.0.2
       tinyrainbow: 3.2.1
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
@@ -3563,17 +3334,17 @@ snapshots:
       - utf-8-validate
       - vite
 
-  '@vitest/browser@5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)':
+  '@vitest/browser@5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)':
     dependencies:
       '@blazediff/core': 1.10.0
-      '@vitest/mocker': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      '@vitest/mocker': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       '@vitest/ui': 5.1.2(vitest@5.1.2)
       '@vitest/utils': 5.1.2
       magic-string: 1.5.2
       pngjs: 7.0.0
       sirv: 3.0.2
       tinyrainbow: 3.2.1
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
@@ -3590,14 +3361,14 @@ snapshots:
     optionalDependencies:
       vite: '@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3)'
 
-  '@vitest/mocker@5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))':
+  '@vitest/mocker@5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.2
     optionalDependencies:
-      vite: 7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)
+      vite: 8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
 
   '@vitest/pretty-format@5.1.2':
     dependencies:
@@ -3620,7 +3391,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyrainbow: 3.2.1
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
 
   '@vitest/utils@5.1.2':
     dependencies:
@@ -3791,8 +3562,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.41.0(@types/pg@8.23.1)(gel@2.2.1)(pg@8.23.1):
+  drizzle-orm@0.41.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(gel@2.2.1)(pg@8.23.1):
     optionalDependencies:
+      '@opentelemetry/api': 1.10.0
       '@types/pg': 8.23.1
       gel: 2.2.1
       pg: 8.23.1
@@ -4000,6 +3772,8 @@ snapshots:
 
   jiti@2.7.0: {}
 
+  jose@5.10.0: {}
+
   js-tokens@4.0.0: {}
 
   jsesc@3.1.0: {}
@@ -4068,6 +3842,8 @@ snapshots:
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
 
+  lru-cache@10.4.3: {}
+
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
@@ -4124,7 +3900,13 @@ snapshots:
 
   on-exit-leak-free@2.1.2: {}
 
-  oxfmt@0.83.0(vite-plus@1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)):
+  openapi-fetch@0.14.1:
+    dependencies:
+      openapi-typescript-helpers: 0.0.15
+
+  openapi-typescript-helpers@0.0.15: {}
+
+  oxfmt@0.83.0(vite-plus@1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)):
     dependencies:
       tinypool: 2.2.0
     optionalDependencies:
@@ -4147,9 +3929,9 @@ snapshots:
       '@oxfmt/binding-win32-arm64-msvc': 0.83.0
       '@oxfmt/binding-win32-ia32-msvc': 0.83.0
       '@oxfmt/binding-win32-x64-msvc': 0.83.0
-      vite-plus: 1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
+      vite-plus: 1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
 
-  oxlint@1.98.0(vite-plus@1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)):
+  oxlint@1.98.0(vite-plus@1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)):
     optionalDependencies:
       '@oxlint/binding-android-arm-eabi': 1.98.0
       '@oxlint/binding-android-arm64': 1.98.0
@@ -4170,7 +3952,7 @@ snapshots:
       '@oxlint/binding-win32-arm64-msvc': 1.98.0
       '@oxlint/binding-win32-ia32-msvc': 1.98.0
       '@oxlint/binding-win32-x64-msvc': 1.98.0
-      vite-plus: 1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
+      vite-plus: 1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3)
 
   pathe@2.0.3: {}
 
@@ -4335,38 +4117,6 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.5.1
       '@rolldown/binding-win32-x64-msvc': 1.5.1
 
-  rollup@4.71.1:
-    dependencies:
-      '@types/estree': 1.0.11
-    optionalDependencies:
-      '@rollup/rollup-android-arm-eabi': 4.71.1
-      '@rollup/rollup-android-arm64': 4.71.1
-      '@rollup/rollup-android-x64': 4.71.1
-      '@rollup/rollup-darwin-arm64': 4.71.1
-      '@rollup/rollup-darwin-x64': 4.71.1
-      '@rollup/rollup-freebsd-arm64': 4.71.1
-      '@rollup/rollup-freebsd-x64': 4.71.1
-      '@rollup/rollup-linux-arm-gnueabihf': 4.71.1
-      '@rollup/rollup-linux-arm-musleabihf': 4.71.1
-      '@rollup/rollup-linux-arm64-gnu': 4.71.1
-      '@rollup/rollup-linux-arm64-musl': 4.71.1
-      '@rollup/rollup-linux-loong64-gnu': 4.71.1
-      '@rollup/rollup-linux-loong64-musl': 4.71.1
-      '@rollup/rollup-linux-ppc64-gnu': 4.71.1
-      '@rollup/rollup-linux-ppc64-musl': 4.71.1
-      '@rollup/rollup-linux-riscv64-gnu': 4.71.1
-      '@rollup/rollup-linux-riscv64-musl': 4.71.1
-      '@rollup/rollup-linux-s390x-gnu': 4.71.1
-      '@rollup/rollup-linux-x64-gnu': 4.71.1
-      '@rollup/rollup-linux-x64-musl': 4.71.1
-      '@rollup/rollup-openbsd-x64': 4.71.1
-      '@rollup/rollup-openharmony-arm64': 4.71.1
-      '@rollup/rollup-win32-arm64-msvc': 4.71.1
-      '@rollup/rollup-win32-ia32-msvc': 4.71.1
-      '@rollup/rollup-win32-x64-gnu': 4.71.1
-      '@rollup/rollup-win32-x64-msvc': 4.71.1
-      fsevents: 2.3.3
-
   safe-regex2@5.1.2:
     dependencies:
       ret: 0.5.1
@@ -4464,31 +4214,33 @@ snapshots:
 
   undici-types@6.21.0: {}
 
+  undici@7.30.5: {}
+
   update-browserslist-db@1.4.0(browserslist@4.30.0):
     dependencies:
       browserslist: 4.30.0
       escalade: 3.2.0
       picocolors: 1.1.1
 
-  vite-plus@1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3):
+  vite-plus@1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3):
     dependencies:
       '@oxc-project/runtime': 0.163.0
       '@oxc-project/types': 0.163.0
       '@oxlint/plugins': 1.98.0
       '@vitest/browser': 5.1.2(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3))(vitest@5.1.2)
-      '@vitest/browser-preview': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-preview': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
       '@vitest/mocker': 5.1.2(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3))
       '@vitest/pretty-format': 5.1.2
       '@vitest/snapshot': 5.1.2
       '@vitest/spy': 5.1.2
       '@vitest/utils': 5.1.2
-      oxfmt: 0.83.0(vite-plus@1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3))
-      oxlint: 1.98.0(vite-plus@1.11.1(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3))
+      oxfmt: 0.83.0(vite-plus@1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3))
+      oxlint: 1.98.0(vite-plus@1.11.1(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.66.1)(tsx@4.23.16)(typescript@5.9.3))
       tsrs: 7.1.0-rc.5
       vite: '@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3)'
-      vitest: 5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3))
     optionalDependencies:
-      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
       '@voidzero-dev/vite-plus-darwin-arm64': 1.11.1
       '@voidzero-dev/vite-plus-darwin-x64': 1.11.1
       '@voidzero-dev/vite-plus-linux-arm64-gnu': 1.11.1
@@ -4534,21 +4286,6 @@ snapshots:
       - vue-tsc
       - yaml
 
-  vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16):
-    dependencies:
-      esbuild: 0.28.2
-      fdir: 6.5.0(picomatch@4.0.7)
-      picomatch: 4.0.7
-      postcss: 8.5.35
-      rollup: 4.71.1
-      tinyglobby: 0.2.17
-    optionalDependencies:
-      '@types/node': 22.20.8
-      fsevents: 2.3.3
-      jiti: 2.7.0
-      lightningcss: 1.33.0
-      tsx: 4.23.16
-
   vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16):
     dependencies:
       lightningcss: 1.33.0
@@ -4564,7 +4301,7 @@ snapshots:
       napi-windows-process-start-time: 0.1.0
       tsx: 4.23.16
 
-  vitest@5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3)):
+  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3))
@@ -4581,17 +4318,18 @@ snapshots:
       vite: '@voidzero-dev/vite-plus-core@8.4.4001(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(typescript@5.9.3)'
       why-is-node-running: 3.2.1
     optionalDependencies:
+      '@opentelemetry/api': 1.10.0
       '@types/node': 22.20.8
-      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
-      '@vitest/browser-preview': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-preview': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
       '@vitest/ui': 5.1.2(vitest@5.1.2)
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)):
+  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))
+      '@vitest/mocker': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -4602,12 +4340,13 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)
+      vite: 8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
       why-is-node-running: 3.2.1
     optionalDependencies:
+      '@opentelemetry/api': 1.10.0
       '@types/node': 22.20.8
-      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
-      '@vitest/browser-preview': 5.1.2(vite@7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-playwright': 5.1.2(playwright@1.66.1)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
+      '@vitest/browser-preview': 5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))(vitest@5.1.2)
       '@vitest/ui': 5.1.2(vitest@5.1.2)
     transitivePeerDependencies:
       - msw

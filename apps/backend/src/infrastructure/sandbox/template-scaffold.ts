@@ -75,6 +75,7 @@ function buildPackageJson(projectName: string): string {
             type: "module",
             scripts: {
                 build: "vite build && tsc -p tsconfig.json",
+                typecheck: "tsc --noEmit",
                 start: "node dist/server/runtime/server.js",
                 "db:migrate": "drizzle-kit migrate",
             },
@@ -93,6 +94,17 @@ function buildPackageJson(projectName: string): string {
                 "tailwind-merge": "3.2.0",
                 tailwindcss: "4.1.3",
                 zod: "3.24.2",
+            },
+            devDependencies: {
+                "@tailwindcss/vite": "4.1.3",
+                "@types/better-sqlite3": "7.6.13",
+                "@types/node": "22.15.0",
+                "@types/react": "19.1.0",
+                "@types/react-dom": "19.1.0",
+                "@vitejs/plugin-react": "4.5.0",
+                "drizzle-kit": "0.30.6",
+                typescript: "5.8.3",
+                vite: "6.3.5",
             },
         },
         null,
@@ -140,6 +152,7 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import { saveControlledUpload } from "../uploads/guard.js";
+import { registerAppRoutes } from "../routes/index.js";
 ${authImport}
 const startedAt = Date.now();
 const appMode = process.env.APP_MODE ?? "standalone";
@@ -168,6 +181,14 @@ app.post("/api/uploads", async (request, reply) => {
     return saved;
 });
 ${authRoutes}
+await registerAppRoutes(app);
+
+app.setNotFoundHandler(async (request, reply) => {
+    if (request.url.startsWith("/api/") || request.url.startsWith("/__ab/")) {
+        return reply.code(404).send({ error: "NOT_FOUND" });
+    }
+    return reply.sendFile("index.html");
+});
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? "0.0.0.0";
 if (process.env.NODE_ENV !== "test") await app.listen({ port, host });
@@ -182,6 +203,7 @@ function buildTsConfigJson(): string {
                 module: "ESNext",
                 moduleResolution: "Bundler",
                 strict: true,
+                skipLibCheck: true,
                 jsx: "react-jsx",
                 outDir: "dist",
             },
@@ -190,6 +212,44 @@ function buildTsConfigJson(): string {
         null,
         4,
     );
+}
+
+function buildWebStarterFiles(projectName: string): GeneratedTemplateFile[] {
+    return [
+        {
+            path: "index.html",
+            content:
+                '<!doctype html>\n<html lang="en">\n<head>\n' +
+                '    <meta charset="UTF-8" />\n' +
+                '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n' +
+                `    <title>${projectName}</title>\n` +
+                "</head>\n<body>\n" +
+                '    <div id="root"></div>\n' +
+                '    <script type="module" src="/src/web/main.tsx"></script>\n' +
+                "</body>\n</html>\n",
+            locked: false,
+        },
+        { path: "src/web/index.css", content: '@import "tailwindcss";\n', locked: false },
+        {
+            path: "src/web/App.tsx",
+            content:
+                'import React from "react";\n' +
+                "export function App(): React.JSX.Element {\n" +
+                '    return <main className="p-6"><h1>App Ready</h1></main>;\n' +
+                "}\n",
+            locked: false,
+        },
+        {
+            path: "src/web/main.tsx",
+            content:
+                'import React from "react";\n' +
+                'import { createRoot } from "react-dom/client";\n' +
+                'import "./index.css";\n' +
+                'import { App } from "./App.js";\n' +
+                'createRoot(document.getElementById("root")!).render(<App />);\n',
+            locked: false,
+        },
+    ];
 }
 
 function buildCoreTemplateFiles(options: FullstackTemplateOptions): GeneratedTemplateFile[] {
@@ -216,23 +276,15 @@ function buildCoreTemplateFiles(options: FullstackTemplateOptions): GeneratedTem
             locked: true,
         },
         {
-            path: "src/web/App.tsx",
+            path: "src/server/routes/index.ts",
             content:
-                'import React from "react";\n' +
-                "export function App(): React.JSX.Element {\n" +
-                '    return <main className="p-6"><h1>App Ready</h1></main>;\n' +
+                'import type { FastifyInstance } from "fastify";\n' +
+                "export async function registerAppRoutes(app: FastifyInstance): Promise<void> {\n" +
+                '    app.get("/api/ping", async () => ({ ok: true }));\n' +
                 "}\n",
             locked: false,
         },
-        {
-            path: "src/web/main.tsx",
-            content:
-                'import React from "react";\n' +
-                'import { createRoot } from "react-dom/client";\n' +
-                'import { App } from "./App.js";\n' +
-                'createRoot(document.getElementById("root")!).render(<App />);\n',
-            locked: false,
-        },
+        ...buildWebStarterFiles(options.projectName),
     ];
 }
 

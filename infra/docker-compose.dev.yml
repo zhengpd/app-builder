@@ -37,6 +37,22 @@ services:
       timeout: 3s
       retries: 10
 
+  opensandbox:
+    image: opensandbox/server:latest
+    container_name: app-builder-opensandbox
+    ports:
+      - "8080:8080"
+    environment:
+      OPENSANDBOX_INSECURE_SERVER: "YES"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./opensandbox.toml:/etc/opensandbox/config.toml:ro
+      - app_builder_opensandbox_state:/root/.opensandbox
+    command: ["--config", "/etc/opensandbox/config.toml"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 volumes:
   app_builder_pgdata:
   app_builder_redisdata:
+  app_builder_opensandbox_state:

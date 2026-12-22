@@ -51,6 +51,12 @@ export interface SandboxExecOptions {
     readonly cwd?: string;
     readonly env?: Readonly<Record<string, string>>;
     readonly timeoutMs?: number;
+    readonly background?: boolean;
+}
+
+export interface SandboxFileEntry {
+    readonly path: string;
+    readonly content: string;
 }
 
 export interface SandboxExecResult {
@@ -78,6 +84,11 @@ export interface SandboxProvider {
     terminate(instanceId: string): Promise<void>;
     healthCheck(instanceId: string): Promise<SandboxHealthResult>;
     listLiveInstances?(): Promise<readonly SandboxInstance[]>;
+    writeFiles?(instanceId: string, files: readonly SandboxFileEntry[]): Promise<void>;
+    readFile?(instanceId: string, filePath: string): Promise<string>;
+    listFiles?(instanceId: string, rootPath: string): Promise<readonly string[]>;
+    deleteFiles?(instanceId: string, paths: readonly string[]): Promise<void>;
+    getEndpointUrl?(instanceId: string, port: number): Promise<string>;
 }
 
 export const DEFAULT_SANDBOX_QUOTAS: Readonly<Record<SandboxKind, SandboxResourceQuota>> = {
@@ -339,6 +350,7 @@ type InMemoryExecHandler = (
 
 export class InMemorySandboxProvider implements SandboxProvider {
     private readonly instances = new Map<string, SandboxInstance>();
+    private readonly fileStore = new Map<string, Map<string, string>>();
     private readonly execHandler?: InMemoryExecHandler;
     readonly execHistory: Array<{ instanceId: string; command: readonly string[] }> = [];
 
@@ -408,5 +420,43 @@ export class InMemorySandboxProvider implements SandboxProvider {
 
     async listLiveInstances(): Promise<readonly SandboxInstance[]> {
         return [...this.instances.values()].filter((item) => item.status !== "terminated");
+    }
+
+    async writeFiles(instanceId: string, files: readonly SandboxFileEntry[]): Promise<void> {
+        let store = this.fileStore.get(instanceId);
+        if (!store) {
+            store = new Map();
+            this.fileStore.set(instanceId, store);
+        }
+        for (const file of files) {
+            store.set(file.path, file.content);
+        }
+    }
+
+    async readFile(instanceId: string, filePath: string): Promise<string> {
+        const content = this.fileStore.get(instanceId)?.get(filePath);
+        if (content === undefined) {
+            throw new Error(`File not found in sandbox ${instanceId}: ${filePath}`);
+        }
+        return content;
+    }
+
+    async listFiles(instanceId: string, rootPath: string): Promise<readonly string[]> {
+        const store = this.fileStore.get(instanceId);
+        if (!store) return [];
+        const prefix = rootPath.endsWith("/") ? rootPath : `${rootPath}/`;
+        return [...store.keys()].filter((p) => p === rootPath || p.startsWith(prefix)).sort();
+    }
+
+    async deleteFiles(instanceId: string, paths: readonly string[]): Promise<void> {
+        const store = this.fileStore.get(instanceId);
+        if (!store) return;
+        for (const p of paths) {
+            store.delete(p);
+        }
+    }
+
+    async getEndpointUrl(instanceId: string, port: number): Promise<string> {
+        return `http://127.0.0.1:${port}/__mem/${instanceId}`;
     }
 }

@@ -93,6 +93,7 @@ export async function saveControlledUpload(options: {
 export const TEMPLATE_VITE_CONFIG_SOURCE = `import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 function visualEditInstrumentPlugin(): Plugin {
     return {
@@ -129,7 +130,9 @@ function visualEditInstrumentPlugin(): Plugin {
 const enablePreviewInstrument = process.env.AB_PREVIEW_INSTRUMENT === "1";
 
 export default defineConfig({
-    plugins: enablePreviewInstrument ? [react(), visualEditInstrumentPlugin()] : [react()],
+    plugins: enablePreviewInstrument
+        ? [react(), tailwindcss(), visualEditInstrumentPlugin()]
+        : [react(), tailwindcss()],
     build: {
         outDir: "dist/web",
         emptyOutDir: true,
@@ -137,11 +140,13 @@ export default defineConfig({
 });
 `;
 
-export const TEMPLATE_DB_CLIENT_SOURCE = `import path from "node:path";
+export const TEMPLATE_DB_CLIENT_SOURCE = `import { mkdirSync } from "node:fs";
+import path from "node:path";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 
 const dataDir = process.env.APP_DATA_DIR ?? "/data";
+mkdirSync(dataDir, { recursive: true });
 const sqlitePath = path.join(dataDir, "app.db");
 
 export const sqlite = new Database(sqlitePath);
