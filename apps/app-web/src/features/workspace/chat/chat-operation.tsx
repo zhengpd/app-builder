@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronDown, Loader2, Pause, Play, Square } from "lucide-react";
-import { agentRoles, type OperationDetailResponse } from "@app-builder/contracts";
+import type { OperationDetailResponse } from "@app-builder/contracts";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Card } from "../../../components/ui/card.js";
@@ -143,9 +143,12 @@ function StepDetails({ projectId, operationId }: { projectId: string; operationI
     const [open, setOpen] = useState(false);
     const [role, setRole] = useState("");
     const steps = useOperationSteps(projectId, operationId, open, role || undefined);
+    const presentRoles: string[] = Array.from(new Set(steps.data?.steps.map((s) => s.role) ?? []));
+    const filterRoles =
+        role && !presentRoles.includes(role) ? [...presentRoles, role] : presentRoles;
     const roleOptions = [
         { value: "", label: t.workspace.stepsFilterAllRoles },
-        ...agentRoles.map((item) => ({
+        ...filterRoles.map((item) => ({
             value: item,
             label: getAgentRoleLabel(item, t.workspace),
         })),
@@ -165,7 +168,7 @@ function StepDetails({ projectId, operationId }: { projectId: string; operationI
                         className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${open ? "rotate-180" : ""}`}
                     />
                 </button>
-                {open ? (
+                {open && filterRoles.length > 0 ? (
                     <Select
                         ariaLabel={t.workspace.stepsFilterLabel}
                         value={role}
@@ -248,6 +251,13 @@ function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRet
     const { t } = useI18n();
     const { operation, mutation } = props;
     const error = operation.errorCode && t.errors[operation.errorCode as keyof typeof t.errors];
+    const canShowQuality =
+        Boolean(props.onOpenQuality) &&
+        operation.kind === "build" &&
+        (Boolean(props.currentVersionId) ||
+            operation.phase === "verifying" ||
+            operation.phase === "repairing" ||
+            operation.phase === "delivering");
     return (
         <Card className="space-y-2 border-red-200/80 p-3">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
@@ -270,7 +280,7 @@ function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRet
                 <Button variant="secondary" size="xs" disabled={mutation.busy} onClick={onRetry}>
                     {t.workspace.failureCardRetry}
                 </Button>
-                {props.onOpenQuality ? (
+                {canShowQuality ? (
                     <Button variant="secondary" size="xs" onClick={props.onOpenQuality}>
                         {t.workspace.failureCardQualityEntry}
                     </Button>

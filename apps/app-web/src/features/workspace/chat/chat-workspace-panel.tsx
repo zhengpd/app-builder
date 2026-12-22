@@ -210,6 +210,13 @@ function TimelineFooter({
 }) {
     const { operation, mutation } = chat;
     if (!operation.data) return null;
+    if (
+        operation.data.conversationId &&
+        chat.selected &&
+        operation.data.conversationId !== chat.selected.id
+    ) {
+        return null;
+    }
     const archived = chat.selected?.status === "archived";
     return (
         <div className="space-y-3 pt-1">

@@ -77,7 +77,6 @@ function MobilePaneSwitcher({
                 ariaLabel={t.workspace.conversationTitle}
                 value={mobilePane}
                 onChange={onSelect}
-                className="w-full"
                 options={[
                     { value: "chat", label: t.workspace.conversationTitle },
                     { value: "preview", label: t.workspace.tabPreview },

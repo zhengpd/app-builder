@@ -31,5 +31,10 @@
     "qualityExternalUnverified": "外部 API 未验证",
     "qualityImpactLabel": "影响评估",
     "diffBaselineEmpty": "无基础版本",
-    "qualityNoReport": "暂无质量报告"
+    "qualityNoReport": "暂无质量报告",
+    "codeEmptyTitle": "暂无源码文件",
+    "codeEmptyBody": "构建生成版本后，这里会展示只读代码文件树。",
+    "changesEmptyTitle": "暂无版本变更",
+    "changesEmptyBody": "构建生成版本后，这里会展示文件级变更对比。",
+    "qualityEmptyBody": "完成构建并运行验收后，这里会展示详细的质量报告。"
 }

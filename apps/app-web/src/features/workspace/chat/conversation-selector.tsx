@@ -1,5 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { Archive, History, MoreHorizontal, Pencil, Plus, RotateCcw } from "lucide-react";
+import {
+    Archive,
+    History,
+    MessageSquare,
+    MoreHorizontal,
+    Pencil,
+    Plus,
+    RotateCcw,
+} from "lucide-react";
 import { conversationDtoSchema, type ConversationDto } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { Dropdown, DropdownItem } from "../../../components/ui/dropdown.js";
@@ -166,8 +174,11 @@ function ConversationOptionsSelect({
             options={options}
             disabled={disabled || !conversations.length}
             size="xs"
-            className="min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-[13px] font-medium shadow-none hover:border-[var(--border-default)] hover:bg-[var(--bg-subtle)]/70"
-            popupClassName="min-w-52"
+            leadingIcon={
+                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            }
+            className="max-w-[260px] border-transparent bg-transparent px-2 text-[13px] font-medium shadow-none hover:border-[var(--border-default)] hover:bg-[var(--bg-subtle)]/70"
+            popupClassName="min-w-52 max-w-72"
         />
     );
 }
@@ -182,30 +193,32 @@ export function ConversationSelector(props: SelectorProps) {
         void actions.patch({ status: selected.status === "active" ? "archived" : "active" });
 
     return (
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2">
             <ConversationOptionsSelect
                 conversations={conversations}
                 selected={selected}
                 select={select}
                 disabled={mutation.busy}
             />
-            <Button
-                variant="secondary"
-                size="icon-xs"
-                disabled={mutation.busy}
-                aria-label={t.workspace.conversationNew}
-                title={t.workspace.conversationNew}
-                onClick={() => void actions.create()}
-            >
-                <Plus className="h-3.5 w-3.5" />
-            </Button>
-            <ConversationMoreMenu
-                selected={selected}
-                busy={mutation.busy}
-                onOpenPlans={onOpenPlans}
-                onRename={() => setRenaming(true)}
-                onToggleArchive={toggleArchive}
-            />
+            <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                    variant="secondary"
+                    size="icon-xs"
+                    disabled={mutation.busy}
+                    aria-label={t.workspace.conversationNew}
+                    title={t.workspace.conversationNew}
+                    onClick={() => void actions.create()}
+                >
+                    <Plus className="h-3.5 w-3.5" />
+                </Button>
+                <ConversationMoreMenu
+                    selected={selected}
+                    busy={mutation.busy}
+                    onOpenPlans={onOpenPlans}
+                    onRename={() => setRenaming(true)}
+                    onToggleArchive={toggleArchive}
+                />
+            </div>
             {selected && renaming ? (
                 <RenameConversation
                     key={selected.id}

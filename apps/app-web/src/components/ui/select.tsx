@@ -67,7 +67,12 @@ function SelectPopup<T extends string>({
 }) {
     return (
         <BaseSelect.Portal>
-            <BaseSelect.Positioner align={align} sideOffset={4} className="z-50 outline-none">
+            <BaseSelect.Positioner
+                align={align}
+                sideOffset={4}
+                alignItemWithTrigger={false}
+                className="z-50 outline-none"
+            >
                 <BaseSelect.Popup
                     className={cn(
                         "animate-popup-in max-h-72 min-w-40 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-lg outline-none",

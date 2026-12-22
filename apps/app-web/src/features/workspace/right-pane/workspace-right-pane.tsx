@@ -126,11 +126,33 @@ function ReferenceToolbar({
     );
 }
 
-function emptyPaneIcon(active: RightTab) {
-    if (active === "code") return <Code2 className="h-5 w-5" />;
-    if (active === "changes") return <GitCompare className="h-5 w-5" />;
-    if (active === "quality") return <ShieldCheck className="h-5 w-5" />;
-    return <AppWindow className="h-5 w-5" />;
+function emptyPaneMeta(active: RightTab, t: ReturnType<typeof useI18n>["t"]) {
+    if (active === "code") {
+        return {
+            icon: <Code2 className="h-5 w-5" />,
+            title: t.versions.codeEmptyTitle,
+            description: t.versions.codeEmptyBody,
+        };
+    }
+    if (active === "changes") {
+        return {
+            icon: <GitCompare className="h-5 w-5" />,
+            title: t.versions.changesEmptyTitle,
+            description: t.versions.changesEmptyBody,
+        };
+    }
+    if (active === "quality") {
+        return {
+            icon: <ShieldCheck className="h-5 w-5" />,
+            title: t.versions.qualityNoReport,
+            description: t.versions.qualityEmptyBody,
+        };
+    }
+    return {
+        icon: <AppWindow className="h-5 w-5" />,
+        title: t.preview.emptyTitle,
+        description: t.preview.emptyBody,
+    };
 }
 
 function SecondaryPane({
@@ -146,14 +168,10 @@ function SecondaryPane({
     const { projectId } = props;
     const versions = useWorkspaceVersions(projectId);
     if (active === "preview") return null;
-    if (!version.id)
-        return (
-            <EmptyState
-                icon={emptyPaneIcon(active)}
-                title={t.preview.emptyTitle}
-                description={t.preview.emptyBody}
-            />
-        );
+    if (!version.id) {
+        const empty = emptyPaneMeta(active, t);
+        return <EmptyState icon={empty.icon} title={empty.title} description={empty.description} />;
+    }
     if (active === "code")
         return (
             <SourcePane
