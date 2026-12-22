@@ -2,7 +2,7 @@
 
 面向普通用户的 Web 应用生成平台。用户描述需求、上传参考图，通过对话让智能体规划和实现应用，在浏览器中直接试用，再基于可用版本持续修改。
 
-**当前进度**  MVP 核心工程（58 表 PostgreSQL 迁移、共享 Zod/SSE 契约、后端三入口与全套领域/AI 引擎/沙箱模板/泛域名预览守卫、双语前端工作台、本地分层测试与单机 Linux 部署配置）已在 `feat/mvp-delivery` 分支完成本地实测；真实 `DEEPSEEK_API_KEY`、Linux gVisor 隔离与公网泛域名 TLS 列入[服务器 LIVE 交接清单](docs/live-verification-handoff.md)。
+**当前进度**  MVP 全栈主链路（58 表 PostgreSQL 迁移、共享 Zod/SSE 契约、实时 SSE Pub/Sub、Worker Outbox/BullMQ 调度与 AI 编排执行循环、自托管 OpenSandbox 沙箱与 `fullstack-ts-v1` 离线基础镜像、Preview Proxy 票据换发/按需唤醒/反向代理、双语前端工作台、本地分层测试与单机 Docker 部署配置）已在 `feat/mvp-delivery` 分支完成本地实测；真实 `DEEPSEEK_API_KEY` 生成质量、Linux gVisor 隔离与公网泛域名 TLS 列入[服务器 LIVE 交接清单](docs/live-verification-handoff.md)。
 
 ## 从一个任务看交付目标
 

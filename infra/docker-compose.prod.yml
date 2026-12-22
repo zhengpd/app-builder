@@ -27,6 +27,39 @@ services:
     networks:
       - platform_net
 
+  migrate:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    command: ["node", "apps/backend/dist/entrypoints/migrate.js"]
+    restart: "no"
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      AB_DATA_ROOT: /var/lib/app-builder
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - platform_net
+
+  opensandbox:
+    image: opensandbox/server:latest
+    restart: unless-stopped
+    environment:
+      OPENSANDBOX_INSECURE_SERVER: ${OPENSANDBOX_INSECURE_SERVER:-YES}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./opensandbox.toml:/etc/opensandbox/config.toml:ro
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}/opensandbox:/root/.opensandbox
+    command: ["--config", "/etc/opensandbox/config.toml"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - platform_net
+      - sandbox_net
+
   api:
     build:
       context: ..
@@ -40,7 +73,14 @@ services:
       AB_DATA_ROOT: /var/lib/app-builder
     volumes:
       - ${AB_DATA_ROOT:-/var/lib/app-builder}:/var/lib/app-builder
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4000/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -58,11 +98,27 @@ services:
       - ../.env
     environment:
       NODE_ENV: production
+      AB_DATA_ROOT: /var/lib/app-builder
+      AB_SANDBOX_PROVIDER: opensandbox
+      AB_OPENSANDBOX_URL: http://opensandbox:8080
+    volumes:
+      - ${AB_DATA_ROOT:-/var/lib/app-builder}:/var/lib/app-builder
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4100/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      opensandbox:
+        condition: service_started
     networks:
       - platform_net
       - sandbox_net
@@ -78,13 +134,26 @@ services:
     environment:
       NODE_ENV: production
       AB_DATA_ROOT: /var/lib/app-builder
+      AB_SANDBOX_PROVIDER: opensandbox
+      AB_OPENSANDBOX_URL: http://opensandbox:8080
     volumes:
       - ${AB_DATA_ROOT:-/var/lib/app-builder}:/var/lib/app-builder
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4200/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      opensandbox:
+        condition: service_started
     networks:
       - platform_net
       - sandbox_net

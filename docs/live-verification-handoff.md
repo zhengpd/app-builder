@@ -10,6 +10,8 @@
 | 基础设施集成测试（`pnpm test -- --infra`） | 真实 PostgreSQL 16（58 表、零 PG 原生 enum、写锁/独占挂载锁/单分享/单待答交互/跨项目复合 FK/延迟循环 FK）、真实 Redis 7（限流 + BullMQ + Pub/Sub）、项目列表摘要与游标分页、D8 两步恢复与发起/确认幂等重放、首次发送原子事务与幂等冲突 `409`、Outbox 投递、并发 HITL 竞态 `[200, 409]`、失效 HITL 路由重验、暂停附带素材原子恢复、SSE 补读、V1 原子提交、截图确认 API、应用管理员初始化/重置串行化、公开分享访客演示生命周期、素材授权阻断与 Remix、独立 Restore、D17 回收站彻底清理断链保审计 |
 | 浏览器组件测试（`pnpm test -- --browser`） | Vite+ Browser Mode（Chromium）实测首页与工作台渲染、中英双语零刷新切换保草稿、HITL 审批卡与 `Steer`/`Append`/`Interrupt`/`Stop` 交互、首页附件粘贴/失败/移除阻断提交、公开分享访客演示 `previewUrl` 与退出确认移除 iframe |
 | 原生 Playwright E2E（`pnpm test:e2e`） | 实测真实 API + PostgreSQL + Redis + Vite+ Dev Server + Chromium 跨路由主流程（Home → Workspace 真实快照/HITL/操作控制/双语草稿保留/四标签右栏 → Delivery → Recovery 恢复码切换 → Public Share 与撤销 `410`），以及入口页 Plan 提交、恢复断网同键重试、恢复码主动轮换回归 |
+| 全栈运行时冒烟（API + Worker + Preview Proxy + OpenSandbox） | 实测真实 PostgreSQL 16 + Redis 7 + 自托管 OpenSandbox（`app-builder/sandbox-base:v1`）：匿名会话 → 提交 Build → Outbox/BullMQ → Worker 编排与 OpenSandbox 离线构建校验 → Bare Git 提交与 V1 原子交付 → Preview 票据换发 → Preview Proxy 按需唤醒 OpenSandbox 预览实例并反代返回 200 HTML 与 CSP 安全头（模型层使用替身适配器，真实 `DEEPSEEK_API_KEY` 质量列入下方 LIVE 项） |
+| 生产镜像构建实测 | 实测 `Dockerfile.sandbox-base`、`Dockerfile.backend`（含 workspace 生产依赖与 `git`）与 `Dockerfile.web` 全量构建通过 |
 
 ## 2. 需在目标 Linux / LIVE 环境复验的交接清单
 
@@ -23,6 +25,6 @@
 
 以下后端运行时链路仍待后续独立阶段补齐，当前前端已按服务端契约降级提示而非使用假数据替代：
 
-- **预览网关完整转发链路**：当前预览网关尚未实现访问票据换发、运行时唤醒与反向代理转发，因此真实 iframe 预览与公开分享访客演示的 `previewUrl` 仍受预览网关阻塞。
+- **公开分享访客演示独立沙箱**：工作台所有者预览（`owner_current` / `candidate` / `historical`）已打通预览网关票据换发、按需唤醒与反代；公开分享访客演示（`share_demo` + `/__ab/internal/demo-enter`）的独立沙箱与自动登录链路留待后续阶段补齐。
 - **应用管理员运行时凭据下发**：初始化/重置 API 已实现按项目串行化与意图记录（返回 `provisioning: "pending_runtime"`），尚无运行时凭据注入与旧会话撤销证据。
 - **正式版本缩略图采集与模型截图确认联动**：项目列表已支持返回有权限读取的缩略图地址，但交付后的缩略图生产写入路径与模型链路内的截图确认校验尚未接入。

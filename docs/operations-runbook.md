@@ -6,8 +6,9 @@
    ```bash
    cp .env.example .env
    ```
-2. 启动本地 PostgreSQL 16 与 Redis 7：
+2. 构建生成应用沙箱基础镜像（预装 `fullstack-ts-v1` 离线依赖）并启动本地 PostgreSQL 16、Redis 7 与 OpenSandbox：
    ```bash
+   docker build -t app-builder/sandbox-base:v1 -f infra/Dockerfile.sandbox-base .
    docker compose -f infra/docker-compose.dev.yml up -d --wait
    ```
 3. 执行数据库迁移（58 张表 + 后置延迟外键）：
@@ -43,5 +44,9 @@
    - `AB_RECOVERY_KDF_SECRET`
    - `AB_SHARE_CREDENTIAL_KEY_V1`
    - `AB_PREVIEW_COOKIE_SECRET`
-3. 使用 [infra/docker-compose.prod.yml](../infra/docker-compose.prod.yml) 与 [infra/Caddyfile](../infra/Caddyfile) 启动全栈服务并执行 Migration。
+3. 构建沙箱基础镜像，使用 [infra/docker-compose.prod.yml](../infra/docker-compose.prod.yml) 与 [infra/Caddyfile](../infra/Caddyfile) 启动全栈服务（内置 `migrate` 初始化服务与 `opensandbox` 编排）：
+   ```bash
+   docker build -t app-builder/sandbox-base:v1 -f infra/Dockerfile.sandbox-base .
+   docker compose -f infra/docker-compose.prod.yml up -d --build
+   ```
 4. 分享凭据密钥轮换（D7）：新增 `AB_SHARE_CREDENTIAL_KEY_V2` 并切换 `AB_SHARE_CREDENTIAL_ACTIVE_VERSION=v2`，保留旧密钥直至历史链接撤销或重加密完成。
