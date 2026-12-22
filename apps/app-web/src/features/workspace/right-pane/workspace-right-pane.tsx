@@ -224,7 +224,7 @@ export function WorkspaceRightPane(props: WorkspaceRightPaneProps) {
                 active={active}
                 onSelect={setActive}
                 ariaLabel={t.workspace.tabPreview}
-                className="overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
+                className="hidden overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] lg:flex"
             />
             <ReferenceToolbar props={props} selection={selection} versionNumber={versionNumber} />
             <HistoricalActions props={props} version={version} />

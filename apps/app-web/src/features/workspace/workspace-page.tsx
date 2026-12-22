@@ -13,7 +13,7 @@ import {
     type ProjectWorkspaceSnapshot,
 } from "@app-builder/contracts";
 import { Button } from "../../components/ui/button.js";
-import { SegmentedControl } from "../../components/ui/tabs.js";
+import { Tabs, type TabItem } from "../../components/ui/tabs.js";
 import { useI18n } from "../../i18n/i18n-context.js";
 import { apiRequest } from "../../lib/api-client.js";
 import { errorCode } from "../../lib/error-messages.js";
@@ -63,26 +63,39 @@ function usePreviewStaleFlag(currentVersionId: string | null, viewedVersionId: s
     return { stale, clearStale: () => setStale(false) };
 }
 
-function MobilePaneSwitcher({
+type MobileTab = "chat" | RightTab;
+
+function MobileWorkspaceTabs({
     mobilePane,
-    onSelect,
+    rightTab,
+    onSelectChat,
+    onSelectRightTab,
 }: {
     mobilePane: "chat" | "preview";
-    onSelect: (pane: "chat" | "preview") => void;
+    rightTab: RightTab;
+    onSelectChat: () => void;
+    onSelectRightTab: (tab: RightTab) => void;
 }) {
     const { t } = useI18n();
+    const active: MobileTab = mobilePane === "chat" ? "chat" : rightTab;
+    const items: TabItem<MobileTab>[] = [
+        { id: "chat", label: t.workspace.tabChat },
+        { id: "preview", label: t.workspace.tabPreview },
+        { id: "code", label: t.workspace.tabCode },
+        { id: "changes", label: t.workspace.tabChanges },
+        { id: "quality", label: t.workspace.tabQuality },
+    ];
     return (
-        <div className="flex border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 lg:hidden">
-            <SegmentedControl
-                ariaLabel={t.workspace.conversationTitle}
-                value={mobilePane}
-                onChange={onSelect}
-                options={[
-                    { value: "chat", label: t.workspace.conversationTitle },
-                    { value: "preview", label: t.workspace.tabPreview },
-                ]}
-            />
-        </div>
+        <Tabs
+            items={items}
+            active={active}
+            onSelect={(tab) => {
+                if (tab === "chat") onSelectChat();
+                else onSelectRightTab(tab);
+            }}
+            ariaLabel={t.workspace.conversationTitle}
+            className="overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] lg:hidden"
+        />
     );
 }
 
@@ -233,7 +246,15 @@ function LiveWorkspaceBody({ snapshot }: { snapshot: ProjectWorkspaceSnapshot })
                 context={{ snapshot, versionId: viewedVersionId }}
                 onViewVersion={setViewedVersionId}
             />
-            <MobilePaneSwitcher mobilePane={mobilePane} onSelect={setMobilePane} />
+            <MobileWorkspaceTabs
+                mobilePane={mobilePane}
+                rightTab={rightTab}
+                onSelectChat={() => setMobilePane("chat")}
+                onSelectRightTab={(tab) => {
+                    setRightTab(tab);
+                    setMobilePane("preview");
+                }}
+            />
             <LiveWorkspacePanels
                 snapshot={snapshot}
                 viewedVersionId={viewedVersionId}

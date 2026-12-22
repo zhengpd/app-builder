@@ -232,6 +232,9 @@ function TimelineFooter({
         return null;
     }
     const archived = chat.selected?.status === "archived";
+    const hasDeliveryMessage = chat.displayed.some(
+        (m) => m.type === "delivery_result" && m.operationId === operation.data?.id,
+    );
     return (
         <div className="space-y-3 pt-1">
             <ChatOperation
@@ -240,6 +243,7 @@ function TimelineFooter({
                 mutation={mutation}
                 streamSteps={chat.stream.steps}
                 stepStartedAt={chat.stepStartedAt}
+                hasDeliveryMessage={hasDeliveryMessage}
                 onOperationCreated={chat.setCreatedOperation}
             />
             {operation.data.interactions?.map((interaction) => (
@@ -311,6 +315,8 @@ function ChatMessagesSection({
     return (
         <MessageList
             key={chat.selected?.id}
+            projectId={props.projectId}
+            footerOperationId={op?.id ?? null}
             messages={chat.displayed}
             loadingInitial={chat.messages.isPending}
             hasEarlier={chat.messages.hasNextPage}

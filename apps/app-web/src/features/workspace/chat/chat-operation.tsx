@@ -179,7 +179,7 @@ function StepRoleFilter({
     );
 }
 
-function StepDetails(props: {
+export function StepDetails(props: {
     projectId: string;
     operationId: string;
     active: boolean;
@@ -225,6 +225,7 @@ interface OperationProps {
     mutation: ChatMutation;
     streamSteps?: readonly ChatStep[];
     stepStartedAt?: Record<string, number>;
+    hasDeliveryMessage?: boolean;
     onOperationCreated: (id: string) => void;
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
@@ -345,6 +346,7 @@ function OperationResult(props: OperationProps) {
                 </div>
             );
         }
+        if (props.hasDeliveryMessage) return null;
         return (
             <Card className="space-y-2 border-emerald-200/90 p-3">
                 <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">

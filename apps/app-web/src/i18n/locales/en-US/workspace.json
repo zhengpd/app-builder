@@ -173,5 +173,6 @@
     "roleEngineer": "Engineer",
     "roleQaEngineer": "QA Engineer",
     "modelServiceUnavailable": "Model service is temporarily unavailable. Check model configuration or retry later.",
-    "errorDetailToggle": "View diagnostic details"
+    "errorDetailToggle": "View diagnostic details",
+    "tabChat": "Chat"
 }

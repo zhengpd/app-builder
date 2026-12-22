@@ -4,6 +4,7 @@ import { Button } from "../../../components/ui/button.js";
 import { MarkdownContent } from "../../../components/ui/markdown-content.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { DisplayMessage } from "./chat-data.js";
+import { StepDetails } from "./chat-operation.js";
 import {
     DeliveryResultCard,
     ErrorNoticeCard,
@@ -68,38 +69,67 @@ function StructuredCard({
     message,
     actions,
     superseded,
+    footer,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
+    footer?: ReactNode;
 }) {
     if (message.type === "plan_card")
         return <PlanMessageCard message={message} actions={actions} superseded={superseded} />;
     if (message.type === "delivery_result")
-        return <DeliveryResultCard message={message} actions={actions} />;
+        return <DeliveryResultCard message={message} actions={actions} footer={footer} />;
     if (message.type === "instruction_followup")
         return <InstructionFollowupCard message={message} />;
-    return <ErrorNoticeCard message={message} />;
+    return <ErrorNoticeCard message={message} footer={footer} />;
 }
 
-function MessageItem({
-    message,
-    actions,
-    superseded,
-}: {
+function StructuredMessageBlock(props: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
+    projectId?: string;
+    footerOperationId?: string | null;
 }) {
+    const { message, actions, superseded, projectId, footerOperationId } = props;
+    const showHistorySteps = Boolean(
+        projectId &&
+        message.operationId &&
+        message.operationId !== footerOperationId &&
+        (message.type === "error_notice" || message.type === "delivery_result"),
+    );
+    const stepsFooter = showHistorySteps ? (
+        <StepDetails
+            projectId={projectId!}
+            operationId={message.operationId!}
+            active={false}
+            embedded
+        />
+    ) : null;
+    return (
+        <div>
+            <MessageHeader message={message} />
+            <StructuredCard
+                message={message}
+                actions={actions}
+                superseded={superseded}
+                footer={stepsFooter}
+            />
+        </div>
+    );
+}
+
+function MessageItem(props: {
+    message: DisplayMessage;
+    actions: MessageCardActions;
+    superseded: boolean;
+    projectId?: string;
+    footerOperationId?: string | null;
+}) {
+    const { message } = props;
     const { t } = useI18n();
-    if (message.type !== "chat") {
-        return (
-            <div>
-                <MessageHeader message={message} />
-                <StructuredCard message={message} actions={actions} superseded={superseded} />
-            </div>
-        );
-    }
+    if (message.type !== "chat") return <StructuredMessageBlock {...props} />;
     const bg =
         message.role === "user"
             ? "bg-[var(--bg-subtle)]/90 border border-[var(--border-default)]/60"
@@ -156,6 +186,8 @@ function EmptyOrLoading({ loading, empty }: { loading?: boolean; empty: boolean 
 }
 
 interface MessageListProps {
+    projectId?: string;
+    footerOperationId?: string | null;
     messages: DisplayMessage[];
     loadingInitial?: boolean;
     hasEarlier: boolean;
@@ -224,6 +256,8 @@ export function MessageList(props: MessageListProps) {
                         key={message.id}
                         message={message}
                         actions={actions}
+                        projectId={props.projectId}
+                        footerOperationId={props.footerOperationId}
                         superseded={
                             message.type === "plan_card" &&
                             latestPlanId !== null &&

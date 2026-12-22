@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Card } from "../../../components/ui/card.js";
@@ -246,22 +247,27 @@ export function DeliveryActionLinks({ actions }: { actions: MessageCardActions }
 export function DeliveryResultCard({
     message,
     actions,
+    footer,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
+    footer?: ReactNode;
 }) {
     const { t } = useI18n();
     const versionNumber = readNum(message.metadata.versionNumber);
     const cleanedContent = message.content.replace(/\n*Version v\d+ is now ready\.?$/i, "").trim();
     return (
-        <Card className="space-y-2 border-emerald-200 p-3" data-testid="delivery-result-card">
-            <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold">{t.workspace.successCardTitle}</span>
-                {versionNumber ? <Badge tone="success">V{versionNumber}</Badge> : null}
+        <Card className="overflow-hidden border-emerald-200 p-0" data-testid="delivery-result-card">
+            <div className="space-y-2 p-3">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">{t.workspace.successCardTitle}</span>
+                    {versionNumber ? <Badge tone="success">V{versionNumber}</Badge> : null}
+                </div>
+                <MarkdownContent content={cleanedContent || message.content} />
+                <DeliveryStats meta={message.metadata} />
+                <DeliveryActionLinks actions={actions} />
             </div>
-            <MarkdownContent content={cleanedContent || message.content} />
-            <DeliveryStats meta={message.metadata} />
-            <DeliveryActionLinks actions={actions} />
+            {footer}
         </Card>
     );
 }
@@ -299,7 +305,13 @@ export function InstructionFollowupCard({ message }: { message: DisplayMessage }
     );
 }
 
-export function ErrorNoticeCard({ message }: { message: DisplayMessage }) {
+export function ErrorNoticeCard({
+    message,
+    footer,
+}: {
+    message: DisplayMessage;
+    footer?: ReactNode;
+}) {
     const { t } = useI18n();
     const code = readStr(message.metadata.errorCode);
     const detail = readStr(message.metadata.errorDetail);
@@ -311,30 +323,35 @@ export function ErrorNoticeCard({ message }: { message: DisplayMessage }) {
     const showDetail = Boolean(detail && detail !== text);
     return (
         <Card
-            className="space-y-1.5 border-red-200/80 bg-red-50/40 p-3"
+            className="overflow-hidden border-red-200/80 bg-red-50/40 p-0"
             data-testid="error-notice-card"
         >
-            <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--danger)]">
-                    {t.workspace.errorNoticeTitle}
-                </span>
-                {code ? (
-                    <code className="font-mono text-[10px] text-[var(--text-muted)]">{code}</code>
+            <div className="space-y-1.5 p-3">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--danger)]">
+                        {t.workspace.errorNoticeTitle}
+                    </span>
+                    {code ? (
+                        <code className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {code}
+                        </code>
+                    ) : null}
+                </div>
+                <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {text}
+                </p>
+                {showDetail ? (
+                    <details className="pt-0.5 text-[11px]" data-testid="error-detail-disclosure">
+                        <summary className="cursor-pointer select-none font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                            {t.workspace.errorDetailToggle}
+                        </summary>
+                        <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-red-200/70 bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
+                            {detail}
+                        </pre>
+                    </details>
                 ) : null}
             </div>
-            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--text-secondary)]">
-                {text}
-            </p>
-            {showDetail ? (
-                <details className="pt-0.5 text-[11px]" data-testid="error-detail-disclosure">
-                    <summary className="cursor-pointer select-none font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-                        {t.workspace.errorDetailToggle}
-                    </summary>
-                    <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-red-200/70 bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
-                        {detail}
-                    </pre>
-                </details>
-            ) : null}
+            {footer}
         </Card>
     );
 }
