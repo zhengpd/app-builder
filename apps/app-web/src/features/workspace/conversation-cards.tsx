@@ -103,17 +103,18 @@ export function PhaseProgressBar(props: {
     status: OperationStatus;
     phase: OperationPhase;
     elapsedSec?: number;
+    embedded?: boolean;
 }) {
-    const { status, phase, elapsedSec } = props;
+    const { status, phase, elapsedSec, embedded = false } = props;
     const { t } = useI18n();
     const activeIdx = resolvePhaseStageIndex(phase);
     const isRunning = status === "running" || status === "preparing" || status === "queued";
     const isRepairing = phase === "repairing";
+    const shell = embedded
+        ? "space-y-2"
+        : "space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-xs";
     return (
-        <div
-            data-testid="phase-progress"
-            className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-xs"
-        >
+        <div data-testid="phase-progress" className={shell}>
             <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
                     {isRunning ? (

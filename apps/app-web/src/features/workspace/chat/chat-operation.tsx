@@ -138,16 +138,20 @@ function StepDetailsBody({ steps }: { steps: ReturnType<typeof useOperationSteps
     );
 }
 
-function StepDetails(props: { projectId: string; operationId: string; active: boolean }) {
-    const { projectId, operationId, active } = props;
+function StepRoleFilter({
+    role,
+    presentRoles,
+    onChange,
+}: {
+    role: string;
+    presentRoles: readonly string[];
+    onChange: (next: string) => void;
+}) {
     const { t } = useI18n();
-    const [open, setOpen] = useState(false);
-    const [role, setRole] = useState("");
-    const steps = useOperationSteps(projectId, operationId, open, role || undefined, active);
-    const presentRoles: string[] = Array.from(new Set(steps.data?.steps.map((s) => s.role) ?? []));
     const filterRoles =
         role && !presentRoles.includes(role) ? [...presentRoles, role] : presentRoles;
-    const roleOptions = [
+    if (filterRoles.length === 0) return null;
+    const options = [
         { value: "", label: t.workspace.stepsFilterAllRoles },
         ...filterRoles.map((item) => ({
             value: item,
@@ -155,7 +159,35 @@ function StepDetails(props: { projectId: string; operationId: string; active: bo
         })),
     ];
     return (
-        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">
+        <Select
+            ariaLabel={t.workspace.stepsFilterLabel}
+            value={role}
+            onValueChange={onChange}
+            options={options}
+            size="xs"
+            className="h-6 px-2 text-[11px]"
+            popupClassName="min-w-28"
+        />
+    );
+}
+
+function StepDetails(props: {
+    projectId: string;
+    operationId: string;
+    active: boolean;
+    embedded?: boolean;
+}) {
+    const { projectId, operationId, active, embedded = false } = props;
+    const { t } = useI18n();
+    const [open, setOpen] = useState(false);
+    const [role, setRole] = useState("");
+    const steps = useOperationSteps(projectId, operationId, open, role || undefined, active);
+    const presentRoles: string[] = Array.from(new Set(steps.data?.steps.map((s) => s.role) ?? []));
+    const shell = embedded
+        ? "border-t border-[var(--border-default)]/80 bg-[var(--bg-canvas)]/60 px-3 py-2"
+        : "rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 px-2.5 py-1.5";
+    return (
+        <div className={shell}>
             <div className="flex items-center justify-between gap-2">
                 <button
                     type="button"
@@ -169,16 +201,8 @@ function StepDetails(props: { projectId: string; operationId: string; active: bo
                         className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${open ? "rotate-180" : ""}`}
                     />
                 </button>
-                {open && filterRoles.length > 0 ? (
-                    <Select
-                        ariaLabel={t.workspace.stepsFilterLabel}
-                        value={role}
-                        onValueChange={setRole}
-                        options={roleOptions}
-                        size="xs"
-                        className="h-6 px-2 text-[11px]"
-                        popupClassName="min-w-28"
-                    />
+                {open ? (
+                    <StepRoleFilter role={role} presentRoles={presentRoles} onChange={setRole} />
                 ) : null}
             </div>
             {open ? <StepDetailsBody steps={steps} /> : null}
@@ -349,9 +373,11 @@ function QueuedWaitWarning({ operation }: { operation: OperationDetailResponse }
 function OperationHeaderStatus({
     operation,
     elapsedSec,
+    embedded = false,
 }: {
     operation: OperationDetailResponse;
     elapsedSec: number;
+    embedded?: boolean;
 }) {
     const { t } = useI18n();
     if (operation.status === "failed") return null;
@@ -361,6 +387,7 @@ function OperationHeaderStatus({
                 status={operation.status}
                 phase={operation.phase}
                 elapsedSec={elapsedSec}
+                embedded={embedded}
             />
         );
     }
@@ -374,6 +401,35 @@ function OperationHeaderStatus({
     );
 }
 
+function ActiveExecutionCard({ props, elapsedSec }: { props: OperationProps; elapsedSec: number }) {
+    const { operation } = props;
+    return (
+        <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xs">
+            <div className="space-y-2.5 p-3">
+                <OperationHeaderStatus operation={operation} elapsedSec={elapsedSec} embedded />
+                <QueuedWaitWarning operation={operation} />
+                {props.streamSteps?.length ? (
+                    <LiveStepsBar
+                        steps={props.streamSteps}
+                        stepStartedAt={props.stepStartedAt ?? {}}
+                        operationActive
+                    />
+                ) : null}
+                <OperationControls {...props} />
+            </div>
+            {operation.kind !== "restore" ? (
+                <StepDetails
+                    key={operation.id}
+                    operationId={operation.id}
+                    projectId={props.projectId}
+                    active
+                    embedded
+                />
+            ) : null}
+        </div>
+    );
+}
+
 export function ChatOperation(props: OperationProps) {
     const { t } = useI18n();
     const { operation } = props;
@@ -383,37 +439,36 @@ export function ChatOperation(props: OperationProps) {
         active,
         Number.isFinite(startedMs) ? startedMs : undefined,
     );
+    if (active) {
+        return (
+            <div className="space-y-2">
+                {operation.kind === "restore" ? (
+                    <div
+                        role="status"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-[var(--text-primary)]"
+                    >
+                        <p>{t.workspace.restoreBannerTitle}</p>
+                        {props.onOpenVersions ? (
+                            <Button variant="ghost" size="xs" onClick={props.onOpenVersions}>
+                                {t.workspace.restoreBannerJump}
+                            </Button>
+                        ) : null}
+                    </div>
+                ) : null}
+                <ActiveExecutionCard props={props} elapsedSec={elapsedSec} />
+            </div>
+        );
+    }
     return (
         <div className="space-y-2">
-            {operation.kind === "restore" && active ? (
-                <div
-                    role="status"
-                    className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-[var(--text-primary)]"
-                >
-                    <p>{t.workspace.restoreBannerTitle}</p>
-                    {props.onOpenVersions ? (
-                        <Button variant="ghost" size="xs" onClick={props.onOpenVersions}>
-                            {t.workspace.restoreBannerJump}
-                        </Button>
-                    ) : null}
-                </div>
-            ) : null}
             <OperationHeaderStatus operation={operation} elapsedSec={elapsedSec} />
-            <QueuedWaitWarning operation={operation} />
-            {props.streamSteps?.length ? (
-                <LiveStepsBar
-                    steps={props.streamSteps}
-                    stepStartedAt={props.stepStartedAt ?? {}}
-                    operationActive={active}
-                />
-            ) : null}
-            {active ? <OperationControls {...props} /> : <OperationResult {...props} />}
+            <OperationResult {...props} />
             {operation.kind !== "restore" ? (
                 <StepDetails
                     key={operation.id}
                     operationId={operation.id}
                     projectId={props.projectId}
-                    active={active}
+                    active={false}
                 />
             ) : null}
         </div>

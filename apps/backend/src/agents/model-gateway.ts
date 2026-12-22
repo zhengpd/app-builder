@@ -84,6 +84,7 @@ export interface ModelCompletionRequest {
     readonly maxOutputTokens?: number;
     readonly temperature?: number;
     readonly allowFallback?: boolean;
+    readonly onTextDelta?: (delta: string) => void;
 }
 
 export interface RawDeepSeekUsage {
@@ -349,6 +350,7 @@ async function consumeModelStream(
     stream: AsyncIterable<ModelStreamChunk>,
     endpoint: ModelEndpointConfig,
     attempts: number,
+    onTextDelta?: (delta: string) => void,
 ): Promise<ModelCompletionResult> {
     let text = "";
     let reasoningText = "";
@@ -357,8 +359,10 @@ async function consumeModelStream(
     const toolAcc = new Map<number, ToolAccumulator>();
 
     for await (const chunk of stream) {
-        if (chunk.type === "text_delta") text += chunk.text;
-        else if (chunk.type === "reasoning_delta") reasoningText += chunk.text;
+        if (chunk.type === "text_delta") {
+            text += chunk.text;
+            onTextDelta?.(chunk.text);
+        } else if (chunk.type === "reasoning_delta") reasoningText += chunk.text;
         else if (chunk.type === "usage") rawUsage = chunk.usage;
         else if (chunk.type === "done") finishReason = chunk.finishReason;
         else if (chunk.type === "tool_call_delta") {
@@ -449,7 +453,7 @@ export class ModelGateway {
             attempt += 1;
             try {
                 const stream = this.adapter.streamChat(endpoint, request, signal);
-                return await consumeModelStream(stream, endpoint, attempt);
+                return await consumeModelStream(stream, endpoint, attempt, request.onTextDelta);
             } catch (error) {
                 const canRetry =
                     error instanceof ProviderRequestError &&

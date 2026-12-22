@@ -6,7 +6,6 @@ import type { AssembledToolCall, ModelGateway, UnifiedMessage } from "../agents/
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import type { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import type { BackendEnv } from "../config/env.js";
-import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
@@ -24,7 +23,13 @@ import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.
 import type { SandboxFileEntry } from "../infrastructure/sandbox/sandbox-provider.js";
 import { generateFullstackTemplateFiles } from "../infrastructure/sandbox/template-scaffold.js";
 import { maybeCompactLoopMessages, type LoopCompactionState } from "./context-assembly.js";
+import {
+    createThrottledDeltaEmitter,
+    describeToolAction,
+    emitToolStepEvent,
+} from "./loop-progress.js";
 import { transitionOperationStatus } from "./orchestration-helpers.js";
+import { recordModelRequestUsage } from "./usage-recorder.js";
 import {
     buildToolSchemas,
     executeToolCall,
@@ -204,46 +209,39 @@ export async function checkOperationControlState(
     return { stopped: false, steerMessages };
 }
 
-async function emitUserLoopEvent(
-    db: AppDatabase,
-    ctx: LoadedOpContext,
-    eventType: "step.updated" | "message.delta",
-    payload: Record<string, unknown>,
-): Promise<void> {
-    await db.transaction(async (tx) => {
-        await appendOperationEvent(tx, {
-            projectId: ctx.project.id,
-            projectPublicId: ctx.project.publicId,
-            operationId: ctx.operation.id,
-            operationPublicId: ctx.operation.publicId,
-            eventType,
-            visibility: "user",
-            payload,
-        });
-    });
-}
-
-function summarizeToolBatchAction(calls: readonly AssembledToolCall[]): string {
-    const names = [...new Set(calls.map((c) => c.name))];
-    return `Executing ${calls.length} action(s): ${names.join(", ")}`;
+async function executeTrackedTool(call: AssembledToolCall, input: SingleTurnInput, index: number) {
+    const stepId = `tool-${input.turn + 1}-${index + 1}`;
+    const title = describeToolAction(call, input.ctx.userPrompt);
+    const startedAt = Date.now();
+    await emitToolStepEvent(input.db, input.ctx, input.role, stepId, title, "running");
+    const res = await executeToolCall(input.toolCtx, call);
+    await emitToolStepEvent(
+        input.db,
+        input.ctx,
+        input.role,
+        stepId,
+        title,
+        res.ok ? "succeeded" : "failed",
+        Date.now() - startedAt,
+    );
+    return res;
 }
 
 async function runToolBatch(
     calls: readonly AssembledToolCall[],
-    toolCtx: ToolExecutionContext,
-    messagesList: UnifiedMessage[],
-    breaker: CircuitBreakerTracker,
+    input: SingleTurnInput,
     finalText: string,
 ): Promise<LoopRunResult | null> {
-    for (const call of calls) {
-        const res = await executeToolCall(toolCtx, call);
+    for (let idx = 0; idx < calls.length; idx += 1) {
+        const call = calls[idx]!;
+        const res = await executeTrackedTool(call, input, idx);
         const argsHash = createHash("sha256").update(call.argumentsJson).digest("hex");
-        const decision = breaker.recordToolCall({
+        const decision = input.breaker.recordToolCall({
             toolName: call.name,
             canonicalArgsHash: argsHash,
             succeeded: res.ok,
         });
-        messagesList.push({
+        input.messagesList.push({
             role: "tool",
             content: [
                 { type: "tool_result", callId: call.id, name: call.name, content: res.output },
@@ -259,7 +257,7 @@ async function runToolBatch(
             };
         }
         if (decision.decision === "warn" && decision.reason) {
-            messagesList.push({
+            input.messagesList.push({
                 role: "user",
                 content: [{ type: "text", text: `Warning: ${decision.reason}` }],
             });
@@ -315,49 +313,60 @@ function compactMessagesInPlace(
     }
 }
 
+async function completeWithObservability(
+    input: SingleTurnInput,
+    onTextDelta?: (delta: string) => void,
+) {
+    const startedAt = Date.now();
+    try {
+        const completion = await input.gateway.complete({
+            purpose: input.purpose,
+            messages: input.messagesList,
+            tools: input.tools,
+            onTextDelta,
+        });
+        await recordModelRequestUsage(input.db, {
+            workspaceId: input.ctx.project.workspaceId,
+            projectId: input.ctx.project.id,
+            operationId: input.ctx.operation.id,
+            operationKind: input.ctx.operation.kind,
+            purpose: input.purpose,
+            provider: "deepseek",
+            endpointId: completion.endpointId,
+            modelName: completion.modelName,
+            status: "succeeded",
+            durationMs: Date.now() - startedAt,
+            usage: completion.usage,
+        });
+        return completion;
+    } catch (error) {
+        await recordModelRequestUsage(input.db, {
+            workspaceId: input.ctx.project.workspaceId,
+            projectId: input.ctx.project.id,
+            operationId: input.ctx.operation.id,
+            operationKind: input.ctx.operation.kind,
+            purpose: input.purpose,
+            provider: "deepseek",
+            endpointId: "unknown",
+            modelName: "unknown",
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            errorCode: error instanceof Error ? error.name : "MODEL_ERROR",
+        });
+        throw error;
+    }
+}
+
 async function executeSingleModelTurn(
     input: SingleTurnInput,
 ): Promise<{ done: boolean; result?: LoopRunResult; textDelta: string }> {
     compactMessagesInPlace(input.messagesList, input.contextWindow, input.compactionState);
-    const turnTitle =
-        input.mode === "plan"
-            ? `Planning step ${input.turn + 1}`
-            : `Building step ${input.turn + 1}`;
-    await emitUserLoopEvent(input.db, input.ctx, "step.updated", {
-        operationId: input.ctx.operation.publicId,
-        role: input.role,
-        stepId: `turn-${input.turn + 1}`,
-        title: turnTitle,
-        status: "running",
-    });
-    const completion = await input.gateway.complete({
-        purpose: input.purpose,
-        messages: input.messagesList,
-        tools: input.tools,
-    });
-    if (completion.text) {
-        await emitUserLoopEvent(input.db, input.ctx, "message.delta", {
-            conversationId: input.ctx.conversation.publicId,
-            messageId: input.streamMessageId,
-            deltaText: completion.text,
-        });
-    }
+    const deltaEmitter = createThrottledDeltaEmitter(input.db, input.ctx, input.streamMessageId);
+    const completion = await completeWithObservability(input, deltaEmitter.push);
+    await deltaEmitter.flush();
     appendAssistantCompletionMessage(input.messagesList, completion.text, completion.toolCalls);
     if (completion.toolCalls.length === 0) return { done: true, textDelta: completion.text };
-    await emitUserLoopEvent(input.db, input.ctx, "step.updated", {
-        operationId: input.ctx.operation.publicId,
-        role: input.role,
-        stepId: `tools-${input.turn + 1}`,
-        title: summarizeToolBatchAction(completion.toolCalls),
-        status: "running",
-    });
-    const early = await runToolBatch(
-        completion.toolCalls,
-        input.toolCtx,
-        input.messagesList,
-        input.breaker,
-        completion.text,
-    );
+    const early = await runToolBatch(completion.toolCalls, input, completion.text);
     return { done: early !== null, result: early ?? undefined, textDelta: completion.text };
 }
 
