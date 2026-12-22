@@ -277,6 +277,19 @@ export async function getCandidateFile(
     return readSourceFile(repoDir, ref, filePath);
 }
 
+async function diffAgainstEmpty(to: { repoDir: string; ref: string }) {
+    const entries = await listTreeWithSizes(to.repoDir, to.ref);
+    const files = entries.map((e) => ({ path: e.path, changeType: "added" as const, patch: null }));
+    return {
+        fromRef: "empty",
+        toRef: to.ref,
+        files,
+        addedCount: files.length,
+        modifiedCount: 0,
+        deletedCount: 0,
+    };
+}
+
 export async function getVersionDiff(
     db: DatabaseExecutor,
     dataRoot: string,
@@ -284,13 +297,17 @@ export async function getVersionDiff(
     projectPublicId: string,
     query: { fromVersionId?: string; toVersionId?: string; toCandidateId?: string },
 ) {
-    if (!query.fromVersionId || (!query.toVersionId && !query.toCandidateId)) {
+    if (!query.toVersionId && !query.toCandidateId) {
         throw new AppError({
             statusCode: 400,
             code: "VALIDATION_ERROR",
-            message: "fromVersionId and one of toVersionId/toCandidateId are required",
+            message: "One of toVersionId/toCandidateId is required",
         });
     }
+    const to = query.toCandidateId
+        ? await resolveCandidateRef(db, dataRoot, workspaceId, projectPublicId, query.toCandidateId)
+        : await resolveVersionRef(db, dataRoot, workspaceId, projectPublicId, query.toVersionId!);
+    if (!query.fromVersionId) return diffAgainstEmpty(to);
     const from = await resolveVersionRef(
         db,
         dataRoot,
@@ -298,9 +315,6 @@ export async function getVersionDiff(
         projectPublicId,
         query.fromVersionId,
     );
-    const to = query.toCandidateId
-        ? await resolveCandidateRef(db, dataRoot, workspaceId, projectPublicId, query.toCandidateId)
-        : await resolveVersionRef(db, dataRoot, workspaceId, projectPublicId, query.toVersionId!);
     const files =
         from.repoDir === to.repoDir
             ? await diffRefs(from.repoDir, from.ref, to.ref)
@@ -327,32 +341,58 @@ async function diffAcrossRepos(
     ]);
     const fromPaths = new Set(fromEntries.map((e) => e.path));
     const toPaths = new Set(toEntries.map((e) => e.path));
-    const files: { path: string; changeType: "added" | "modified" | "deleted"; patch: null }[] = [];
-    for (const path of toPaths) {
-        files.push({ path, changeType: fromPaths.has(path) ? "modified" : "added", patch: null });
-    }
-    for (const path of fromPaths) {
-        if (!toPaths.has(path)) {
-            files.push({ path, changeType: "deleted", patch: null });
-        }
-    }
-    return files;
+    return [
+        ...[...toPaths].map((p) => ({
+            path: p,
+            changeType: (fromPaths.has(p) ? "modified" : "added") as
+                | "added"
+                | "modified"
+                | "deleted",
+            patch: null,
+        })),
+        ...[...fromPaths]
+            .filter((p) => !toPaths.has(p))
+            .map((p) => ({ path: p, changeType: "deleted" as const, patch: null })),
+    ];
 }
 
-async function loadQualityForCandidate(
+export async function exportVersionZip(
     db: DatabaseExecutor,
-    candidateId: bigint,
-    projectId: bigint,
+    dataRoot: string,
+    workspaceId: bigint,
+    projectPublicId: string,
+    versionPublicId: string,
 ) {
+    const { project, ver, repoDir, ref } = await resolveVersionRef(
+        db,
+        dataRoot,
+        workspaceId,
+        projectPublicId,
+        versionPublicId,
+    );
+    const exported = await exportCleanProject({ repoDir, ref });
+    const safeName = project.name.replace(/[^\w\u4e00-\u9fff-]+/g, "-").slice(0, 40) || "project";
+    return {
+        zip: createZipArchive(exported.files),
+        filename: `${safeName}-v${ver.versionNumber.toString()}.zip`,
+        excludedPaths: exported.excludedPaths,
+        strippedPaths: exported.strippedPaths,
+    };
+}
+
+function mapOutcome(outcome: string): "passed" | "failed" | "inconclusive" | "not_executed" {
+    if (outcome === "passed" || outcome === "failed" || outcome === "inconclusive") return outcome;
+    return "not_executed";
+}
+
+async function loadQualityForCandidate(db: DatabaseExecutor, candidateId: bigint) {
     const [run] = await db
         .select()
         .from(verificationRuns)
         .where(eq(verificationRuns.candidateId, candidateId))
         .orderBy(desc(verificationRuns.id))
         .limit(1);
-    if (!run) {
-        return { run: null, items: [] };
-    }
+    if (!run) return { run: null, items: [] };
     const rows = await db
         .select({ result: verificationResults, criterion: acceptanceCriteria })
         .from(verificationResults)
@@ -362,21 +402,24 @@ async function loadQualityForCandidate(
         criterionId: criterion.publicId,
         description: criterion.description,
         severity: criterion.severity,
-        outcome:
-            result.outcome === "passed"
-                ? ("passed" as const)
-                : result.outcome === "failed"
-                  ? ("failed" as const)
-                  : result.outcome === "inconclusive"
-                    ? ("inconclusive" as const)
-                    : ("not_executed" as const),
+        outcome: mapOutcome(result.outcome),
         summary: result.summary,
         evidenceRefs: (result.evidenceRefs as string[] | null) ?? [],
         durationMs: result.durationMs === null ? null : Number(result.durationMs),
     }));
-    void projectId;
     return { run, items };
 }
+
+type QualityExecStatus = "queued" | "running" | "completed" | "errored" | "timed_out" | "cancelled";
+type QualityCandidateStatus =
+    | "created"
+    | "building"
+    | "verifying"
+    | "ready"
+    | "rejected"
+    | "superseded"
+    | "discarded"
+    | "committed";
 
 function summarizeQuality(
     candidate: typeof deliveryCandidates.$inferSelect | null,
@@ -387,14 +430,7 @@ function summarizeQuality(
     return {
         candidateId: candidate?.publicId ?? null,
         verificationRunId: run?.publicId ?? null,
-        executionStatus: (run?.executionStatus ?? null) as
-            | "queued"
-            | "running"
-            | "completed"
-            | "errored"
-            | "timed_out"
-            | "cancelled"
-            | null,
+        executionStatus: (run?.executionStatus ?? null) as QualityExecStatus | null,
         verdict: (run?.verdict ?? null) as "pending" | "passed" | "failed" | "inconclusive" | null,
         impactLevel: (candidate?.impactLevel ?? "unassessed") as
             | "unassessed"
@@ -402,16 +438,7 @@ function summarizeQuality(
             | "high"
             | "unknown",
         requiresConfirmation: candidate?.requiresConfirmation ?? false,
-        candidateStatus: (candidate?.status ?? null) as
-            | "created"
-            | "building"
-            | "verifying"
-            | "ready"
-            | "rejected"
-            | "superseded"
-            | "discarded"
-            | "committed"
-            | null,
+        candidateStatus: (candidate?.status ?? null) as QualityCandidateStatus | null,
         items,
         passedCount: count("passed"),
         failedCount: count("failed"),
@@ -440,7 +467,7 @@ export async function getCandidateQuality(
     if (!candidate) {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Candidate not found" });
     }
-    const { run, items } = await loadQualityForCandidate(db, candidate.id, project.id);
+    const { run, items } = await loadQualityForCandidate(db, candidate.id);
     return summarizeQuality(candidate, run, items);
 }
 
@@ -466,34 +493,7 @@ export async function getVersionQuality(
                 .orderBy(desc(deliveryCandidates.id))
                 .limit(1)
           : [];
-    if (!candidate) {
-        return summarizeQuality(null, null, []);
-    }
-    const { run, items } = await loadQualityForCandidate(db, candidate.id, project.id);
+    if (!candidate) return summarizeQuality(null, null, []);
+    const { run, items } = await loadQualityForCandidate(db, candidate.id);
     return summarizeQuality(candidate, run, items);
-}
-
-export async function exportVersionZip(
-    db: DatabaseExecutor,
-    dataRoot: string,
-    workspaceId: bigint,
-    projectPublicId: string,
-    versionPublicId: string,
-) {
-    const { project, ver, repoDir, ref } = await resolveVersionRef(
-        db,
-        dataRoot,
-        workspaceId,
-        projectPublicId,
-        versionPublicId,
-    );
-    const exported = await exportCleanProject({ repoDir, ref });
-    const zip = createZipArchive(exported.files);
-    const safeName = project.name.replace(/[^\w\u4e00-\u9fff-]+/g, "-").slice(0, 40) || "project";
-    return {
-        zip,
-        filename: `${safeName}-v${ver.versionNumber.toString()}.zip`,
-        excludedPaths: exported.excludedPaths,
-        strippedPaths: exported.strippedPaths,
-    };
 }

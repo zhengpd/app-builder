@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 
 const DEV_SECRET_PREFIX = "dev-only-";
@@ -47,7 +49,7 @@ const backendEnvSchema = z.object({
     AB_SANDBOX_PROVIDER: z.enum(["opensandbox", "local-docker"]).default("local-docker"),
     AB_OPENSANDBOX_URL: z.string().url().default("http://127.0.0.1:8080"),
     AB_OPENSANDBOX_TOKEN: z.string().default(""),
-    AB_SANDBOX_IMAGE: z.string().min(1).default("node:22-bookworm-slim"),
+    AB_SANDBOX_IMAGE: z.string().min(1).default("app-builder/sandbox-base:v1"),
     AB_RATE_LIMIT_SUBMIT_PER_MIN: z.coerce.number().int().min(1).default(10),
     AB_RATE_LIMIT_IP_PER_HOUR: z.coerce.number().int().min(1).default(60),
     AB_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).default(4),
@@ -84,9 +86,36 @@ function assertProductionSecurity(parsed: BackendEnv, source: NodeJS.ProcessEnv)
     }
 }
 
+function readDevDotEnvOverrides(): Record<string, string> {
+    const candidates = [
+        path.resolve(process.cwd(), ".env"),
+        path.resolve(process.cwd(), "../../.env"),
+    ];
+    const envFile = candidates.find((p) => existsSync(p));
+    if (!envFile) return {};
+    const overrides: Record<string, string> = {};
+    for (const rawLine of readFileSync(envFile, "utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eqIdx = line.indexOf("=");
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        const val = line
+            .slice(eqIdx + 1)
+            .trim()
+            .replace(/^["']|["']$/g, "");
+        if (key) overrides[key] = val;
+    }
+    return overrides;
+}
+
 export function loadBackendEnv(source: NodeJS.ProcessEnv = process.env): BackendEnv {
-    const parsed = backendEnvSchema.parse(source);
-    assertProductionSecurity(parsed, source);
+    const effective =
+        source === process.env && (source.NODE_ENV ?? "development") === "development"
+            ? { ...source, ...readDevDotEnvOverrides() }
+            : source;
+    const parsed = backendEnvSchema.parse(effective);
+    assertProductionSecurity(parsed, effective);
     const uniqueSecrets = new Set(SECRET_KEYS.map((key) => parsed[key]));
     if (uniqueSecrets.size < SECRET_KEYS.length) {
         throw new Error(

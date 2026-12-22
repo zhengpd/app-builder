@@ -252,13 +252,14 @@ export function DeliveryResultCard({
 }) {
     const { t } = useI18n();
     const versionNumber = readNum(message.metadata.versionNumber);
+    const cleanedContent = message.content.replace(/\n*Version v\d+ is now ready\.?$/i, "").trim();
     return (
         <Card className="space-y-2 border-emerald-200 p-3" data-testid="delivery-result-card">
             <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold">{t.workspace.successCardTitle}</span>
                 {versionNumber ? <Badge tone="success">V{versionNumber}</Badge> : null}
             </div>
-            <MarkdownContent content={message.content} />
+            <MarkdownContent content={cleanedContent || message.content} />
             <DeliveryStats meta={message.metadata} />
             <DeliveryActionLinks actions={actions} />
         </Card>

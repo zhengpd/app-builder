@@ -36,5 +36,12 @@
     "codeEmptyBody": "Once a version is built, the read-only source file tree will appear here.",
     "changesEmptyTitle": "No version changes yet",
     "changesEmptyBody": "Once a version is built, file-level diffs will appear here.",
-    "qualityEmptyBody": "After a build runs verification, the quality report will appear here."
+    "qualityEmptyBody": "After a build runs verification, the quality report will appear here.",
+    "qualityImpactLow": "Low risk",
+    "qualityImpactHigh": "High risk",
+    "qualityImpactUnassessed": "Unassessed",
+    "qualityImpactUnknown": "Unknown",
+    "qualitySeverityBlocking": "Blocking",
+    "qualitySeverityWarning": "Warning",
+    "qualitySeverityInfo": "Info"
 }

@@ -269,7 +269,7 @@ async function finalizeCommittedCandidate(
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         type: "delivery_result",
-        content: `${summary}\n\nVersion v${committed.versionNumber} is now ready.`,
+        content: summary,
         metadata: { versionId: committed.versionId, versionNumber: committed.versionNumber },
     });
 }

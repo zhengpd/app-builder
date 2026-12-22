@@ -183,11 +183,13 @@ async function handleExchangeRoute(
         runtimeGeneration: record.previewRuntimeGeneration,
         exp: Date.now() + PREVIEW_COOKIE_TTL_MS,
     });
-    const secureFlag = deps.env.NODE_ENV === "production" ? "; Secure" : "";
-    reply.header(
-        "Set-Cookie",
-        `${PREVIEW_COOKIE_NAME}=${signedCookie}; Path=/; HttpOnly; SameSite=Lax${secureFlag}`,
-    );
+    const usePartitionedCrossSite =
+        deps.env.NODE_ENV === "production" ||
+        deps.env.AB_PREVIEW_BASE_DOMAIN.toLowerCase() === "localhost";
+    const cookieAttrs = usePartitionedCrossSite
+        ? "Path=/; HttpOnly; SameSite=None; Secure; Partitioned"
+        : "Path=/; HttpOnly; SameSite=Lax";
+    reply.header("Set-Cookie", `${PREVIEW_COOKIE_NAME}=${signedCookie}; ${cookieAttrs}`);
     reply.redirect("/", 302);
 }
 

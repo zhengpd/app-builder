@@ -136,10 +136,10 @@ export function PhaseProgressBar(props: {
             <div className="grid grid-cols-5 gap-1.5" aria-label={t.workspace.conversationTitle}>
                 {PRIMARY_PHASES.map((item, idx) => {
                     const color =
-                        idx === activeIdx
-                            ? `${isRepairing ? "bg-[var(--warning)]" : "bg-[var(--accent)]"} ${isRunning ? "animate-pulse" : ""}`
-                            : idx < activeIdx
-                              ? "bg-[var(--success)]"
+                        status === "succeeded" || idx < activeIdx
+                            ? "bg-[var(--success)]"
+                            : idx === activeIdx
+                              ? `${isRepairing ? "bg-[var(--warning)]" : "bg-[var(--accent)]"} ${isRunning ? "animate-pulse" : ""}`
                               : "bg-[var(--border-default)]";
                     return (
                         <div key={item} className={`h-1 rounded-full transition-colors ${color}`} />

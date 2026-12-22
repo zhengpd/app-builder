@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { nanoid } from "nanoid";
+import {
+    dockerGetEndpointUrl,
+    dockerWriteFiles,
+    parseUidGid,
+    SANDBOX_KEEPALIVE_CMD,
+} from "./docker-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -121,19 +127,6 @@ export function resolveSandboxQuota(
     };
 }
 
-const BUILD_SANDBOX_KEEPALIVE_CMD = [
-    "sh",
-    "-c",
-    "trap 'exit 0' TERM INT; while true; do sleep 60; done",
-] as const;
-
-function parseUidGid(userSpec: string): { uid: string; gid: string } {
-    const [rawUid, rawGid] = userSpec.split(":");
-    const uid = /^\d+$/.test(rawUid ?? "") ? rawUid! : "1000";
-    const gid = /^\d+$/.test(rawGid ?? "") ? rawGid! : uid;
-    return { uid, gid };
-}
-
 function appendMountsAndLabels(
     args: string[],
     spec: SandboxProvisionSpec,
@@ -142,7 +135,7 @@ function appendMountsAndLabels(
 ): void {
     if (spec.workingDir) {
         const hasWorkingDirMount = mounts.some((m) => m.containerPath === spec.workingDir);
-        if (spec.kind === "build" && !hasWorkingDirMount) {
+        if ((spec.kind === "build" || spec.kind === "preview") && !hasWorkingDirMount) {
             const { uid, gid } = parseUidGid(userSpec);
             args.push(
                 "--tmpfs",
@@ -190,6 +183,9 @@ export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
         "--pids-limit",
         String(quota.pidsLimit),
     ];
+    if (spec.kind === "preview" && networkMode !== "none") {
+        args.push("-p", "127.0.0.1::3000");
+    }
     if (quota.tmpfsMb) {
         args.push("--tmpfs", `/tmp:rw,noexec,nosuid,size=${quota.tmpfsMb}m`);
     }
@@ -197,8 +193,8 @@ export function buildDockerRunArgs(spec: SandboxProvisionSpec): string[] {
     args.push(spec.image);
     if (spec.command && spec.command.length > 0) {
         args.push(...spec.command);
-    } else if (spec.kind === "build") {
-        args.push(...BUILD_SANDBOX_KEEPALIVE_CMD);
+    } else if (spec.kind === "build" || spec.kind === "preview") {
+        args.push(...SANDBOX_KEEPALIVE_CMD);
     }
     return args;
 }
@@ -234,9 +230,8 @@ export class LocalDockerSandboxProvider implements SandboxProvider {
     ): Promise<SandboxExecResult> {
         const startedAt = Date.now();
         const args = ["exec"];
-        if (options?.cwd) {
-            args.push("-w", options.cwd);
-        }
+        if (options?.background) args.push("-d");
+        if (options?.cwd) args.push("-w", options.cwd);
         for (const [key, value] of Object.entries(options?.env ?? {})) {
             args.push("-e", `${key}=${value}`);
         }
@@ -290,6 +285,13 @@ export class LocalDockerSandboxProvider implements SandboxProvider {
                 detail: error instanceof Error ? error.message : String(error),
             };
         }
+    }
+    async writeFiles(instanceId: string, files: readonly SandboxFileEntry[]): Promise<void> {
+        await dockerWriteFiles(this.dockerBin, instanceId, files);
+    }
+
+    async getEndpointUrl(instanceId: string, port: number): Promise<string> {
+        return dockerGetEndpointUrl(this.dockerBin, instanceId, port);
     }
 }
 

@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ExternalLink, Monitor, RefreshCw, Smartphone, Tablet } from "lucide-react";
+import {
+    AlertCircle,
+    AppWindow,
+    ExternalLink,
+    Loader2,
+    Monitor,
+    RefreshCw,
+    Smartphone,
+    Tablet,
+} from "lucide-react";
 import { projectRequirementsResponseSchema } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
@@ -155,49 +164,55 @@ function PreviewToolbar({
     );
 }
 
-function LivePreviewStatus({
-    status,
-    refresh,
-    projectId,
-    version,
-}: {
+function LivePreviewStatus(props: {
     status: ReturnType<typeof usePreviewSession>["status"];
     refresh: () => void;
     projectId: string;
     version: VersionRef;
 }) {
+    const { status, refresh, projectId, version } = props;
     const { t } = useI18n();
-    if (status === "sleeping")
+    if (status === "sleeping" || status === "starting" || status === "expired") {
+        const label =
+            status === "sleeping"
+                ? t.preview.stateSleepingTitle
+                : status === "starting"
+                  ? t.preview.stateStartingTitle
+                  : t.preview.stateExpiredTitle;
+        const tone =
+            status === "expired"
+                ? "border-amber-200/80 bg-amber-50/60 text-amber-900"
+                : "border-[var(--border-default)] bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)]";
         return (
-            <p role="status" className="p-2 text-sm">
-                {t.preview.stateSleepingTitle}
-            </p>
+            <div
+                role="status"
+                className={`flex items-center gap-2 border-b px-4 py-2 text-xs ${tone}`}
+            >
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                <span>{label}</span>
+            </div>
         );
-    if (status === "starting")
-        return (
-            <p role="status" className="p-2 text-sm">
-                {t.preview.stateStartingTitle}
-            </p>
-        );
-    if (status === "expired")
-        return (
-            <p role="status" className="p-2 text-sm">
-                {t.preview.stateExpiredTitle}
-            </p>
-        );
-    if (status === "failed" || status === "revoked")
-        return (
-            <div role="alert" className="flex flex-wrap gap-2 p-2 text-sm">
-                <p>{t.preview.stateFailedTitle}</p>
-                <Button variant="secondary" onClick={refresh}>
+    }
+    if (status !== "failed" && status !== "revoked") return null;
+    return (
+        <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-red-200/80 bg-red-50/50 px-4 py-2 text-xs"
+        >
+            <span className="flex items-center gap-1.5 text-[var(--danger)]">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{t.preview.stateFailedTitle}</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+                <Button size="xs" variant="secondary" onClick={refresh}>
                     {t.preview.failedRetryButton}
                 </Button>
                 {version.kind === "version" ? (
                     <ExportVersionButton projectId={projectId} versionId={version.id} />
                 ) : null}
             </div>
-        );
-    return null;
+        </div>
+    );
 }
 
 function useExpiredPreviewRefresh(preview: ReturnType<typeof usePreviewSession>) {

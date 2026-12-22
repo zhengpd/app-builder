@@ -107,6 +107,7 @@ function ReferenceToolbar({
             ) : null}
             {props.candidateId && props.currentVersionId ? (
                 <Button
+                    size="xs"
                     variant="secondary"
                     onClick={() =>
                         selection.setShowCandidate(selection.version.kind !== "candidate")

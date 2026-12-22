@@ -238,20 +238,27 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
 
     private async wakeupOrReuse(record: ResolvedPreviewRecord): Promise<string> {
         const reused = await this.tryReuseActiveSandbox(record);
-        if (reused) {
-            return reused;
+        if (!reused) return this.provisionAndStartSandbox(record);
+        if (record.status !== "ready") {
+            const now = new Date();
+            await this.db
+                .update(projectPreviews)
+                .set({
+                    sandboxId: record.activeSandboxId,
+                    status: "ready",
+                    lastAccessedAt: now,
+                    updatedAt: now,
+                })
+                .where(eq(projectPreviews.id, record.previewRowId));
+            this.cache.delete(record.subdomainLabel.toLowerCase());
         }
-        return this.provisionAndStartSandbox(record);
+        return reused;
     }
 
     private async tryReuseActiveSandbox(record: ResolvedPreviewRecord): Promise<string | null> {
-        if (!record.activeSandboxExternalId || !this.sandboxProvider.getEndpointUrl) {
-            return null;
-        }
+        if (!record.activeSandboxExternalId || !this.sandboxProvider.getEndpointUrl) return null;
         const health = await this.sandboxProvider.healthCheck(record.activeSandboxExternalId);
-        if (!health.ok) {
-            return null;
-        }
+        if (!health.ok) return null;
         return this.sandboxProvider.getEndpointUrl(
             record.activeSandboxExternalId,
             PREVIEW_INTERNAL_PORT,
@@ -287,6 +294,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             name: `ab-preview-${record.subdomainLabel}-${nanoid(6).toLowerCase()}`,
             kind: "preview",
             image: this.env.AB_SANDBOX_IMAGE,
+            networkMode: "bridge",
             mounts: [{ hostPath: hostDataDir, containerPath: "/data", readOnly: false }],
             workingDir: "/workspace",
             labels: {

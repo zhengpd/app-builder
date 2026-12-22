@@ -105,9 +105,16 @@ export async function prepareSandboxWorkspace(
     const linkCmd = [
         "sh",
         "-c",
-        `if [ -d /opt/ab-template/node_modules ] && [ ! -e "${root}/node_modules" ]; then ln -s /opt/ab-template/node_modules "${root}/node_modules"; fi`,
+        `if [ -d /opt/ab-template/node_modules ]; then if [ ! -e "${root}/node_modules" ]; then ln -s /opt/ab-template/node_modules "${root}/node_modules"; fi; else echo "MISSING_TEMPLATE_NODE_MODULES" >&2; exit 2; fi`,
     ];
-    await provider.exec(sandboxId, linkCmd, { cwd: root, timeoutMs: 15_000 });
+    const linkRes = await provider.exec(sandboxId, linkCmd, { cwd: root, timeoutMs: 15_000 });
+    if (linkRes.exitCode !== 0) {
+        throw new Error(
+            linkRes.stderr.includes("MISSING_TEMPLATE_NODE_MODULES")
+                ? "Sandbox image is missing /opt/ab-template/node_modules. Build app-builder/sandbox-base:v1 from infra/Dockerfile.sandbox-base and set AB_SANDBOX_IMAGE=app-builder/sandbox-base:v1."
+                : `Failed to link template node_modules: ${linkRes.stderr || linkRes.stdout}`,
+        );
+    }
 }
 
 function stripSqlComments(sqlText: string): string {
@@ -212,7 +219,8 @@ async function verifyMigrationsInSandbox(
         cwd: root,
         timeoutMs: 60_000,
     });
-    const logs = [buildLogs, res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+    const migLogs = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+    const logs = [buildLogs, migLogs].filter(Boolean).join("\n").trim();
     if (res.exitCode !== 0) {
         return {
             ok: false,
@@ -220,7 +228,7 @@ async function verifyMigrationsInSandbox(
             healthOk: false,
             migrationChecked: true,
             migrationCompatible: false,
-            errorSummary: logs.slice(-2000) || `Migration failed with exit code ${res.exitCode}`,
+            errorSummary: migLogs.slice(-2000) || `Migration failed with exit code ${res.exitCode}`,
         };
     }
     return null;

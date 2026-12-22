@@ -63,7 +63,7 @@ export function Tabs<T extends string>({
                     onClick={() => onSelect(item.id)}
                     onKeyDown={(event) => onKeyDown(event, index)}
                     className={cn(
-                        "relative h-10 border-b-2 px-3 text-[13px] font-medium transition-colors cursor-pointer",
+                        "relative h-10 border-b-2 px-3 text-[13px] font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/40",
                         active === item.id
                             ? "border-[var(--accent)] text-[var(--text-primary)]"
                             : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]",

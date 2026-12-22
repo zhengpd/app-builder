@@ -207,7 +207,7 @@ function buildTsConfigJson(): string {
     return JSON.stringify(
         {
             compilerOptions: {
-                target: "ES2023",
+                target: "ES2022",
                 module: "ESNext",
                 moduleResolution: "Bundler",
                 strict: true,
@@ -268,7 +268,7 @@ function buildCoreTemplateFiles(options: FullstackTemplateOptions): GeneratedTem
             path: "drizzle.config.ts",
             content:
                 'import { defineConfig } from "drizzle-kit";\n' +
-                'export default defineConfig({ dialect: "sqlite", schema: "./src/database/schema/*.ts", out: "./src/database/migrations" });\n',
+                'export default defineConfig({ dialect: "sqlite", schema: "./src/database/schema/*.ts", out: "./src/database/migrations", dbCredentials: { url: process.env.DATABASE_URL ?? "file:/data/app.db" } });\n',
             locked: true,
         },
         { path: "vite.config.ts", content: TEMPLATE_VITE_CONFIG_SOURCE, locked: true },
