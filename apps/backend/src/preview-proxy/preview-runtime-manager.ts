@@ -7,9 +7,12 @@ import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
     applicationEnvironments,
+    demoSessions,
     projectPreviews,
     projectRepositories,
+    projectShares,
     projectVersions,
+    projects,
     sandboxes,
 } from "../infrastructure/db/schema/index.js";
 import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
@@ -30,6 +33,7 @@ export interface ResolvedPreviewRecord {
     readonly previewRowId: bigint;
     readonly previewId: string;
     readonly projectId: bigint;
+    readonly projectPublicId?: string;
     readonly environmentId: bigint;
     readonly envPublicId: string;
     readonly subdomainLabel: string;
@@ -46,6 +50,9 @@ export interface ResolvedPreviewRecord {
     readonly activeSandboxExternalId: string | null;
     readonly activeDataGenerationId: bigint | null;
     readonly accessExpiresAt: Date | null;
+    readonly shareRevokedAt?: Date | null;
+    readonly shareExpiresAt?: Date | null;
+    readonly demoSessionStatus?: string | null;
 }
 
 export interface PreviewRuntimeManagerOptions {
@@ -61,6 +68,8 @@ export interface PreviewRuntimeManagerOptions {
 export interface PreviewRuntimeResolver {
     resolvePreviewBySubdomain(subdomainLabel: string): Promise<ResolvedPreviewRecord | null>;
     ensureRunningEndpoint(record: ResolvedPreviewRecord): Promise<string>;
+    invalidateSubdomain?(subdomainLabel: string): void;
+    invalidateProject?(projectPublicId: string): void;
 }
 
 interface CacheEntry {
@@ -113,6 +122,18 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         this.healthPollIntervalMs = options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     }
 
+    invalidateSubdomain(subdomainLabel: string): void {
+        this.cache.delete(subdomainLabel.toLowerCase());
+    }
+
+    invalidateProject(projectPublicId: string): void {
+        for (const [key, entry] of this.cache.entries()) {
+            if (entry.value === null || entry.value.projectPublicId === projectPublicId) {
+                this.cache.delete(key);
+            }
+        }
+    }
+
     async resolvePreviewBySubdomain(subdomainLabel: string): Promise<ResolvedPreviewRecord | null> {
         const key = subdomainLabel.toLowerCase();
         const cached = this.cache.get(key);
@@ -142,12 +163,16 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         const [row] = await this.db
             .select({
                 preview: projectPreviews,
+                project: projects,
                 envRow: applicationEnvironments,
                 version: projectVersions,
                 repo: projectRepositories,
                 sandbox: sandboxes,
+                demoSession: demoSessions,
+                share: projectShares,
             })
             .from(projectPreviews)
+            .innerJoin(projects, eq(projectPreviews.projectId, projects.id))
             .innerJoin(
                 applicationEnvironments,
                 eq(projectPreviews.environmentId, applicationEnvironments.id),
@@ -158,6 +183,8 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             )
             .leftJoin(projectVersions, eq(projectPreviews.versionId, projectVersions.id))
             .leftJoin(sandboxes, eq(applicationEnvironments.activeSandboxId, sandboxes.id))
+            .leftJoin(demoSessions, eq(demoSessions.environmentId, projectPreviews.environmentId))
+            .leftJoin(projectShares, eq(demoSessions.shareId, projectShares.id))
             .where(eq(projectPreviews.subdomainLabel, subdomainLabel))
             .limit(1);
         if (!row) {
@@ -168,10 +195,13 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
 
     private async mapResolvedPreviewRow(row: {
         preview: typeof projectPreviews.$inferSelect;
+        project: typeof projects.$inferSelect;
         envRow: typeof applicationEnvironments.$inferSelect;
         version: typeof projectVersions.$inferSelect | null;
         repo: typeof projectRepositories.$inferSelect;
         sandbox: typeof sandboxes.$inferSelect | null;
+        demoSession: typeof demoSessions.$inferSelect | null;
+        share: typeof projectShares.$inferSelect | null;
     }): Promise<ResolvedPreviewRecord> {
         const envActiveVersionId = await resolveActiveVersionPublicId(
             this.db,
@@ -183,6 +213,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             previewRowId: row.preview.id,
             previewId: row.preview.publicId,
             projectId: row.preview.projectId,
+            projectPublicId: row.project.publicId,
             environmentId: row.envRow.id,
             envPublicId: row.envRow.publicId,
             subdomainLabel: row.preview.subdomainLabel,
@@ -199,6 +230,9 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             activeSandboxExternalId: row.sandbox?.externalInstanceId ?? null,
             activeDataGenerationId: row.envRow.activeDataGenerationId,
             accessExpiresAt: row.preview.accessExpiresAt,
+            shareRevokedAt: row.share?.revokedAt ?? null,
+            shareExpiresAt: row.share?.expiresAt ?? null,
+            demoSessionStatus: row.demoSession?.status ?? null,
         };
     }
 
@@ -224,6 +258,20 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         );
     }
 
+    private resolveHostDataDir(record: ResolvedPreviewRecord): string {
+        if (record.kind === "share_demo") {
+            return path.resolve(
+                this.env.AB_DATA_ROOT,
+                "app-envs",
+                record.envPublicId,
+                "demo",
+                record.previewId,
+            );
+        }
+        const genKey = `gen-${(record.activeDataGenerationId ?? BigInt(record.envRuntimeGeneration)).toString()}`;
+        return path.resolve(this.env.AB_DATA_ROOT, "app-envs", record.envPublicId, "gens", genKey);
+    }
+
     private async provisionAndStartSandbox(record: ResolvedPreviewRecord): Promise<string> {
         if (!this.sandboxProvider.getEndpointUrl) {
             throw new Error("SandboxProvider does not support getEndpointUrl");
@@ -231,15 +279,9 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         const repoDir = resolveRepoDir(this.env.AB_DATA_ROOT, record.repositoryKey);
         const ref = record.commitOid ?? record.gitRef ?? "refs/heads/main";
         const exported = await exportCleanProject({ repoDir, ref });
-        const genKey = `gen-${(record.activeDataGenerationId ?? BigInt(record.envRuntimeGeneration)).toString()}`;
-        const hostDataDir = path.resolve(
-            this.env.AB_DATA_ROOT,
-            "app-envs",
-            record.envPublicId,
-            "gens",
-            genKey,
-        );
+        const hostDataDir = this.resolveHostDataDir(record);
         await mkdir(hostDataDir, { recursive: true });
+        const appMode = record.kind === "share_demo" ? "preview_share_demo" : "preview_owner";
 
         const instance = await this.sandboxProvider.provision({
             name: `ab-preview-${record.subdomainLabel}-${nanoid(6).toLowerCase()}`,
@@ -254,12 +296,15 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         });
 
         try {
-            await this.prepareAndLaunchRuntime(instance.id, exported.files);
+            await this.prepareAndLaunchRuntime(instance.id, exported.files, appMode);
             const endpointUrl = await this.sandboxProvider.getEndpointUrl(
                 instance.id,
                 PREVIEW_INTERNAL_PORT,
             );
             await this.pollHealthEndpoint(endpointUrl);
+            if (record.kind === "share_demo") {
+                await this.triggerShareDemoEnter(endpointUrl);
+            }
             await this.persistRunningSandbox(record, instance.provider, instance.id);
             this.cache.delete(record.subdomainLabel.toLowerCase());
             return endpointUrl;
@@ -277,6 +322,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
     private async prepareAndLaunchRuntime(
         instanceId: string,
         files: Readonly<Record<string, string>>,
+        appMode: "preview_owner" | "preview_share_demo",
     ): Promise<void> {
         if (this.sandboxProvider.writeFiles) {
             const entries: SandboxFileEntry[] = Object.entries(files).map(([relPath, content]) => ({
@@ -308,9 +354,24 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
                 PORT: String(PREVIEW_INTERNAL_PORT),
                 HOST: "0.0.0.0",
                 APP_DATA_DIR: "/data",
-                APP_MODE: "preview_owner",
+                APP_MODE: appMode,
             },
         });
+    }
+
+    private async triggerShareDemoEnter(endpointUrl: string): Promise<void> {
+        const demoEnterUrl = `${endpointUrl.replace(/\/+$/, "")}/__ab/internal/demo-enter`;
+        try {
+            const res = await this.fetchImpl(demoEnterUrl, { method: "POST" });
+            if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
+                this.logger.warn(
+                    { status: res.status, url: demoEnterUrl },
+                    "preview_share_demo_enter_unexpected_status",
+                );
+            }
+        } catch (error) {
+            this.logger.warn({ err: error, url: demoEnterUrl }, "preview_share_demo_enter_failed");
+        }
     }
 
     private async pollHealthEndpoint(endpointUrl: string): Promise<void> {
@@ -354,7 +415,8 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
                 imageDigest: this.env.AB_SANDBOX_IMAGE,
                 resourceLimits: resolveSandboxQuota("preview"),
                 status: "running",
-                mountedDataGenerationId: record.activeDataGenerationId,
+                mountedDataGenerationId:
+                    record.kind === "share_demo" ? null : record.activeDataGenerationId,
                 mountMode: "read_write",
                 runtimeGeneration: BigInt(record.envRuntimeGeneration),
             })

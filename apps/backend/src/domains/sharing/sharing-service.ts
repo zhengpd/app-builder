@@ -1,14 +1,18 @@
-import { and, desc, eq, isNull, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { ShareExpiryPreset } from "@app-builder/contracts";
+import type { BackendEnv } from "../../config/env.js";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     applicationEnvironments,
     auditEvents,
     demoSessions,
+    projectBuilds,
+    projectPreviews,
     projectRemixGrants,
     projectShares,
+    projectVersions,
     projects,
 } from "../../infrastructure/db/schema/index.js";
 import {
@@ -18,16 +22,9 @@ import {
     generateOpaqueToken,
     sha256Hex,
 } from "../../infrastructure/crypto.js";
+import { signPreviewTicket } from "../../preview-proxy/preview-ticket.js";
+import { buildPreviewOriginUrl } from "../previews/preview-service.js";
 import { AppError } from "../errors.js";
-
-export interface CreateShareInput {
-    workspaceId: bigint;
-    userId: bigint;
-    projectPublicId: string;
-    expiresIn: ShareExpiryPreset;
-    shareSecret: string;
-    appOrigin: string;
-}
 
 export interface GetShareInput {
     workspaceId: bigint;
@@ -37,6 +34,10 @@ export interface GetShareInput {
     appOrigin: string;
 }
 
+export interface CreateShareInput extends GetShareInput {
+    expiresIn: ShareExpiryPreset;
+}
+
 const EXPIRY_MS: Record<ShareExpiryPreset, number | null> = {
     "1d": 24 * 60 * 60 * 1000,
     "7d": 7 * 24 * 60 * 60 * 1000,
@@ -44,8 +45,59 @@ const EXPIRY_MS: Record<ShareExpiryPreset, number | null> = {
     never: null,
 };
 
-function shareKey(secret: string): Buffer {
-    return deriveHkdfKey(secret, "ab-share-credential-v1", "share-aead");
+const shareKey = (secret: string) => deriveHkdfKey(secret, "ab-share-credential-v1", "share-aead");
+const projectNotFound = () =>
+    new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
+
+async function findOwnedProject(
+    dbOrTx: AppDatabase | DatabaseTransaction,
+    workspaceId: bigint,
+    projectPublicId: string,
+    lock = false,
+) {
+    const base = dbOrTx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)));
+    const [project] = await (lock ? base.for("update") : base.limit(1));
+    if (!project) throw projectNotFound();
+    return project;
+}
+
+async function recordShareAudit(
+    dbOrTx: AppDatabase | DatabaseTransaction,
+    entry: {
+        workspaceId: bigint;
+        projectId: bigint;
+        actorUserId: bigint;
+        action: string;
+        targetType: string;
+        targetRef: string;
+    },
+): Promise<void> {
+    await dbOrTx.insert(auditEvents).values({
+        publicId: nanoid(21),
+        ...entry,
+        outcome: "succeeded",
+        metadata: {},
+    });
+}
+
+async function revokeShareDemoPreviews(
+    tx: DatabaseTransaction,
+    scope: ReturnType<typeof eq>,
+    now: Date,
+) {
+    await tx
+        .update(projectPreviews)
+        .set({ status: "revoked", updatedAt: now })
+        .where(
+            and(
+                scope,
+                eq(projectPreviews.kind, "share_demo"),
+                ne(projectPreviews.status, "revoked"),
+            ),
+        );
 }
 
 async function revokeExistingShareInTx(
@@ -64,39 +116,7 @@ async function revokeExistingShareInTx(
         .where(
             and(eq(projectRemixGrants.projectId, projectId), isNull(projectRemixGrants.revokedAt)),
         );
-}
-
-async function insertShareAndAudit(
-    tx: DatabaseTransaction,
-    projectId: bigint,
-    input: CreateShareInput,
-    plainToken: string,
-    expiresAt: Date | null,
-) {
-    const [share] = await tx
-        .insert(projectShares)
-        .values({
-            publicId: nanoid(21),
-            projectId,
-            createdByUserId: input.userId,
-            tokenHash: sha256Hex(plainToken),
-            encryptedToken: encryptAead(plainToken, shareKey(input.shareSecret)),
-            keyVersion: "v1",
-            expiresAt,
-        })
-        .returning();
-    await tx.insert(auditEvents).values({
-        publicId: nanoid(21),
-        workspaceId: input.workspaceId,
-        projectId,
-        actorUserId: input.userId,
-        action: "share_created",
-        targetType: "project_share",
-        targetRef: share!.publicId,
-        outcome: "succeeded",
-        metadata: {},
-    });
-    return share!.publicId;
+    await revokeShareDemoPreviews(tx, eq(projectPreviews.projectId, projectId), now);
 }
 
 export async function createOrRotateShare(db: AppDatabase, input: CreateShareInput) {
@@ -106,25 +126,30 @@ export async function createOrRotateShare(db: AppDatabase, input: CreateShareInp
     const plainToken = generateOpaqueToken(24);
 
     const shareId = await db.transaction(async (tx) => {
-        const [project] = await tx
-            .select()
-            .from(projects)
-            .where(
-                and(
-                    eq(projects.publicId, input.projectPublicId),
-                    eq(projects.workspaceId, input.workspaceId),
-                ),
-            )
-            .for("update");
-        if (!project || project.status !== "active") {
-            throw new AppError({
-                statusCode: 404,
-                code: "NOT_FOUND",
-                message: "Project not found",
-            });
-        }
+        const project = await findOwnedProject(tx, input.workspaceId, input.projectPublicId, true);
+        if (project.status !== "active") throw projectNotFound();
         await revokeExistingShareInTx(tx, project.id, "regenerated", now);
-        return insertShareAndAudit(tx, project.id, input, plainToken, expiresAt);
+        const [share] = await tx
+            .insert(projectShares)
+            .values({
+                publicId: nanoid(21),
+                projectId: project.id,
+                createdByUserId: input.userId,
+                tokenHash: sha256Hex(plainToken),
+                encryptedToken: encryptAead(plainToken, shareKey(input.shareSecret)),
+                keyVersion: "v1",
+                expiresAt,
+            })
+            .returning({ publicId: projectShares.publicId });
+        await recordShareAudit(tx, {
+            workspaceId: input.workspaceId,
+            projectId: project.id,
+            actorUserId: input.userId,
+            action: "share_created",
+            targetType: "project_share",
+            targetRef: share!.publicId,
+        });
+        return share!.publicId;
     });
 
     return {
@@ -138,19 +163,7 @@ export async function createOrRotateShare(db: AppDatabase, input: CreateShareInp
 }
 
 export async function getActiveShareForOwner(db: AppDatabase, input: GetShareInput) {
-    const [project] = await db
-        .select()
-        .from(projects)
-        .where(
-            and(
-                eq(projects.publicId, input.projectPublicId),
-                eq(projects.workspaceId, input.workspaceId),
-            ),
-        )
-        .limit(1);
-    if (!project) {
-        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
-    }
+    const project = await findOwnedProject(db, input.workspaceId, input.projectPublicId);
     const [share] = await db
         .select()
         .from(projectShares)
@@ -160,16 +173,13 @@ export async function getActiveShareForOwner(db: AppDatabase, input: GetShareInp
         return null;
     }
     const plainToken = decryptAead(share.encryptedToken, shareKey(input.shareSecret));
-    await db.insert(auditEvents).values({
-        publicId: nanoid(21),
+    await recordShareAudit(db, {
         workspaceId: input.workspaceId,
         projectId: project.id,
         actorUserId: input.userId,
         action: "share_link_copied",
         targetType: "project_share",
         targetRef: share.publicId,
-        outcome: "succeeded",
-        metadata: {},
     });
     return {
         shareId: share.publicId,
@@ -188,38 +198,32 @@ export async function revokeProjectShare(
 ): Promise<void> {
     const now = new Date();
     await db.transaction(async (tx) => {
-        const [project] = await tx
-            .select()
-            .from(projects)
-            .where(
-                and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)),
-            )
-            .for("update");
-        if (!project) {
-            throw new AppError({
-                statusCode: 404,
-                code: "NOT_FOUND",
-                message: "Project not found",
-            });
-        }
+        const project = await findOwnedProject(tx, workspaceId, projectPublicId, true);
         await revokeExistingShareInTx(tx, project.id, "owner_revoked", now);
-        await tx.insert(auditEvents).values({
-            publicId: nanoid(21),
+        await recordShareAudit(tx, {
             workspaceId,
             projectId: project.id,
             actorUserId: userId,
             action: "share_revoked",
             targetType: "project",
             targetRef: project.publicId,
-            outcome: "succeeded",
-            metadata: {},
         });
     });
 }
 
 const DEMO_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEMO_PREVIEW_ACCESS_TTL_MS = 2 * 60 * 60 * 1000;
+const DEMO_PREVIEW_TICKET_TTL_MS = 5 * 60 * 1000;
 type DemoSession = typeof demoSessions.$inferSelect;
 type DemoProject = { id: bigint; currentVersionId: bigint };
+
+export interface DemoSessionInput {
+    shareToken: string;
+    visitorToken: string;
+    action: "enter" | "logout";
+    reenter?: boolean;
+    env?: BackendEnv;
+}
 
 function requireActiveShare(share: typeof projectShares.$inferSelect | undefined, now: Date) {
     if (!share || share.revokedAt !== null || (share.expiresAt && share.expiresAt <= now)) {
@@ -258,8 +262,101 @@ async function lockDemoShare(tx: DatabaseTransaction, shareToken: string) {
     return { share, project: { id: project.id, currentVersionId: project.currentVersionId }, now };
 }
 
-async function createDemoEnvironment(tx: DatabaseTransaction, project: DemoProject) {
+async function findVersionSucceededBuildId(tx: DatabaseTransaction, project: DemoProject) {
+    const [build] = await tx
+        .select({ id: projectBuilds.id })
+        .from(projectVersions)
+        .innerJoin(
+            projectBuilds,
+            and(
+                eq(projectBuilds.projectId, project.id),
+                eq(projectBuilds.status, "succeeded"),
+                or(
+                    eq(projectBuilds.operationId, projectVersions.operationId),
+                    eq(projectBuilds.commitOid, projectVersions.commitOid),
+                ),
+            ),
+        )
+        .where(eq(projectVersions.id, project.currentVersionId))
+        .orderBy(desc(projectBuilds.id))
+        .limit(1);
+    return build?.id ?? null;
+}
+
+async function ensureShareDemoPreviewUrl(
+    tx: DatabaseTransaction,
+    opts: { project: DemoProject; environmentId: bigint; now: Date; env?: BackendEnv },
+): Promise<string | undefined> {
+    if (!opts.env) return undefined;
+    const buildId = await findVersionSucceededBuildId(tx, opts.project);
+    if (!buildId) return undefined;
+    const [existing] = await tx
+        .select({
+            publicId: projectPreviews.publicId,
+            subdomainLabel: projectPreviews.subdomainLabel,
+        })
+        .from(projectPreviews)
+        .where(
+            and(
+                eq(projectPreviews.environmentId, opts.environmentId),
+                eq(projectPreviews.kind, "share_demo"),
+                ne(projectPreviews.status, "revoked"),
+                ne(projectPreviews.status, "expired"),
+            ),
+        )
+        .orderBy(desc(projectPreviews.id))
+        .limit(1);
+    const preview = existing ?? (await insertShareDemoPreview(tx, opts, buildId));
+    const originUrl = buildPreviewOriginUrl(opts.env, preview.subdomainLabel);
+    const ticket = signPreviewTicket(opts.env.AB_PREVIEW_COOKIE_SECRET, {
+        previewId: preview.publicId,
+        subdomainLabel: preview.subdomainLabel,
+        exp: opts.now.getTime() + DEMO_PREVIEW_TICKET_TTL_MS,
+    });
+    return `${originUrl}/__ab/exchange?ticket=${encodeURIComponent(ticket)}`;
+}
+
+async function insertShareDemoPreview(
+    tx: DatabaseTransaction,
+    opts: { project: DemoProject; environmentId: bigint; now: Date },
+    buildId: bigint,
+) {
+    const label = `p${nanoid(14)
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9]/g, "x")}`;
     const [created] = await tx
+        .insert(projectPreviews)
+        .values({
+            publicId: nanoid(21),
+            projectId: opts.project.id,
+            environmentId: opts.environmentId,
+            buildId,
+            versionId: opts.project.currentVersionId,
+            kind: "share_demo",
+            subdomainLabel: label,
+            runtimeGeneration: 1n,
+            status: "sleeping",
+            internalPort: 3000,
+            accessExpiresAt: new Date(opts.now.getTime() + DEMO_PREVIEW_ACCESS_TTL_MS),
+        })
+        .returning({
+            publicId: projectPreviews.publicId,
+            subdomainLabel: projectPreviews.subdomainLabel,
+        });
+    return created!;
+}
+
+interface ResetDemoOpts {
+    project: DemoProject;
+    shareId: bigint;
+    visitorHash: string;
+    now: Date;
+    existing?: DemoSession;
+}
+
+async function resetOrCreateDemo(tx: DatabaseTransaction, opts: ResetDemoOpts) {
+    const { project, shareId, visitorHash, now, existing } = opts;
+    const [createdEnv] = await tx
         .insert(applicationEnvironments)
         .values({
             publicId: nanoid(21),
@@ -268,26 +365,19 @@ async function createDemoEnvironment(tx: DatabaseTransaction, project: DemoProje
             status: "provisioning",
             activeVersionId: project.currentVersionId,
         })
-        .returning();
-    return created!.id;
-}
-
-async function resetOrCreateDemo(
-    tx: DatabaseTransaction,
-    project: DemoProject,
-    shareId: bigint,
-    visitorHash: string,
-    now: Date,
-    existing: DemoSession | undefined,
-) {
-    const environmentId = await createDemoEnvironment(tx, project);
+        .returning({ id: applicationEnvironments.id });
+    const environmentId = createdEnv!.id;
     const publicId = nanoid(21);
     if (existing) {
-        // Keep the prior environment isolated from the new session and its future preview.
         await tx
             .update(applicationEnvironments)
             .set({ expiresAt: now, updatedAt: now })
             .where(eq(applicationEnvironments.id, existing.environmentId));
+        await revokeShareDemoPreviews(
+            tx,
+            eq(projectPreviews.environmentId, existing.environmentId),
+            now,
+        );
         await tx
             .update(demoSessions)
             .set({
@@ -312,11 +402,7 @@ async function resetOrCreateDemo(
             lastAccessedAt: now,
         });
     }
-    return {
-        demoSessionId: publicId,
-        autoLoginSuppressed: false,
-        ...(existing && { reset: true }),
-    };
+    return { demoSessionId: publicId, environmentId, ...(existing && { reset: true }) };
 }
 
 async function findDemoSession(
@@ -347,47 +433,67 @@ async function findDemoSession(
     return { visitorHash, existing };
 }
 
-export function enterOrLogoutDemoSession(
-    db: AppDatabase,
-    input: {
-        shareToken: string;
-        visitorToken: string;
-        action: "enter" | "logout";
-        reenter?: boolean;
-    },
-) {
-    return db.transaction(async (tx) => {
-        const { share, project, now } = await lockDemoShare(tx, input.shareToken);
-        const { visitorHash, existing } = await findDemoSession(
-            tx,
-            share.id,
-            project.currentVersionId,
-            input.visitorToken,
-        );
-        if (input.action === "logout") {
-            if (existing) {
-                await tx
-                    .update(demoSessions)
-                    .set({ autoLoginSuppressed: true, updatedAt: now })
-                    .where(eq(demoSessions.id, existing.id));
-            }
-            return { autoLoginSuppressed: true };
+async function runDemoSessionTx(tx: DatabaseTransaction, input: DemoSessionInput) {
+    const { share, project, now } = await lockDemoShare(tx, input.shareToken);
+    const { visitorHash, existing } = await findDemoSession(
+        tx,
+        share.id,
+        project.currentVersionId,
+        input.visitorToken,
+    );
+    if (input.action === "logout") {
+        if (existing) {
+            await tx
+                .update(demoSessions)
+                .set({ autoLoginSuppressed: true, updatedAt: now })
+                .where(eq(demoSessions.id, existing.id));
         }
-        if (existing?.autoLoginSuppressed && !input.reenter) {
-            return { demoSessionId: existing.publicId, autoLoginSuppressed: true };
-        }
-        const idle = existing && now.getTime() - existing.lastAccessedAt.getTime() >= DEMO_IDLE_MS;
-        if (!existing || existing.status !== "active" || idle) {
-            return resetOrCreateDemo(tx, project, share.id, visitorHash, now, existing);
-        }
-        await tx
-            .update(demoSessions)
-            .set({
-                autoLoginSuppressed: false,
-                lastAccessedAt: now,
-                updatedAt: now,
-            })
-            .where(eq(demoSessions.id, existing.id));
-        return { demoSessionId: existing.publicId, autoLoginSuppressed: false };
+        return { autoLoginSuppressed: true };
+    }
+    if (existing?.autoLoginSuppressed && !input.reenter) {
+        return { demoSessionId: existing.publicId, autoLoginSuppressed: true };
+    }
+    const idle = existing && now.getTime() - existing.lastAccessedAt.getTime() >= DEMO_IDLE_MS;
+    const active =
+        !existing || existing.status !== "active" || idle
+            ? await resetOrCreateDemo(tx, {
+                  project,
+                  shareId: share.id,
+                  visitorHash,
+                  now,
+                  existing,
+              })
+            : await touchExistingDemoSession(tx, existing, now);
+    const previewUrl = await ensureShareDemoPreviewUrl(tx, {
+        project,
+        environmentId: active.environmentId,
+        now,
+        env: input.env,
     });
+    return {
+        demoSessionId: active.demoSessionId,
+        autoLoginSuppressed: false,
+        ...(active.reset && { reset: true }),
+        ...(previewUrl ? { previewUrl } : {}),
+    };
+}
+
+async function touchExistingDemoSession(tx: DatabaseTransaction, existing: DemoSession, now: Date) {
+    await tx
+        .update(demoSessions)
+        .set({ autoLoginSuppressed: false, lastAccessedAt: now, updatedAt: now })
+        .where(eq(demoSessions.id, existing.id));
+    return {
+        demoSessionId: existing.publicId,
+        environmentId: existing.environmentId,
+        reset: false,
+    };
+}
+
+export function enterOrLogoutDemoSession(db: AppDatabase, input: DemoSessionInput) {
+    return db.transaction((tx) => runDemoSessionTx(tx, input));
+}
+
+export function createVisitorDemoSession(db: AppDatabase, input: Omit<DemoSessionInput, "action">) {
+    return enterOrLogoutDemoSession(db, { ...input, action: "enter" });
 }

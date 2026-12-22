@@ -4,8 +4,16 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { loadBackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import { createLogger } from "../infrastructure/logger.js";
-import { createPreviewProxyServer } from "./create-preview-proxy-server.js";
-import type { PreviewRuntimeResolver, ResolvedPreviewRecord } from "./preview-runtime-manager.js";
+import {
+    PREVIEW_INVALIDATION_CHANNEL,
+    createPreviewProxyServer,
+} from "./create-preview-proxy-server.js";
+import {
+    PreviewRuntimeManager,
+    type PreviewRuntimeResolver,
+    type ResolvedPreviewRecord,
+} from "./preview-runtime-manager.js";
+import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import {
     signPreviewCookie,
     signPreviewTicket,
@@ -305,6 +313,141 @@ describe("preview proxy /__ab/exchange and reverse proxy", () => {
             expect(res.statusCode).toBe(410);
         } finally {
             await revokedApp.close();
+        }
+    });
+
+    it("serves GET /__ab/visual-edit-bridge.js without requiring a preview cookie", async () => {
+        const upstream = await startMockUpstream();
+        const app = createTestProxy(makePreviewRecord(), upstream.baseUrl);
+        try {
+            const res = await app.inject({
+                method: "GET",
+                url: "/__ab/visual-edit-bridge.js",
+                headers: { host: "pabc123.localhost:4100" },
+            });
+            expect(res.statusCode).toBe(200);
+            expect(res.headers["content-type"]).toContain("application/javascript");
+            expect(res.headers["cache-control"]).toBe("no-cache");
+            expect(res.body).toContain("ab.visual_edit.v1");
+            expect(res.body).toContain("data-ab-source");
+            expect(res.body).toContain("ab:element_selected");
+            expect(res.body).toContain("ab:request_region_capture");
+            expect(res.body).toContain("ab:region_capture_result");
+            expect(res.body).toContain("ab:route_changed");
+            expect(PREVIEW_INVALIDATION_CHANNEL).toBe("ab:preview:invalidate");
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("invalidates cached preview records via invalidateSubdomain and invalidateProject", async () => {
+        let queryCount = 0;
+        const dbRow = {
+            preview: {
+                id: 1n,
+                publicId: "prv_cache_1",
+                projectId: 10n,
+                versionId: 100n,
+                subdomainLabel: "pcache1",
+                kind: "owner_current",
+                status: "ready",
+                runtimeGeneration: 1n,
+                accessExpiresAt: new Date(Date.now() + 60_000),
+            },
+            project: { publicId: "prj_cache_1" },
+            envRow: {
+                id: 20n,
+                publicId: "env_cache_1",
+                runtimeGeneration: 1n,
+                activeVersionId: 100n,
+                activeSandboxId: null,
+                activeDataGenerationId: 1n,
+            },
+            version: { publicId: "ver_1", commitOid: "abc123", gitRef: "refs/heads/main" },
+            repo: { repositoryKey: "repo-cache" },
+            sandbox: null,
+            demoSession: null,
+            share: null,
+        };
+        const chain = {
+            from: () => chain,
+            innerJoin: () => chain,
+            leftJoin: () => chain,
+            where: () => chain,
+            limit: async () => {
+                queryCount += 1;
+                return [dbRow];
+            },
+        };
+        const mockDb = { select: () => chain } as unknown as AppDatabase;
+        const manager = new PreviewRuntimeManager({
+            env: loadBackendEnv({ NODE_ENV: "test", AB_PREVIEW_COOKIE_SECRET: TEST_SECRET }),
+            db: mockDb,
+            sandboxProvider: {} as SandboxProvider,
+            logger: createLogger("preview-proxy", "silent"),
+        });
+
+        await manager.resolvePreviewBySubdomain("pcache1");
+        await manager.resolvePreviewBySubdomain("pcache1");
+        expect(queryCount).toBe(1);
+
+        manager.invalidateSubdomain("pcache1");
+        await manager.resolvePreviewBySubdomain("pcache1");
+        expect(queryCount).toBe(2);
+
+        manager.invalidateProject("prj_cache_1");
+        await manager.resolvePreviewBySubdomain("pcache1");
+        expect(queryCount).toBe(3);
+    });
+
+    it("proxies active share_demo previews and rejects revoked or expired shares with 410", async () => {
+        const upstream = await startMockUpstream();
+        const activeDemo = makePreviewRecord({
+            previewId: "prv_demo_1",
+            subdomainLabel: "pdemo1",
+            kind: "share_demo",
+            demoSessionStatus: "active",
+            shareRevokedAt: null,
+            shareExpiresAt: new Date(Date.now() + 60_000),
+        });
+        const activeApp = createTestProxy(activeDemo, upstream.baseUrl);
+        try {
+            const cookie = signPreviewCookie(TEST_SECRET, {
+                previewId: "prv_demo_1",
+                subdomainLabel: "pdemo1",
+                runtimeGeneration: 1,
+                exp: Date.now() + 60_000,
+            });
+            const okRes = await activeApp.inject({
+                method: "GET",
+                url: "/demo-home",
+                headers: { host: "pdemo1.localhost:4100", cookie: `ab_preview=${cookie}` },
+            });
+            expect(okRes.statusCode).toBe(200);
+            expect(okRes.json().echoedUrl).toBe("/demo-home");
+        } finally {
+            await activeApp.close();
+        }
+
+        const revokedDemoApp = createTestProxy(
+            { ...activeDemo, shareRevokedAt: new Date() },
+            upstream.baseUrl,
+        );
+        try {
+            const cookie = signPreviewCookie(TEST_SECRET, {
+                previewId: "prv_demo_1",
+                subdomainLabel: "pdemo1",
+                runtimeGeneration: 1,
+                exp: Date.now() + 60_000,
+            });
+            const res = await revokedDemoApp.inject({
+                method: "GET",
+                url: "/demo-home",
+                headers: { host: "pdemo1.localhost:4100", cookie: `ab_preview=${cookie}` },
+            });
+            expect(res.statusCode).toBe(410);
+        } finally {
+            await revokedDemoApp.close();
         }
     });
 });

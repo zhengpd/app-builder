@@ -378,10 +378,11 @@ describe("U0-A: conversation, operation query, version, preview, app-admin, shar
         const suppressed = await enterVisitorDemo(token, cookie);
         expect(suppressed.json().data.autoLoginSuppressed).toBe(true);
         const reentered = await enterVisitorDemo(token, cookie, true);
-        expect(reentered.json().data).toEqual({
+        expect(reentered.json().data).toMatchObject({
             demoSessionId: demoId,
             autoLoginSuppressed: false,
         });
+        expect(reentered.json().data.previewUrl).toContain("/__ab/exchange?ticket=");
 
         const [prior] = await fx.dbClient.db
             .update(demoSessions)

@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
@@ -11,6 +12,7 @@ import {
 } from "./preview-guard.js";
 import { signPreviewCookie, verifyPreviewCookie, verifyPreviewTicket } from "./preview-ticket.js";
 import type { PreviewRuntimeResolver, ResolvedPreviewRecord } from "./preview-runtime-manager.js";
+import { buildVisualEditBridgeScript } from "./visual-edit-bridge.js";
 
 export {
     assertPreviewGeneration,
@@ -26,6 +28,8 @@ export {
     type ValidateVisualEditMessageResult,
     type VisualEditMessage,
 } from "./preview-guard.js";
+
+export const PREVIEW_INVALIDATION_CHANNEL = "ab:preview:invalidate";
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PREVIEW_COOKIE_NAME = "ab_preview";
@@ -60,6 +64,7 @@ export interface PreviewProxyDeps {
     readonly db: AppDatabase;
     readonly runtimeManager: PreviewRuntimeResolver;
     readonly fetchImpl?: typeof fetch;
+    readonly redisUrl?: string;
 }
 
 export interface PreviewProxyServerOptions {
@@ -90,7 +95,22 @@ function isPreviewUnavailable(record: ResolvedPreviewRecord): boolean {
     if (record.status === "revoked" || record.status === "expired") {
         return true;
     }
-    return Boolean(record.accessExpiresAt && record.accessExpiresAt.getTime() < Date.now());
+    const now = Date.now();
+    if (record.accessExpiresAt && record.accessExpiresAt.getTime() < now) {
+        return true;
+    }
+    if (record.kind === "share_demo") {
+        if (record.shareRevokedAt) {
+            return true;
+        }
+        if (record.shareExpiresAt && record.shareExpiresAt.getTime() <= now) {
+            return true;
+        }
+        if (record.demoSessionStatus && record.demoSessionStatus !== "active") {
+            return true;
+        }
+    }
+    return false;
 }
 
 function buildUpstreamHeaders(request: FastifyRequest): Record<string, string> {
@@ -268,9 +288,73 @@ async function handleProxyRequest(
     await forwardToUpstream(deps, upstreamBase, request, reply);
 }
 
+function handleInvalidationMessage(
+    runtimeManager: PreviewRuntimeResolver,
+    rawMessage: string,
+): void {
+    const trimmed = rawMessage.trim();
+    if (!trimmed) {
+        return;
+    }
+    try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (typeof parsed === "object" && parsed !== null) {
+            const payload = parsed as { subdomainLabel?: unknown; projectPublicId?: unknown };
+            if (typeof payload.subdomainLabel === "string" && payload.subdomainLabel) {
+                runtimeManager.invalidateSubdomain?.(payload.subdomainLabel);
+            }
+            if (typeof payload.projectPublicId === "string" && payload.projectPublicId) {
+                runtimeManager.invalidateProject?.(payload.projectPublicId);
+            }
+            return;
+        }
+    } catch {
+        // Plain-text subdomain label fallback.
+    }
+    runtimeManager.invalidateSubdomain?.(trimmed);
+}
+
+function subscribePreviewInvalidations(
+    app: AppServer,
+    deps: PreviewProxyDeps,
+    logger: Logger,
+): void {
+    if (!deps.redisUrl) {
+        return;
+    }
+    const subscriber = new Redis(deps.redisUrl, { maxRetriesPerRequest: null });
+    subscriber.on("error", (err: unknown) => {
+        logger.warn({ err }, "preview_invalidation_subscriber_error");
+    });
+    subscriber.on("message", (channel: string, message: string) => {
+        if (channel === PREVIEW_INVALIDATION_CHANNEL) {
+            handleInvalidationMessage(deps.runtimeManager, message);
+        }
+    });
+    void subscriber.subscribe(PREVIEW_INVALIDATION_CHANNEL).catch((err: unknown) => {
+        logger.warn({ err }, "preview_invalidation_subscribe_failed");
+    });
+    app.addHook("onClose", async () => {
+        await subscriber.unsubscribe(PREVIEW_INVALIDATION_CHANNEL).catch(() => {});
+        await subscriber.quit().catch(() => {
+            subscriber.disconnect();
+        });
+    });
+}
+
 function registerPreviewRoutes(app: AppServer, deps: PreviewProxyDeps): void {
+    const bridgeScript = buildVisualEditBridgeScript({
+        appOrigin: deps.env.AB_APP_ORIGIN,
+        allowLocalhost: deps.env.NODE_ENV !== "production",
+    });
     app.addContentTypeParser("*", { parseAs: "buffer" }, (_request, body, done) => {
         done(null, body);
+    });
+    app.get("/__ab/visual-edit-bridge.js", async (_request, reply) => {
+        reply
+            .header("Content-Type", "application/javascript; charset=utf-8")
+            .header("Cache-Control", "no-cache")
+            .send(bridgeScript);
     });
     app.get("/__ab/exchange", async (request, reply) => {
         await handleExchangeRoute(deps, request, reply);
@@ -310,6 +394,7 @@ export function createPreviewProxyServer(options: PreviewProxyServerOptions): Ap
 
     if (options.deps) {
         registerPreviewRoutes(app, options.deps);
+        subscribePreviewInvalidations(app, options.deps, options.logger);
     }
 
     return app;

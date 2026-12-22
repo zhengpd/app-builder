@@ -29,6 +29,7 @@ const app = createPreviewProxyServer({
         env,
         db: dbClient.db,
         runtimeManager,
+        redisUrl: env.REDIS_URL,
     },
 });
 

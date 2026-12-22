@@ -146,6 +146,7 @@ function registerPublicShareRoutes(app: AppServer, deps: ApiDependencies): void 
                 visitorToken,
                 action: "enter",
                 reenter: body.reenter,
+                env: deps.env,
             });
             return { data: res };
         },
