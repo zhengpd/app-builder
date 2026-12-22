@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
     agentExecutions,
+    agentSteps,
     agentToolCalls,
     artifacts,
     operationInteractions,
@@ -145,6 +146,27 @@ function sanitizeToolArgs(args: Record<string, unknown>): Record<string, unknown
     );
 }
 
+async function resolveStepAndSequence(
+    db: AppDatabase,
+    executionId: bigint,
+): Promise<{ stepId: bigint | null; nextSequence: number }> {
+    const [[latestStep], [latestCall]] = await Promise.all([
+        db
+            .select({ id: agentSteps.id })
+            .from(agentSteps)
+            .where(eq(agentSteps.executionId, executionId))
+            .orderBy(desc(agentSteps.sequence))
+            .limit(1),
+        db
+            .select({ sequence: agentToolCalls.sequence })
+            .from(agentToolCalls)
+            .where(eq(agentToolCalls.executionId, executionId))
+            .orderBy(desc(agentToolCalls.sequence))
+            .limit(1),
+    ]);
+    return { stepId: latestStep?.id ?? null, nextSequence: (latestCall?.sequence ?? 0) + 1 };
+}
+
 export async function recordAgentToolCallBestEffort(input: {
     readonly db?: AppDatabase;
     readonly operationId?: bigint;
@@ -167,18 +189,14 @@ export async function recordAgentToolCallBestEffort(input: {
             input.executionId,
         );
         if (!ref) return;
-        const [latest] = await input.db
-            .select({ sequence: agentToolCalls.sequence })
-            .from(agentToolCalls)
-            .where(eq(agentToolCalls.executionId, ref.executionId))
-            .orderBy(desc(agentToolCalls.sequence))
-            .limit(1);
+        const { stepId, nextSequence } = await resolveStepAndSequence(input.db, ref.executionId);
         await input.db.insert(agentToolCalls).values({
             publicId: nanoid(21),
             operationId: input.operationId,
             taskId: ref.taskId,
             executionId: ref.executionId,
-            sequence: (latest?.sequence ?? 0) + 1,
+            stepId,
+            sequence: nextSequence,
             toolName: input.toolName,
             modelToolCallId: input.modelToolCallId ?? null,
             status: input.ok ? "succeeded" : "failed",

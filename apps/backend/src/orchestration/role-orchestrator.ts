@@ -5,7 +5,7 @@ import type { ModelGateway, ModelPurpose, UnifiedMessage } from "../agents/model
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import { agentTasks } from "../infrastructure/db/schema/index.js";
+import { agentExecutions, agentSteps, agentTasks } from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import { runBuildAndVerify, type BuildVerifyResult } from "./build-verifier.js";
 import { finalizeClarificationRequest } from "./delivery-approval-helper.js";
@@ -70,36 +70,64 @@ async function emitStepEvent(
     });
 }
 
-async function finalizeRoleTask(
-    db: AppDatabase,
-    ctx: LoadedOpContext,
-    task: { id?: bigint; publicId: string; spec: RoleTaskSpec; startedAt: number },
-    outcome: { status: "succeeded" | "failed"; errorCode?: string },
-): Promise<void> {
-    const durationMs = Date.now() - task.startedAt;
-    if (task.id !== undefined) {
-        await db
-            .update(agentTasks)
-            .set({
-                status: outcome.status,
-                ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
-                finishedAt: new Date(),
-                updatedAt: new Date(),
-            })
-            .where(eq(agentTasks.id, task.id));
-    }
-    await emitStepEvent(db, ctx, task.publicId, task.spec, outcome.status, durationMs);
+interface TrackedTaskHandles {
+    readonly taskId?: bigint;
+    readonly executionId?: bigint;
+    readonly stepId?: bigint;
+    readonly publicId: string;
+    readonly spec: RoleTaskSpec;
+    readonly startedAt: number;
 }
 
-export async function runTrackedRoleTask<T>(
+async function insertExecutionAndStep(
     db: AppDatabase,
     ctx: LoadedOpContext,
     spec: RoleTaskSpec,
-    execute: () => Promise<T>,
-): Promise<T> {
-    const publicId = nanoid(21);
-    const startedAt = Date.now();
-    const [inserted] = await db
+    taskId: bigint,
+    now: Date,
+): Promise<{ executionId?: bigint; stepId?: bigint }> {
+    const [exec] = await db
+        .insert(agentExecutions)
+        .values({
+            publicId: nanoid(21),
+            projectId: ctx.project.id,
+            runId: ctx.run.operationId,
+            taskId,
+            attemptNumber: 1,
+            status: "running",
+            modelProfileSnapshot: {},
+            roleVersion: `${spec.role}-v1.0.0`,
+            toolsetVersion: "toolset-v1.0.0",
+            startedAt: now,
+        })
+        .returning({ id: agentExecutions.id });
+    if (!exec) return {};
+    const [step] = await db
+        .insert(agentSteps)
+        .values({
+            publicId: nanoid(21),
+            operationId: ctx.operation.id,
+            taskId,
+            executionId: exec.id,
+            sequence: 1,
+            kind: spec.kind,
+            title: spec.title,
+            status: "running",
+            startedAt: now,
+        })
+        .returning({ id: agentSteps.id });
+    return { executionId: exec.id, stepId: step?.id };
+}
+
+async function createRoleTaskRows(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    spec: RoleTaskSpec,
+    publicId: string,
+    startedAt: number,
+): Promise<TrackedTaskHandles> {
+    const now = new Date(startedAt);
+    const [task] = await db
         .insert(agentTasks)
         .values({
             publicId,
@@ -112,30 +140,62 @@ export async function runTrackedRoleTask<T>(
             status: "running",
             inputRevision: ctx.operation.inputRevision,
             attemptCount: 1,
-            startedAt: new Date(startedAt),
+            startedAt: now,
         })
         .returning({ id: agentTasks.id });
+    if (!task) return { publicId, spec, startedAt };
+    const { executionId, stepId } = await insertExecutionAndStep(db, ctx, spec, task.id, now);
+    return { taskId: task.id, executionId, stepId, publicId, spec, startedAt };
+}
+
+async function finalizeRoleTask(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    task: TrackedTaskHandles,
+    outcome: { status: "succeeded" | "failed"; errorCode?: string },
+): Promise<void> {
+    const durationMs = Date.now() - task.startedAt;
+    const now = new Date();
+    const patch = {
+        status: outcome.status,
+        ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+        finishedAt: now,
+        updatedAt: now,
+    };
+    if (task.taskId !== undefined) {
+        await db.update(agentTasks).set(patch).where(eq(agentTasks.id, task.taskId));
+    }
+    if (task.executionId !== undefined) {
+        await db.update(agentExecutions).set(patch).where(eq(agentExecutions.id, task.executionId));
+    }
+    if (task.stepId !== undefined) {
+        await db
+            .update(agentSteps)
+            .set({ status: outcome.status, durationMs: BigInt(durationMs), finishedAt: now })
+            .where(eq(agentSteps.id, task.stepId));
+    }
+    await emitStepEvent(db, ctx, task.publicId, task.spec, outcome.status, durationMs);
+}
+
+export async function runTrackedRoleTask<T>(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    spec: RoleTaskSpec,
+    execute: () => Promise<T>,
+): Promise<T> {
+    const publicId = nanoid(21);
+    const handles = await createRoleTaskRows(db, ctx, spec, publicId, Date.now());
     await emitStepEvent(db, ctx, publicId, spec, "running");
     try {
         const result = await execute();
-        await finalizeRoleTask(
-            db,
-            ctx,
-            { id: inserted?.id, publicId, spec, startedAt },
-            { status: "succeeded" },
-        );
+        await finalizeRoleTask(db, ctx, handles, { status: "succeeded" });
         return result;
     } catch (error) {
         const errorCode =
             typeof (error as { errorCode?: unknown })?.errorCode === "string"
                 ? (error as { errorCode: string }).errorCode
                 : "INTERNAL_ERROR";
-        await finalizeRoleTask(
-            db,
-            ctx,
-            { id: inserted?.id, publicId, spec, startedAt },
-            { status: "failed", errorCode },
-        );
+        await finalizeRoleTask(db, ctx, handles, { status: "failed", errorCode });
         throw error;
     }
 }

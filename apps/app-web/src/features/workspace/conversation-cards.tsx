@@ -20,16 +20,21 @@ import type {
     WorkspaceStep,
 } from "./types/workspace-model.js";
 
-const ORDERED_PHASES: readonly OperationPhase[] = [
+const PRIMARY_PHASES: readonly OperationPhase[] = [
     "analyzing",
     "planning",
-    "designing",
     "implementing",
-    "building",
     "verifying",
-    "repairing",
     "delivering",
 ];
+
+function resolvePhaseStageIndex(phase: OperationPhase): number {
+    if (phase === "analyzing") return 0;
+    if (phase === "planning" || phase === "designing") return 1;
+    if (phase === "implementing" || phase === "building") return 2;
+    if (phase === "verifying" || phase === "repairing") return 3;
+    return 4;
+}
 
 export function getStatusLabel(status: OperationStatus, t: TranslationBundle["workspace"]): string {
     const map: Record<OperationStatus, string> = {
@@ -94,11 +99,16 @@ function phaseStatusTone(status: OperationStatus): BadgeTone {
     return "info";
 }
 
-export function PhaseProgressBar(props: { status: OperationStatus; phase: OperationPhase }) {
-    const { status, phase } = props;
+export function PhaseProgressBar(props: {
+    status: OperationStatus;
+    phase: OperationPhase;
+    elapsedSec?: number;
+}) {
+    const { status, phase, elapsedSec } = props;
     const { t } = useI18n();
-    const activeIdx = ORDERED_PHASES.indexOf(phase);
+    const activeIdx = resolvePhaseStageIndex(phase);
     const isRunning = status === "running" || status === "preparing" || status === "queued";
+    const isRepairing = phase === "repairing";
     return (
         <div
             data-testid="phase-progress"
@@ -112,9 +122,9 @@ export function PhaseProgressBar(props: { status: OperationStatus; phase: Operat
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
                     ) : null}
                     <span className="truncate">{getPhaseLabel(phase, t.workspace)}</span>
-                    {activeIdx >= 0 ? (
+                    {isRunning && elapsedSec !== undefined && elapsedSec > 0 ? (
                         <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                            {activeIdx + 1}/{ORDERED_PHASES.length}
+                            {elapsedSec}s
                         </span>
                     ) : null}
                 </span>
@@ -122,19 +132,16 @@ export function PhaseProgressBar(props: { status: OperationStatus; phase: Operat
                     {getStatusLabel(status, t.workspace)}
                 </Badge>
             </div>
-            <div className="grid grid-cols-8 gap-1" aria-label={t.workspace.conversationTitle}>
-                {ORDERED_PHASES.map((item, idx) => {
+            <div className="grid grid-cols-5 gap-1.5" aria-label={t.workspace.conversationTitle}>
+                {PRIMARY_PHASES.map((item, idx) => {
                     const color =
                         idx === activeIdx
-                            ? `bg-[var(--accent)] ${isRunning ? "animate-pulse" : ""}`
+                            ? `${isRepairing ? "bg-[var(--warning)]" : "bg-[var(--accent)]"} ${isRunning ? "animate-pulse" : ""}`
                             : idx < activeIdx
                               ? "bg-[var(--success)]"
                               : "bg-[var(--border-default)]";
                     return (
-                        <div
-                            key={item}
-                            className={`h-1.5 rounded-full transition-colors ${color}`}
-                        />
+                        <div key={item} className={`h-1 rounded-full transition-colors ${color}`} />
                     );
                 })}
             </div>

@@ -82,11 +82,13 @@ export function useOperationSteps(
     operationId: string,
     open: boolean,
     role?: string,
+    active = false,
 ) {
     const query = role ? `?role=${encodeURIComponent(role)}` : "";
     return useQuery({
         queryKey: [...queryKeys.operationSteps(projectId, operationId), role ?? "all"],
         enabled: Boolean(operationId) && open,
+        refetchInterval: open && active ? 2500 : false,
         queryFn: async ({ signal }) =>
             (
                 await apiRequest(

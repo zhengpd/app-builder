@@ -138,11 +138,12 @@ function StepDetailsBody({ steps }: { steps: ReturnType<typeof useOperationSteps
     );
 }
 
-function StepDetails({ projectId, operationId }: { projectId: string; operationId: string }) {
+function StepDetails(props: { projectId: string; operationId: string; active: boolean }) {
+    const { projectId, operationId, active } = props;
     const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [role, setRole] = useState("");
-    const steps = useOperationSteps(projectId, operationId, open, role || undefined);
+    const steps = useOperationSteps(projectId, operationId, open, role || undefined, active);
     const presentRoles: string[] = Array.from(new Set(steps.data?.steps.map((s) => s.role) ?? []));
     const filterRoles =
         role && !presentRoles.includes(role) ? [...presentRoles, role] : presentRoles;
@@ -345,10 +346,43 @@ function QueuedWaitWarning({ operation }: { operation: OperationDetailResponse }
     );
 }
 
+function OperationHeaderStatus({
+    operation,
+    elapsedSec,
+}: {
+    operation: OperationDetailResponse;
+    elapsedSec: number;
+}) {
+    const { t } = useI18n();
+    if (operation.status === "failed") return null;
+    if (operation.phase) {
+        return (
+            <PhaseProgressBar
+                status={operation.status}
+                phase={operation.phase}
+                elapsedSec={elapsedSec}
+            />
+        );
+    }
+    return (
+        <p
+            data-testid="phase-progress"
+            className="text-xs font-medium text-[var(--text-secondary)]"
+        >
+            {getStatusLabel(operation.status, t.workspace)}
+        </p>
+    );
+}
+
 export function ChatOperation(props: OperationProps) {
     const { t } = useI18n();
     const { operation } = props;
     const active = !isTerminal(operation.status);
+    const startedMs = Date.parse(operation.startedAt ?? operation.createdAt ?? "");
+    const elapsedSec = useElapsedSeconds(
+        active,
+        Number.isFinite(startedMs) ? startedMs : undefined,
+    );
     return (
         <div className="space-y-2">
             {operation.kind === "restore" && active ? (
@@ -364,18 +398,7 @@ export function ChatOperation(props: OperationProps) {
                     ) : null}
                 </div>
             ) : null}
-            {operation.status !== "failed" ? (
-                operation.phase ? (
-                    <PhaseProgressBar status={operation.status} phase={operation.phase} />
-                ) : (
-                    <p
-                        data-testid="phase-progress"
-                        className="text-xs font-medium text-[var(--text-secondary)]"
-                    >
-                        {getStatusLabel(operation.status, t.workspace)}
-                    </p>
-                )
-            ) : null}
+            <OperationHeaderStatus operation={operation} elapsedSec={elapsedSec} />
             <QueuedWaitWarning operation={operation} />
             {props.streamSteps?.length ? (
                 <LiveStepsBar
@@ -390,6 +413,7 @@ export function ChatOperation(props: OperationProps) {
                     key={operation.id}
                     operationId={operation.id}
                     projectId={props.projectId}
+                    active={active}
                 />
             ) : null}
         </div>
