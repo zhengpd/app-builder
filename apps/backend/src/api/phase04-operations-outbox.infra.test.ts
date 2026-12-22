@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { loadBackendEnv } from "../config/env.js";
 import { createLogger } from "../infrastructure/logger.js";
@@ -122,12 +122,21 @@ describe("Phase 04: first submit, Outbox dispatch, Steer, concurrent HITL race, 
         expect(submitConflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
 
         // Outbox dispatcher delivers queued BullMQ & Redis Pub/Sub events
+        const [submittedOp] = await dbClient.db
+            .select({ id: projectOperations.id, projectId: projectOperations.projectId })
+            .from(projectOperations)
+            .where(eq(projectOperations.publicId, operationId));
         const delivered = await dispatcher.dispatchBatch(50);
         expect(delivered).toBeGreaterThanOrEqual(2);
         const pendingOutbox = await dbClient.db
             .select()
             .from(outboxEvents)
-            .where(eq(outboxEvents.status, "pending"));
+            .where(
+                and(
+                    eq(outboxEvents.status, "pending"),
+                    inArray(outboxEvents.aggregateId, [submittedOp!.id, submittedOp!.projectId]),
+                ),
+            );
         expect(pendingOutbox).toHaveLength(0);
 
         // Append Steer instruction

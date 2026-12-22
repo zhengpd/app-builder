@@ -23,6 +23,8 @@ import {
     respondToOperationInteraction,
 } from "../../domains/operations/operation-control-service.js";
 
+import { registerScreenshotConfirmRoute } from "./screenshot-confirm-route.js";
+
 function registerControlEndpoints(app: AppServer, deps: ApiDependencies): void {
     const actions = ["interrupt", "resume", "stop"] as const;
     for (const action of actions) {
@@ -59,14 +61,12 @@ function registerInstructionRoute(app: AppServer, deps: ApiDependencies): void {
                     idempotencyKey: idemKey,
                     requestDigest: sha256Hex(JSON.stringify(body)),
                 },
-                async () => {
-                    const inst = await appendOperationInstruction(deps.db, {
+                async (tx) => {
+                    const inst = await appendOperationInstruction(tx, {
                         workspaceId: ctx.workspaceId,
                         projectPublicId: request.params.projectId,
                         operationPublicId: request.params.operationId,
-                        content: body.content,
-                        clientSubmitId: body.clientSubmitId,
-                        deliveryMode: body.deliveryMode,
+                        ...body,
                     });
                     return { statusCode: 201, payload: { data: inst } };
                 },
@@ -98,7 +98,7 @@ function registerInteractionRoute(app: AppServer, deps: ApiDependencies): void {
     );
 }
 
-export function registerOperationRoutes(app: AppServer, deps: ApiDependencies): void {
+function registerProjectSubmit(app: AppServer, deps: ApiDependencies): void {
     app.post("/api/v1/projects/submit", async (request, reply) => {
         assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
         const ctx = await requireSession(request, deps);
@@ -132,7 +132,10 @@ export function registerOperationRoutes(app: AppServer, deps: ApiDependencies): 
         );
         return reply.code(outcome.statusCode).send(outcome.payload);
     });
+}
 
+export function registerOperationRoutes(app: AppServer, deps: ApiDependencies): void {
+    registerProjectSubmit(app, deps);
     app.get<{ Params: { projectId: string } }>(
         "/api/v1/projects/:projectId/operations",
         async (request) => {
@@ -149,4 +152,5 @@ export function registerOperationRoutes(app: AppServer, deps: ApiDependencies): 
     registerControlEndpoints(app, deps);
     registerInstructionRoute(app, deps);
     registerInteractionRoute(app, deps);
+    registerScreenshotConfirmRoute(app, deps);
 }

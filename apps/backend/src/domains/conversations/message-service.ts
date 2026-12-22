@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { createMessageRequestSchema } from "@app-builder/contracts";
 import { z } from "zod";
@@ -30,12 +30,23 @@ import {
 type CreateMessageRequest = z.infer<typeof createMessageRequestSchema>;
 type ProjectRow = typeof projects.$inferSelect;
 
-async function assertNoActiveWriter(tx: DatabaseTransaction, projectId: bigint) {
+async function assertNoActiveWriter(
+    tx: DatabaseTransaction,
+    projectId: bigint,
+    mode: CreateMessageRequest["mode"],
+) {
+    if (mode === "plan") {
+        return;
+    }
     const [active] = await tx
         .select({ id: projectOperations.id })
         .from(projectOperations)
         .where(
-            and(eq(projectOperations.projectId, projectId), isNull(projectOperations.finishedAt)),
+            and(
+                eq(projectOperations.projectId, projectId),
+                inArray(projectOperations.kind, ["build", "restore"]),
+                isNull(projectOperations.finishedAt),
+            ),
         )
         .limit(1);
     if (active) {
@@ -47,6 +58,34 @@ async function assertNoActiveWriter(tx: DatabaseTransaction, projectId: bigint) 
     }
 }
 
+async function resolveBaseVersionId(
+    tx: DatabaseTransaction,
+    project: ProjectRow,
+    requestedPublicId: string | undefined,
+): Promise<bigint | null> {
+    if (!requestedPublicId) {
+        return project.currentVersionId;
+    }
+    const [version] = await tx
+        .select({ id: projectVersions.id })
+        .from(projectVersions)
+        .where(
+            and(
+                eq(projectVersions.projectId, project.id),
+                eq(projectVersions.publicId, requestedPublicId),
+            ),
+        )
+        .limit(1);
+    if (!version) {
+        throw new AppError({
+            statusCode: 404,
+            code: "NOT_FOUND",
+            message: "Base version not found",
+        });
+    }
+    return version.id;
+}
+
 async function insertFollowUpOperation(
     tx: DatabaseTransaction,
     project: ProjectRow,
@@ -54,6 +93,7 @@ async function insertFollowUpOperation(
     message: MessageRow,
     userId: bigint,
     input: CreateMessageRequest,
+    baseVersionId: bigint | null,
 ) {
     const [op] = await tx
         .insert(projectOperations)
@@ -64,7 +104,7 @@ async function insertFollowUpOperation(
             kind: input.mode,
             status: "queued",
             phase: "analyzing",
-            baseVersionId: project.currentVersionId,
+            baseVersionId,
             expectedCurrentVersionId: project.currentVersionId,
         })
         .returning();
@@ -254,7 +294,12 @@ async function insertUserMessage(
             status: "completed",
             content: body.content,
             clientMessageId: body.clientMessageId,
-            metadata: body.visualEditRef ? { visualEditRef: body.visualEditRef } : {},
+            metadata: {
+                ...(body.visualEditRef ? { visualEditRef: body.visualEditRef } : {}),
+                ...(body.approvedPlanArtifactId
+                    ? { approvedPlanArtifactId: body.approvedPlanArtifactId }
+                    : {}),
+            },
         })
         .returning();
     return message!;
@@ -286,11 +331,10 @@ export async function createFollowUpMessage(
         const conversation = await getConversationRow(tx, project.id, input.conversationPublicId);
         assertConversationActive(conversation);
         const duplicate = await findDuplicateMessage(tx, conversation, input.body.clientMessageId);
-        if (duplicate) {
-            return duplicate;
-        }
+        if (duplicate) return duplicate;
         await assertBaseVersionFresh(tx, project, input.body.expectedCurrentVersionId);
-        await assertNoActiveWriter(tx, project.id);
+        await assertNoActiveWriter(tx, project.id, input.body.mode);
+        const baseVersionId = await resolveBaseVersionId(tx, project, input.body.baseVersionId);
         const message = await insertUserMessage(tx, project, conversation, input.body, now);
         const assetDtos = await bindMessageAssets(
             tx,
@@ -306,6 +350,7 @@ export async function createFollowUpMessage(
             message,
             input.userId,
             input.body,
+            baseVersionId,
         );
         await enqueueFollowUpOperation(tx, project, op);
         await tx

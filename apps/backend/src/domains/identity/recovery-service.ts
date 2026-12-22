@@ -20,6 +20,7 @@ import {
     sha256Hex,
 } from "../../infrastructure/crypto.js";
 import { AppError } from "../errors.js";
+import { runWithIdempotency } from "../idempotency/idempotency-service.js";
 
 const RECOVERY_ATTEMPT_TTL_MS = 15 * 60 * 1000;
 
@@ -71,8 +72,8 @@ export async function issueRecoveryCode(
     return { recoveryCode: plainCode, issuedAt: now.toISOString() };
 }
 
-export async function initiateRecovery(
-    db: AppDatabase,
+async function createRecoveryAttempt(
+    db: DatabaseTransaction,
     rawRecoveryCode: string,
 ): Promise<{ attemptId: string; pendingNewCode: string; deviceToken: string; expiresAt: string }> {
     const [activeCode] = await db
@@ -115,6 +116,62 @@ export async function initiateRecovery(
         deviceToken,
         expiresAt: expiresAt.toISOString(),
     };
+}
+
+export async function initiateRecovery(
+    db: AppDatabase,
+    input: { recoveryCode: string; idempotencyKey: string; recoveryKdfSecret: string },
+): Promise<Awaited<ReturnType<typeof createRecoveryAttempt>>> {
+    const code = input.recoveryCode.trim();
+    const key = deriveHkdfKey(code, input.recoveryKdfSecret, "ab-recovery-initiate-v1");
+    const { payload, replayed } = await runWithIdempotency(
+        db,
+        {
+            actorScope: "public:workspace-recovery",
+            operationType: "recovery_initiate",
+            idempotencyKey: input.idempotencyKey,
+            requestDigest: sha256Hex(code),
+            ttlMs: RECOVERY_ATTEMPT_TTL_MS,
+        },
+        async (tx) => {
+            const result = await createRecoveryAttempt(tx, code);
+            return {
+                statusCode: 200,
+                payload: {
+                    attemptId: result.attemptId,
+                    protectedResult: encryptAead(JSON.stringify(result), key),
+                },
+            };
+        },
+    );
+    if (replayed) {
+        await assertPendingRecoveryReplay(db, payload.attemptId);
+    }
+    return JSON.parse(decryptAead(payload.protectedResult, key));
+}
+
+async function assertPendingRecoveryReplay(db: AppDatabase, attemptId: string): Promise<void> {
+    const [attempt] = await db
+        .select({ expiresAt: workspaceRecoveryAttempts.expiresAt })
+        .from(workspaceRecoveryAttempts)
+        .innerJoin(
+            workspaceRecoveryCodes,
+            eq(workspaceRecoveryCodes.id, workspaceRecoveryAttempts.oldRecoveryCodeId),
+        )
+        .where(
+            and(
+                eq(workspaceRecoveryAttempts.publicId, attemptId),
+                eq(workspaceRecoveryAttempts.status, "pending"),
+                eq(workspaceRecoveryCodes.status, "active"),
+            ),
+        );
+    if (!attempt || attempt.expiresAt.getTime() <= Date.now()) {
+        throw new AppError({
+            statusCode: 401,
+            code: "UNAUTHORIZED",
+            message: "Recovery attempt expired or no longer pending",
+        });
+    }
 }
 
 async function replayCompletedRecovery(

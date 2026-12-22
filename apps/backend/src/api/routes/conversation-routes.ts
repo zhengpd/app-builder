@@ -219,33 +219,47 @@ function registerOperationRetryRoute(app: AppServer, deps: ApiDependencies): voi
 }
 
 function registerInteractionRevalidateRoute(app: AppServer, deps: ApiDependencies): void {
-    app.post<{ Params: { projectId: string; interactionId: string } }>(
+    const paths = [
         "/api/v1/projects/:projectId/interactions/:interactionId/revalidate",
-        async (request, reply) => {
-            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
-            const ctx = await requireSession(request, deps);
-            const idemKey = requireIdempotencyKey(request);
-            const outcome = await runWithIdempotency(
-                deps.db,
-                {
-                    actorScope: `ws:${ctx.workspacePublicId}`,
-                    operationType: "interaction_revalidate",
-                    idempotencyKey: idemKey,
-                    requestDigest: sha256Hex(request.params.interactionId),
-                },
-                async (tx) => {
-                    const fresh = await revalidateInteraction(tx, {
-                        workspaceId: ctx.workspaceId,
-                        userId: ctx.userId,
-                        projectPublicId: request.params.projectId,
-                        interactionPublicId: request.params.interactionId,
-                    });
-                    return { statusCode: 201, payload: { data: fresh } };
-                },
-            );
-            return reply.code(outcome.statusCode).send(outcome.payload);
-        },
-    );
+        "/api/v1/projects/:projectId/operations/:operationId/interactions/:interactionId/revalidate",
+    ];
+    for (const path of paths) {
+        app.post<{ Params: { projectId: string; interactionId: string; operationId?: string } }>(
+            path,
+            async (request, reply) => {
+                assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+                const ctx = await requireSession(request, deps);
+                const idemKey = requireIdempotencyKey(request);
+                const outcome = await runWithIdempotency(
+                    deps.db,
+                    {
+                        actorScope: `ws:${ctx.workspacePublicId}`,
+                        operationType: "interaction_revalidate",
+                        idempotencyKey: idemKey,
+                        requestDigest: sha256Hex(
+                            request.params.operationId
+                                ? JSON.stringify([
+                                      request.params.operationId,
+                                      request.params.interactionId,
+                                  ])
+                                : request.params.interactionId,
+                        ),
+                    },
+                    async (tx) => {
+                        const fresh = await revalidateInteraction(tx, {
+                            workspaceId: ctx.workspaceId,
+                            userId: ctx.userId,
+                            projectPublicId: request.params.projectId,
+                            interactionPublicId: request.params.interactionId,
+                            operationPublicId: request.params.operationId,
+                        });
+                        return { statusCode: 201, payload: { data: fresh } };
+                    },
+                );
+                return reply.code(outcome.statusCode).send(outcome.payload);
+            },
+        );
+    }
 }
 
 export function registerConversationRoutes(app: AppServer, deps: ApiDependencies): void {

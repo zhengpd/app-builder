@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vite-plus/test";
 import {
+    demoSessions,
     operationInteractions,
     projectOperations,
     projectVersions,
@@ -344,4 +345,94 @@ describe("U0-A: conversation, operation query, version, preview, app-admin, shar
         expect(revoked.statusCode).toBe(200);
         expect(revoked.json().data.revoked).toBe(true);
     });
+
+    it("keeps a visitor session isolated when its share is replaced and invalidates the old URL", async () => {
+        const oldToken = state.shareToken;
+        const first = await enterVisitorDemo(oldToken);
+        const cookie = extractCookie(first.headers["set-cookie"], "ab_demo");
+        const original = first.json().data.demoSessionId;
+        const repeat = await enterVisitorDemo(oldToken, cookie);
+        expect(repeat.json().data.demoSessionId).toBe(original);
+
+        const renewed = await post(`/api/v1/projects/${state.projectId}/share`, {});
+        expect(renewed.statusCode).toBe(201);
+        state.shareToken = renewed.json().data.shareToken;
+        const second = await enterVisitorDemo(state.shareToken, cookie);
+        expect(second.statusCode).toBe(200);
+        expect(second.json().data.demoSessionId).not.toBe(original);
+        const revoked = await enterVisitorDemo(oldToken, cookie);
+        expect(revoked.statusCode).toBe(410);
+    });
+
+    it("keeps logout suppressed until reentry and refreshes a cleaned demo environment", async () => {
+        const token = state.shareToken;
+        const first = await enterVisitorDemo(token);
+        const cookie = extractCookie(first.headers["set-cookie"], "ab_demo");
+        const demoId = first.json().data.demoSessionId;
+        const logout = await fx.app.inject({
+            method: "POST",
+            url: `/api/v1/public/shares/${token}/demo-session/logout`,
+            headers: { cookie, origin: fx.env.AB_APP_ORIGIN },
+        });
+        expect(logout.statusCode).toBe(200);
+        const suppressed = await enterVisitorDemo(token, cookie);
+        expect(suppressed.json().data.autoLoginSuppressed).toBe(true);
+        const reentered = await enterVisitorDemo(token, cookie, true);
+        expect(reentered.json().data).toEqual({
+            demoSessionId: demoId,
+            autoLoginSuppressed: false,
+        });
+
+        const [prior] = await fx.dbClient.db
+            .update(demoSessions)
+            .set({ status: "cleaned" })
+            .where(eq(demoSessions.publicId, demoId))
+            .returning();
+        const reset = await enterVisitorDemo(token, cookie);
+        expect(reset.json().data.reset).toBe(true);
+        const [current] = await fx.dbClient.db
+            .select()
+            .from(demoSessions)
+            .where(eq(demoSessions.publicId, reset.json().data.demoSessionId));
+        expect(current?.environmentId).toBeDefined();
+        expect(current?.environmentId).not.toBe(prior?.environmentId);
+    });
+
+    it("creates a separate demo environment when the published version changes", async () => {
+        const token = state.shareToken;
+        const first = await enterVisitorDemo(token);
+        const cookie = extractCookie(first.headers["set-cookie"], "ab_demo");
+        const [before] = await fx.dbClient.db
+            .select()
+            .from(demoSessions)
+            .where(eq(demoSessions.publicId, first.json().data.demoSessionId));
+        const [version] = await fx.dbClient.db
+            .select()
+            .from(projectVersions)
+            .where(eq(projectVersions.publicId, state.versionOneId));
+        await fx.dbClient.db
+            .update(projects)
+            .set({ currentVersionId: version!.id })
+            .where(eq(projects.publicId, state.projectId));
+
+        const next = await enterVisitorDemo(token, cookie);
+        expect(next.statusCode).toBe(200);
+        const [after] = await fx.dbClient.db
+            .select()
+            .from(demoSessions)
+            .where(eq(demoSessions.publicId, next.json().data.demoSessionId));
+        expect(after?.versionId).toBe(version!.id);
+        expect(after?.environmentId).toBeDefined();
+        expect(after?.environmentId).not.toBe(before?.environmentId);
+    });
 });
+
+function enterVisitorDemo(shareToken: string, cookie?: string, reenter = false) {
+    const headers = { origin: fx.env.AB_APP_ORIGIN, ...(cookie && { cookie }) };
+    return fx.app.inject({
+        method: "POST",
+        url: `/api/v1/public/shares/${shareToken}/demo-session`,
+        headers,
+        payload: { reenter },
+    });
+}

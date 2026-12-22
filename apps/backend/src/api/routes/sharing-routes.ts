@@ -131,6 +131,7 @@ function registerPublicShareRoutes(app: AppServer, deps: ApiDependencies): void 
     app.post<{ Params: { shareToken: string } }>(
         "/api/v1/public/shares/:shareToken/demo-session",
         async (req, reply) => {
+            assertCsrfOrigin(req, deps.env.AB_APP_ORIGIN);
             const body = publicDemoSessionRequestSchema.parse(req.body ?? {});
             const existing = parseCookies(req.headers.cookie).ab_demo;
             const visitorToken = existing ?? generateOpaqueToken(16);

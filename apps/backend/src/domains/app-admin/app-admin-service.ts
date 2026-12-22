@@ -24,12 +24,18 @@ interface AdminState {
     adminEmail: string | null;
 }
 
-async function getOwnedProject(db: DatabaseExecutor, workspaceId: bigint, projectPublicId: string) {
-    const [project] = await db
+async function getOwnedProject(
+    db: DatabaseExecutor,
+    workspaceId: bigint,
+    projectPublicId: string,
+    lockForMutation = false,
+) {
+    const query = db
         .select()
         .from(projects)
         .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)))
         .limit(1);
+    const [project] = await (lockForMutation ? query.for("update") : query);
     if (!project || project.status !== "active") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
     }
@@ -119,7 +125,7 @@ export async function bootstrapAppAdmin(
     },
 ) {
     return db.transaction(async (tx) => {
-        const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId);
+        const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId, true);
         const state = await readAdminState(tx, project.id);
         if (state.hasAdmin) {
             throw new AppError({
@@ -163,7 +169,7 @@ export async function resetAppAdmin(
     },
 ) {
     return db.transaction(async (tx) => {
-        const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId);
+        const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId, true);
         const state = await readAdminState(tx, project.id);
         if (!state.hasAdmin) {
             throw new AppError({

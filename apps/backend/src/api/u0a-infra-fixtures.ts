@@ -12,6 +12,8 @@ import {
     acceptanceSetItems,
     acceptanceSets,
     deliveryCandidates,
+    messageAssets,
+    messages,
     projectBuilds,
     projectOperations,
     projectRepositories,
@@ -284,6 +286,17 @@ async function cleanupWorkspaceProjects(wsId: bigint) {
                         .select({ id: acceptanceSets.id })
                         .from(acceptanceSets)
                         .where(inArray(acceptanceSets.projectId, projectIds)),
+                ),
+            );
+        await fx.dbClient.db
+            .delete(messageAssets)
+            .where(
+                inArray(
+                    messageAssets.messageId,
+                    fx.dbClient.db
+                        .select({ id: messages.id })
+                        .from(messages)
+                        .where(inArray(messages.projectId, projectIds)),
                 ),
             );
     }

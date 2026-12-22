@@ -1,14 +1,18 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type {
     InstructionDeliveryMode,
     OperationKind,
     OperationStatus,
 } from "@app-builder/contracts";
-import type { AppDatabase } from "../../infrastructure/db/client.js";
-import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
+import type { z } from "zod";
+import type { appendInstructionRequestSchema } from "@app-builder/contracts";
+import type { DatabaseExecutor, DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     agentRuns,
+    agentToolCalls,
+    assets,
+    messageAssets,
     conversations,
     messages,
     operationInstructions,
@@ -18,6 +22,7 @@ import {
 } from "../../infrastructure/db/schema/index.js";
 import { AppError } from "../errors.js";
 import { canTransitionOperation, isTerminalOperationStatus } from "./state-machine.js";
+import { publicVersionId } from "./operation-detail-service.js";
 import { appendOperationEvent } from "./operation-service.js";
 
 export interface ControlOperationInput {
@@ -27,6 +32,8 @@ export interface ControlOperationInput {
     action: "interrupt" | "resume" | "stop";
 }
 
+type InstructionRequest = z.infer<typeof appendInstructionRequestSchema>;
+
 export interface AppendInstructionInput {
     workspaceId: bigint;
     projectPublicId: string;
@@ -34,6 +41,9 @@ export interface AppendInstructionInput {
     content: string;
     clientSubmitId: string;
     deliveryMode: InstructionDeliveryMode;
+    resumeIfPaused?: boolean;
+    assets?: InstructionRequest["assets"];
+    visualEditRef?: InstructionRequest["visualEditRef"];
 }
 
 export interface RespondInteractionInput {
@@ -57,7 +67,7 @@ async function lockProjectAndOperation(
         .from(projects)
         .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)))
         .for("update");
-    if (!project) {
+    if (!project || project.status !== "active") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
     }
     const [op] = await tx
@@ -82,7 +92,7 @@ const CONTROL_TARGET_STATUS: Record<ControlOperationInput["action"], OperationSt
     stop: "cancelling",
 };
 
-export async function controlProjectOperation(db: AppDatabase, input: ControlOperationInput) {
+export async function controlProjectOperation(db: DatabaseExecutor, input: ControlOperationInput) {
     const targetStatus = CONTROL_TARGET_STATUS[input.action];
     return db.transaction(async (tx) => {
         const { project, op } = await lockProjectAndOperation(
@@ -105,31 +115,106 @@ export async function controlProjectOperation(db: AppDatabase, input: ControlOpe
                 message: `Cannot ${input.action} operation in ${current} state`,
             });
         }
-        const now = new Date();
-        await tx
-            .update(projectOperations)
-            .set({
-                status: targetStatus,
-                ...(input.action === "stop" ? { cancellationRequestedAt: now } : {}),
-                updatedAt: now,
-            })
-            .where(eq(projectOperations.id, op.id));
-        await appendOperationEvent(tx, {
-            projectId: project.id,
-            projectPublicId: project.publicId,
-            operationId: op.id,
-            operationPublicId: op.publicId,
-            eventType: "operation.status_changed",
-            visibility: "user",
-            payload: {
-                operationId: op.publicId,
-                kind: op.kind,
-                status: targetStatus,
-                phase: op.phase,
-            },
-        });
+        if (input.action === "resume") {
+            await assertCanResume(tx, project, op);
+        }
+        await updateOperationControl(tx, project, op, targetStatus);
         return { id: op.publicId, status: targetStatus };
     });
+}
+
+async function assertCanResume(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+) {
+    if (op.finishedAt || op.status !== "paused") {
+        throw new AppError({
+            statusCode: 409,
+            code: "PROJECT_WRITE_LOCKED",
+            message: "Operation is not paused with project write ownership",
+        });
+    }
+    if (op.expectedCurrentVersionId !== project.currentVersionId) {
+        throw new AppError({
+            statusCode: 409,
+            code: "BASE_VERSION_STALE",
+            message: "Project current version changed",
+        });
+    }
+    const [unknown] = await tx
+        .select({ id: agentToolCalls.id })
+        .from(agentToolCalls)
+        .where(and(eq(agentToolCalls.operationId, op.id), eq(agentToolCalls.status, "unknown")))
+        .limit(1);
+    if (unknown) {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "Unresolved tool calls must be reconciled before resuming",
+        });
+    }
+}
+
+async function updateOperationControl(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+    status: OperationStatus,
+) {
+    const now = new Date();
+    await tx
+        .update(projectOperations)
+        .set({
+            status,
+            ...(status === "cancelling" ? { cancellationRequestedAt: now } : {}),
+            updatedAt: now,
+        })
+        .where(eq(projectOperations.id, op.id));
+    await appendOperationEvent(tx, {
+        projectId: project.id,
+        projectPublicId: project.publicId,
+        operationId: op.id,
+        operationPublicId: op.publicId,
+        eventType: "operation.status_changed",
+        visibility: "user",
+        payload: { operationId: op.publicId, kind: op.kind, status, phase: op.phase },
+    });
+}
+
+async function bindInstructionAssets(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    messageId: bigint,
+    submitted: InstructionRequest["assets"],
+) {
+    for (const [sortOrder, item] of submitted.entries()) {
+        const [asset] = await tx
+            .update(assets)
+            .set({ projectId: project.id, updatedAt: new Date() })
+            .where(
+                and(
+                    eq(assets.workspaceId, project.workspaceId),
+                    eq(assets.publicId, item.assetId),
+                    or(isNull(assets.projectId), eq(assets.projectId, project.id)),
+                ),
+            )
+            .returning({ id: assets.id });
+        if (!asset) {
+            throw new AppError({
+                statusCode: 404,
+                code: "NOT_FOUND",
+                message: "Instruction attachment not found",
+            });
+        }
+        await tx.insert(messageAssets).values({
+            messageId,
+            assetId: asset.id,
+            usageKind: item.usageKind,
+            selectionMeta: item.selectionMeta ?? null,
+            sortOrder,
+        });
+    }
 }
 
 async function allocateInstructionMessageId(
@@ -137,7 +222,7 @@ async function allocateInstructionMessageId(
     projectId: bigint,
     conversationId: bigint,
     operationId: bigint,
-    content: string,
+    input: AppendInstructionInput,
 ): Promise<bigint> {
     const [conv] = await tx
         .update(conversations)
@@ -156,7 +241,9 @@ async function allocateInstructionMessageId(
             sequence: conv!.nextSeq - 1n,
             role: "user",
             type: "instruction_followup",
-            content,
+            content: input.content,
+            clientMessageId: input.clientSubmitId,
+            metadata: input.visualEditRef ? { visualEditRef: input.visualEditRef } : {},
             operationId,
         })
         .returning({ id: messages.id });
@@ -186,8 +273,9 @@ async function insertInstructionMessage(
         project.id,
         run.conversationId,
         op.id,
-        input.content,
+        input,
     );
+    await bindInstructionAssets(tx, project, messageId, input.assets ?? []);
     const [inst] = await tx
         .insert(operationInstructions)
         .values({
@@ -204,7 +292,38 @@ async function insertInstructionMessage(
     return inst!;
 }
 
-export async function appendOperationInstruction(db: AppDatabase, input: AppendInstructionInput) {
+async function assertActiveInstruction(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    input: AppendInstructionInput,
+) {
+    if (
+        op.finishedAt ||
+        op.status === "cancelling" ||
+        isTerminalOperationStatus(op.status as OperationStatus)
+    ) {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "Operation is not active",
+        });
+    }
+    if (
+        input.visualEditRef &&
+        input.visualEditRef.versionId !== (await publicVersionId(tx, op.baseVersionId))
+    ) {
+        throw new AppError({
+            statusCode: 409,
+            code: "BASE_VERSION_STALE",
+            message: "Visual Edit reference does not match the operation base version",
+        });
+    }
+}
+
+export async function appendOperationInstruction(
+    db: DatabaseExecutor,
+    input: AppendInstructionInput,
+) {
     return db.transaction(async (tx) => {
         const { project, op } = await lockProjectAndOperation(
             tx,
@@ -212,12 +331,10 @@ export async function appendOperationInstruction(db: AppDatabase, input: AppendI
             input.projectPublicId,
             input.operationPublicId,
         );
-        if (isTerminalOperationStatus(op.status as OperationStatus)) {
-            throw new AppError({
-                statusCode: 409,
-                code: "VALIDATION_ERROR",
-                message: "Operation is not active",
-            });
+        await assertActiveInstruction(tx, op, input);
+        const resume = input.resumeIfPaused && op.status === "paused";
+        if (resume) {
+            await assertCanResume(tx, project, op);
         }
         const inst = await insertInstructionMessage(tx, project, op, input);
         await appendOperationEvent(tx, {
@@ -233,6 +350,9 @@ export async function appendOperationInstruction(db: AppDatabase, input: AppendI
                 status: inst.status,
             },
         });
+        if (resume) {
+            await updateOperationControl(tx, project, op, "preparing");
+        }
         return { id: inst.publicId, status: inst.status, deliveryMode: inst.deliveryMode };
     });
 }
@@ -282,7 +402,7 @@ async function lockPendingInteraction(
 }
 
 export async function respondToOperationInteraction(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: RespondInteractionInput,
 ) {
     const now = new Date();

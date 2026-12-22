@@ -11,11 +11,11 @@ import {
     type ApiDependencies,
 } from "../http-helpers.js";
 import {
-    listWorkspaceProjects,
     patchOwnedProject,
     restoreTrashedProject,
     trashOwnedProject,
 } from "../../domains/projects/project-service.js";
+import { listWorkspaceProjects } from "../../domains/projects/project-list-service.js";
 import { createIndependentRestore } from "../../domains/versions/restore-service.js";
 import {
     getProjectRequirements,
@@ -26,8 +26,8 @@ function registerProjectReadRoutes(app: AppServer, deps: ApiDependencies): void 
     app.get("/api/v1/projects", async (request) => {
         const ctx = await requireSession(request, deps);
         const query = listProjectsQuerySchema.parse(request.query);
-        const items = await listWorkspaceProjects(deps.db, ctx.workspaceId, query);
-        return { data: items, meta: { hasMore: false, nextCursor: null } };
+        const { items, nextCursor } = await listWorkspaceProjects(deps.db, ctx.workspaceId, query);
+        return { data: items, meta: { hasMore: nextCursor !== null, nextCursor } };
     });
 
     app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId", async (request) => {

@@ -27,6 +27,20 @@ export const previewSessionResponseSchema = z.object({
     runtimeGeneration: z.number().int().positive(),
 });
 
+export const screenshotConfirmRequestSchema = z.object({
+    contentBase64: z
+        .string()
+        .min(1)
+        .max(13_981_016)
+        .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    confirmed: z.literal(true),
+});
+
+export const screenshotConfirmResponseSchema = z.object({
+    assetId: z.string().min(1),
+    interactionId: z.string().min(1),
+});
+
 export const appAdminBootstrapRequestSchema = z.object({
     email: z.string().email(),
     password: z.string().min(10).max(128),

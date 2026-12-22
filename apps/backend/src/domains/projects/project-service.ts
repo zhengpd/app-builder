@@ -1,6 +1,5 @@
-import { and, desc, eq, ilike, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import type { ProjectView } from "@app-builder/contracts";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
@@ -14,45 +13,6 @@ import {
 import { AppError } from "../errors.js";
 
 const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
-export async function listWorkspaceProjects(
-    db: AppDatabase,
-    workspaceId: bigint,
-    options: { view: ProjectView; q?: string; limit: number },
-) {
-    const filters = [eq(projects.workspaceId, workspaceId)];
-    if (options.view === "home") {
-        filters.push(eq(projects.status, "active"), isNull(projects.archivedAt));
-    } else if (options.view === "archived") {
-        filters.push(eq(projects.status, "active"), isNotNull(projects.archivedAt));
-    } else {
-        filters.push(eq(projects.status, "trashed"));
-    }
-    if (options.q) {
-        filters.push(ilike(projects.name, `%${options.q}%`));
-    }
-
-    const rows = await db
-        .select()
-        .from(projects)
-        .where(and(...filters))
-        .orderBy(desc(projects.lastActivityAt), desc(projects.id))
-        .limit(options.limit);
-
-    return rows.map((p) => ({
-        id: p.publicId,
-        name: p.name,
-        status: p.status,
-        archivedAt: p.archivedAt?.toISOString() ?? null,
-        deletedAt: p.deletedAt?.toISOString() ?? null,
-        purgeAfter: p.purgeAfter?.toISOString() ?? null,
-        thumbnailUrl: null,
-        currentVersionNumber: null,
-        hasActiveShare: false,
-        activeOperation: null,
-        lastActivityAt: p.lastActivityAt.toISOString(),
-    }));
-}
 
 export async function getOwnedProject(
     db: AppDatabase,

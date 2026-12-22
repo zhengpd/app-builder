@@ -63,6 +63,10 @@ function registerRecoveryCodeAndInitiate(app: AppServer, deps: ApiDependencies):
         return reply.code(outcome.statusCode).send(outcome.payload);
     });
 
+    registerRecoveryInitiate(app, deps, secure);
+}
+
+function registerRecoveryInitiate(app: AppServer, deps: ApiDependencies, secure: boolean): void {
     app.post("/api/v1/workspace/recovery/initiate", async (request, reply) => {
         assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
         await enforceRateLimit(
@@ -73,9 +77,13 @@ function registerRecoveryCodeAndInitiate(app: AppServer, deps: ApiDependencies):
             60_000,
         );
         const body = recoveryInitiateRequestSchema.parse(request.body);
-        const res = await initiateRecovery(deps.db, body.recoveryCode);
+        const res = await initiateRecovery(deps.db, {
+            recoveryCode: body.recoveryCode,
+            idempotencyKey: requireIdempotencyKey(request),
+            recoveryKdfSecret: deps.env.AB_RECOVERY_KDF_SECRET,
+        });
         appendSetCookie(reply, RECOVERY_DEVICE_COOKIE, res.deviceToken, {
-            maxAgeSec: 15 * 60,
+            maxAgeSec: Math.max(1, Math.ceil((Date.parse(res.expiresAt) - Date.now()) / 1000)),
             secure,
             path: "/api/v1/workspace/recovery",
         });

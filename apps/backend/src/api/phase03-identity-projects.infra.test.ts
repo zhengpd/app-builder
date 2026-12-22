@@ -9,6 +9,10 @@ import { createLocalObjectStore } from "../infrastructure/storage/local-object-s
 import {
     assets,
     projects,
+    projectOperations,
+    projectRepositories,
+    projectShares,
+    projectVersions,
     sessions,
     users,
     workspaceMembers,
@@ -72,6 +76,10 @@ afterAll(async () => {
             await dbClient.db
                 .delete(workspaceRecoveryCodes)
                 .where(eq(workspaceRecoveryCodes.workspaceId, ws.id));
+            await dbClient.db
+                .update(projects)
+                .set({ currentVersionId: null, thumbnailAssetId: null })
+                .where(eq(projects.workspaceId, ws.id));
             await dbClient.db.delete(assets).where(eq(assets.workspaceId, ws.id));
             await dbClient.db.delete(projects).where(eq(projects.workspaceId, ws.id));
             await dbClient.db
@@ -84,6 +92,91 @@ afterAll(async () => {
     }
     await dbClient.close();
 });
+
+async function seedProjectSummaries(workspaceId: bigint, userId: bigint) {
+    const now = new Date();
+    const db = dbClient.db;
+    const [older, newer] = await db
+        .insert(projects)
+        .values([
+            {
+                publicId: nanoid(21),
+                workspaceId,
+                createdByUserId: userId,
+                name: "Older project",
+                lastActivityAt: new Date(now.getTime() - 1000),
+            },
+            {
+                publicId: nanoid(21),
+                workspaceId,
+                createdByUserId: userId,
+                name: "Newer project",
+                lastActivityAt: now,
+            },
+        ])
+        .returning();
+    const [repo] = await db
+        .insert(projectRepositories)
+        .values({
+            projectId: newer!.id,
+            repositoryKey: nanoid(21),
+        })
+        .returning();
+    const [version] = await db
+        .insert(projectVersions)
+        .values({
+            publicId: nanoid(21),
+            projectId: newer!.id,
+            repositoryId: repo!.id,
+            versionNumber: 1n,
+            commitOid: "f".repeat(40),
+            gitRef: "refs/heads/test",
+            runtimeManifest: {},
+            summary: "First version",
+        })
+        .returning();
+    const [op] = await db
+        .insert(projectOperations)
+        .values({
+            publicId: nanoid(21),
+            projectId: newer!.id,
+            initiatedByUserId: userId,
+            kind: "build",
+            status: "running",
+            phase: "implementing",
+        })
+        .returning();
+    await db.insert(projectShares).values({
+        publicId: nanoid(21),
+        projectId: newer!.id,
+        createdByUserId: userId,
+        tokenHash: nanoid(46),
+        encryptedToken: "test",
+        keyVersion: "test",
+    });
+    const [thumbnail] = await db
+        .insert(assets)
+        .values({
+            publicId: nanoid(21),
+            projectId: newer!.id,
+            workspaceId,
+            source: "screenshot",
+            mimeType: "image/png",
+            originalFilename: "thumbnail.png",
+            sizeBytes: 1n,
+            sha256: "a".repeat(64),
+            storageKey: nanoid(21),
+        })
+        .returning();
+    await db
+        .update(projects)
+        .set({
+            currentVersionId: version!.id,
+            thumbnailAssetId: thumbnail!.id,
+        })
+        .where(eq(projects.id, newer!.id));
+    return { older: older!, newer: newer!, op: op!, thumbnail: thumbnail! };
+}
 
 describe("Phase 03 API: identity, two-step recovery, assets, projects, CSRF & rate limit (infra)", () => {
     it("bootstraps anonymous workspace, updates locale, enforces D8 two-step recovery & replay", async () => {
@@ -113,13 +206,26 @@ describe("Phase 03 API: identity, two-step recovery, assets, projects, CSRF & ra
         const oldCode: string = issue.json().data.recoveryCode;
 
         // Step 1 initiate + abort leaves old code valid
+        const stepOneIdempotencyKey = `init-${nanoid(8)}`;
         const init1 = await app.inject({
             method: "POST",
             url: "/api/v1/workspace/recovery/initiate",
+            headers: { "idempotency-key": stepOneIdempotencyKey },
             payload: { recoveryCode: oldCode },
         });
         expect(init1.statusCode).toBe(200);
         const devCookie1 = extractCookie(init1.headers["set-cookie"], "ab_recovery_device");
+        const initReplay = await app.inject({
+            method: "POST",
+            url: "/api/v1/workspace/recovery/initiate",
+            headers: { "idempotency-key": stepOneIdempotencyKey },
+            payload: { recoveryCode: oldCode },
+        });
+        expect(initReplay.statusCode).toBe(200);
+        expect(initReplay.json().data).toEqual(init1.json().data);
+        expect(extractCookie(initReplay.headers["set-cookie"], "ab_recovery_device")).toBe(
+            devCookie1,
+        );
         await app.inject({
             method: "POST",
             url: "/api/v1/workspace/recovery/abort",
@@ -131,6 +237,7 @@ describe("Phase 03 API: identity, two-step recovery, assets, projects, CSRF & ra
         const init2 = await app.inject({
             method: "POST",
             url: "/api/v1/workspace/recovery/initiate",
+            headers: { "idempotency-key": `init-${nanoid(8)}` },
             payload: { recoveryCode: oldCode },
         });
         expect(init2.statusCode).toBe(200);
@@ -165,6 +272,53 @@ describe("Phase 03 API: identity, two-step recovery, assets, projects, CSRF & ra
         expect(confirmReplay.statusCode).toBe(200);
         const replayedCookie = extractCookie(confirmReplay.headers["set-cookie"], "ab_session");
         expect(replayedCookie).toBe(newCookie);
+    });
+
+    it("lists persisted project summary fields and continues the stable cursor", async () => {
+        const boot = await app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });
+        const cookie = extractCookie(boot.headers["set-cookie"], "ab_session");
+        const { user, workspace } = boot.json().data;
+        createdUserPublicIds.push(user.id);
+        const [owner] = await dbClient.db.select().from(users).where(eq(users.publicId, user.id));
+        const [space] = await dbClient.db
+            .select()
+            .from(workspaces)
+            .where(eq(workspaces.publicId, workspace.id));
+        const { older, newer, op, thumbnail } = await seedProjectSummaries(space!.id, owner!.id);
+
+        const first = await app.inject({
+            method: "GET",
+            url: "/api/v1/projects?limit=1",
+            headers: { cookie },
+        });
+        expect(first.statusCode).toBe(200);
+        expect(first.json().data).toMatchObject([
+            {
+                id: newer.publicId,
+                currentVersionNumber: 1,
+                hasActiveShare: true,
+                thumbnailUrl: `/api/v1/assets/${thumbnail.publicId}/content`,
+                activeOperation: { id: op.publicId, status: "running" },
+            },
+        ]);
+        expect(first.json().meta.hasMore).toBe(true);
+        const second = await app.inject({
+            method: "GET",
+            url: `/api/v1/projects?limit=1&cursor=${encodeURIComponent(first.json().meta.nextCursor)}`,
+            headers: { cookie },
+        });
+        expect(second.statusCode).toBe(200);
+        expect(second.json().data).toMatchObject([{ id: older.publicId, activeOperation: null }]);
+        expect(second.json().meta).toEqual({ hasMore: false, nextCursor: null });
+        const invalidCursor = Buffer.from(
+            JSON.stringify(["2026-02-31T00:00:00.000000Z", newer.publicId]),
+        ).toString("base64url");
+        const invalid = await app.inject({
+            method: "GET",
+            url: `/api/v1/projects?cursor=${invalidCursor}`,
+            headers: { cookie },
+        });
+        expect(invalid.statusCode).toBe(400);
     });
 
     it("enforces MIME magic bytes on assets, cross-workspace isolation, CSRF, and trash/restore", async () => {

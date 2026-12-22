@@ -9,7 +9,11 @@ import {
     verificationExecutionStatusSchema,
     verificationVerdictSchema,
 } from "./enums.js";
-import { messageDtoSchema, operationSummarySchema } from "./conversations-and-operations.js";
+import {
+    interactionDtoSchema,
+    messageDtoSchema,
+    operationSummarySchema,
+} from "./conversations-and-operations.js";
 
 export const conversationDtoSchema = z.object({
     id: z.string().min(1),
@@ -94,6 +98,8 @@ export const operationDetailResponseSchema = operationSummarySchema.extend({
     retryOfOperationId: z.string().nullable(),
     detailPurged: z.boolean(),
     pendingInteractionIds: z.array(z.string()),
+    interactions: z.array(interactionDtoSchema).optional(),
+    conversationId: z.string().nullable().optional(),
     latestCandidateId: z.string().nullable(),
     eventCursor: z.string().nullable(),
 });
@@ -202,6 +208,7 @@ export const appAdminActionResultSchema = z.object({
 
 export const demoSessionResponseSchema = z.object({
     demoSessionId: z.string().min(1).optional(),
+    reset: z.boolean().optional(),
     autoLoginSuppressed: z.boolean(),
     previewUrl: z.string().url().nullable().optional(),
 });

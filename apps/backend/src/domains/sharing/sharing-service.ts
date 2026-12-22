@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { ShareExpiryPreset } from "@app-builder/contracts";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
@@ -217,48 +217,137 @@ export async function revokeProjectShare(
     });
 }
 
-async function createDemoSessionForShare(
-    db: AppDatabase,
-    share: typeof projectShares.$inferSelect,
-    visitorHash: string,
-    now: Date,
-) {
-    const [sourceProject] = await db
+const DEMO_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+type DemoSession = typeof demoSessions.$inferSelect;
+type DemoProject = { id: bigint; currentVersionId: bigint };
+
+function requireActiveShare(share: typeof projectShares.$inferSelect | undefined, now: Date) {
+    if (!share || share.revokedAt !== null || (share.expiresAt && share.expiresAt <= now)) {
+        throw new AppError({
+            statusCode: 410,
+            code: "SHARE_REVOKED_OR_EXPIRED",
+            message: "Share revoked or expired",
+        });
+    }
+    return share;
+}
+
+async function lockDemoShare(tx: DatabaseTransaction, shareToken: string) {
+    const tokenHash = sha256Hex(shareToken);
+    const [initial] = await tx
+        .select()
+        .from(projectShares)
+        .where(eq(projectShares.tokenHash, tokenHash))
+        .limit(1);
+    const share = requireActiveShare(initial, new Date());
+    const [project] = await tx
         .select()
         .from(projects)
         .where(eq(projects.id, share.projectId))
+        .for("update");
+    const [current] = await tx
+        .select()
+        .from(projectShares)
+        .where(eq(projectShares.id, share.id))
         .limit(1);
-    if (!sourceProject?.currentVersionId) {
+    const now = new Date();
+    requireActiveShare(current, now);
+    if (!project?.currentVersionId || project.status !== "active") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "No published version" });
     }
-    const [envRow] = await db
+    return { share, project: { id: project.id, currentVersionId: project.currentVersionId }, now };
+}
+
+async function createDemoEnvironment(tx: DatabaseTransaction, project: DemoProject) {
+    const [created] = await tx
         .insert(applicationEnvironments)
         .values({
             publicId: nanoid(21),
-            projectId: sourceProject.id,
+            projectId: project.id,
             kind: "share_demo",
-            status: "ready",
-            activeVersionId: sourceProject.currentVersionId,
+            status: "provisioning",
+            activeVersionId: project.currentVersionId,
         })
         .returning();
-    const [created] = await db
-        .insert(demoSessions)
-        .values({
-            publicId: nanoid(21),
-            projectId: sourceProject.id,
-            shareId: share.id,
-            versionId: sourceProject.currentVersionId,
-            environmentId: envRow!.id,
-            visitorTokenHash: visitorHash,
-            autoLoginSuppressed: false,
-            status: "active",
-            lastAccessedAt: now,
-        })
-        .returning();
-    return { demoSessionId: created!.publicId, autoLoginSuppressed: false };
+    return created!.id;
 }
 
-export async function enterOrLogoutDemoSession(
+async function resetOrCreateDemo(
+    tx: DatabaseTransaction,
+    project: DemoProject,
+    shareId: bigint,
+    visitorHash: string,
+    now: Date,
+    existing: DemoSession | undefined,
+) {
+    const environmentId = await createDemoEnvironment(tx, project);
+    const publicId = nanoid(21);
+    if (existing) {
+        // Keep the prior environment isolated from the new session and its future preview.
+        await tx
+            .update(applicationEnvironments)
+            .set({ expiresAt: now, updatedAt: now })
+            .where(eq(applicationEnvironments.id, existing.environmentId));
+        await tx
+            .update(demoSessions)
+            .set({
+                publicId,
+                environmentId,
+                visitorTokenHash: visitorHash,
+                autoLoginSuppressed: false,
+                status: "active",
+                lastAccessedAt: now,
+                updatedAt: now,
+            })
+            .where(eq(demoSessions.id, existing.id));
+    } else {
+        await tx.insert(demoSessions).values({
+            publicId,
+            projectId: project.id,
+            shareId,
+            versionId: project.currentVersionId,
+            environmentId,
+            visitorTokenHash: visitorHash,
+            status: "active",
+            lastAccessedAt: now,
+        });
+    }
+    return {
+        demoSessionId: publicId,
+        autoLoginSuppressed: false,
+        ...(existing && { reset: true }),
+    };
+}
+
+async function findDemoSession(
+    tx: DatabaseTransaction,
+    shareId: bigint,
+    versionId: bigint,
+    visitorToken: string,
+) {
+    // Legacy sessions remain valid only for the exact share and version that created them.
+    const legacyHash = sha256Hex(visitorToken);
+    const visitorHash = sha256Hex(`share-demo-v1:${shareId}:${versionId}:${visitorToken}`);
+    const [existing] = await tx
+        .select()
+        .from(demoSessions)
+        .where(
+            and(
+                eq(demoSessions.shareId, shareId),
+                eq(demoSessions.versionId, versionId),
+                or(
+                    eq(demoSessions.visitorTokenHash, visitorHash),
+                    eq(demoSessions.visitorTokenHash, legacyHash),
+                ),
+            ),
+        )
+        .orderBy(desc(demoSessions.id))
+        .limit(1)
+        .for("update");
+    return { visitorHash, existing };
+}
+
+export function enterOrLogoutDemoSession(
     db: AppDatabase,
     input: {
         shareToken: string;
@@ -267,41 +356,38 @@ export async function enterOrLogoutDemoSession(
         reenter?: boolean;
     },
 ) {
-    const now = new Date();
-    const [share] = await db
-        .select()
-        .from(projectShares)
-        .where(eq(projectShares.tokenHash, sha256Hex(input.shareToken)))
-        .limit(1);
-    if (!share || share.revokedAt !== null || (share.expiresAt && share.expiresAt <= now)) {
-        throw new AppError({
-            statusCode: 410,
-            code: "SHARE_REVOKED_OR_EXPIRED",
-            message: "Share revoked or expired",
-        });
-    }
-    const visitorHash = sha256Hex(input.visitorToken);
-    const [existing] = await db
-        .select()
-        .from(demoSessions)
-        .where(eq(demoSessions.visitorTokenHash, visitorHash))
-        .limit(1);
-    if (input.action === "logout") {
-        if (existing) {
-            await db
-                .update(demoSessions)
-                .set({ autoLoginSuppressed: true, updatedAt: now })
-                .where(eq(demoSessions.id, existing.id));
+    return db.transaction(async (tx) => {
+        const { share, project, now } = await lockDemoShare(tx, input.shareToken);
+        const { visitorHash, existing } = await findDemoSession(
+            tx,
+            share.id,
+            project.currentVersionId,
+            input.visitorToken,
+        );
+        if (input.action === "logout") {
+            if (existing) {
+                await tx
+                    .update(demoSessions)
+                    .set({ autoLoginSuppressed: true, updatedAt: now })
+                    .where(eq(demoSessions.id, existing.id));
+            }
+            return { autoLoginSuppressed: true };
         }
-        return { autoLoginSuppressed: true };
-    }
-    if (existing) {
-        const suppressed = input.reenter ? false : existing.autoLoginSuppressed;
-        await db
+        if (existing?.autoLoginSuppressed && !input.reenter) {
+            return { demoSessionId: existing.publicId, autoLoginSuppressed: true };
+        }
+        const idle = existing && now.getTime() - existing.lastAccessedAt.getTime() >= DEMO_IDLE_MS;
+        if (!existing || existing.status !== "active" || idle) {
+            return resetOrCreateDemo(tx, project, share.id, visitorHash, now, existing);
+        }
+        await tx
             .update(demoSessions)
-            .set({ autoLoginSuppressed: suppressed, lastAccessedAt: now, updatedAt: now })
+            .set({
+                autoLoginSuppressed: false,
+                lastAccessedAt: now,
+                updatedAt: now,
+            })
             .where(eq(demoSessions.id, existing.id));
-        return { demoSessionId: existing.publicId, autoLoginSuppressed: suppressed };
-    }
-    return createDemoSessionForShare(db, share, visitorHash, now);
+        return { demoSessionId: existing.publicId, autoLoginSuppressed: false };
+    });
 }

@@ -4,8 +4,6 @@ import type {
     AgentRole,
     InteractionKind,
     InteractionStatus,
-    OperationPhase,
-    OperationStatus,
     ToolCallStatus,
 } from "@app-builder/contracts";
 import type { DatabaseExecutor, DatabaseTransaction } from "../../infrastructure/db/tx.js";
@@ -14,114 +12,21 @@ import {
     agentSteps,
     agentTasks,
     agentToolCalls,
-    deliveryCandidates,
     messages,
     operationInteractions,
     outboxEvents,
     projectOperations,
     projects,
-    projectVersions,
 } from "../../infrastructure/db/schema/index.js";
 import { AppError } from "../errors.js";
 import { appendOperationEvent } from "./operation-service.js";
 
-type OperationRow = typeof projectOperations.$inferSelect;
-
-async function getOwnedOperation(
-    db: DatabaseExecutor,
-    workspaceId: bigint,
-    projectPublicId: string,
-    operationPublicId: string,
-): Promise<{ project: typeof projects.$inferSelect; op: OperationRow }> {
-    const [project] = await db
-        .select()
-        .from(projects)
-        .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)))
-        .limit(1);
-    if (!project) {
-        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
-    }
-    const [op] = await db
-        .select()
-        .from(projectOperations)
-        .where(
-            and(
-                eq(projectOperations.projectId, project.id),
-                eq(projectOperations.publicId, operationPublicId),
-            ),
-        )
-        .limit(1);
-    if (!op) {
-        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Operation not found" });
-    }
-    return { project, op };
-}
-
-async function publicVersionId(
-    db: DatabaseExecutor,
-    versionId: bigint | null,
-): Promise<string | null> {
-    if (!versionId) {
-        return null;
-    }
-    const [ver] = await db
-        .select({ publicId: projectVersions.publicId })
-        .from(projectVersions)
-        .where(eq(projectVersions.id, versionId))
-        .limit(1);
-    return ver?.publicId ?? null;
-}
-
-export async function getOperationDetail(
-    db: DatabaseExecutor,
-    workspaceId: bigint,
-    projectPublicId: string,
-    operationPublicId: string,
-) {
-    const { op } = await getOwnedOperation(db, workspaceId, projectPublicId, operationPublicId);
-    const pending = await db
-        .select({ publicId: operationInteractions.publicId })
-        .from(operationInteractions)
-        .where(
-            and(
-                eq(operationInteractions.operationId, op.id),
-                eq(operationInteractions.status, "pending"),
-            ),
-        );
-    const [candidate] = await db
-        .select({ publicId: deliveryCandidates.publicId })
-        .from(deliveryCandidates)
-        .where(eq(deliveryCandidates.operationId, op.id))
-        .orderBy(asc(deliveryCandidates.id))
-        .limit(1);
-    const retryOf = op.retryOfOperationId
-        ? ((
-              await db
-                  .select({ publicId: projectOperations.publicId })
-                  .from(projectOperations)
-                  .where(eq(projectOperations.id, op.retryOfOperationId))
-                  .limit(1)
-          )[0]?.publicId ?? null)
-        : null;
-    return {
-        id: op.publicId,
-        kind: op.kind as "plan" | "build" | "restore",
-        status: op.status as OperationStatus,
-        phase: (op.phase ?? null) as OperationPhase | null,
-        inputRevision: op.inputRevision,
-        errorCode: op.errorCode,
-        startedAt: op.startedAt?.toISOString() ?? null,
-        finishedAt: op.finishedAt?.toISOString() ?? null,
-        createdAt: op.createdAt.toISOString(),
-        baseVersionId: await publicVersionId(db, op.baseVersionId),
-        expectedCurrentVersionId: await publicVersionId(db, op.expectedCurrentVersionId),
-        retryOfOperationId: retryOf,
-        detailPurged: op.detailPurgedAt !== null,
-        pendingInteractionIds: pending.map((p) => p.publicId),
-        latestCandidateId: candidate?.publicId ?? null,
-        eventCursor: null,
-    };
-}
+import {
+    getOwnedOperation,
+    publicVersionId,
+    type OperationRow,
+} from "./operation-detail-service.js";
+export { getOperationDetail } from "./operation-detail-service.js";
 
 type ToolRow = typeof agentToolCalls.$inferSelect;
 
@@ -379,6 +284,35 @@ interface RevalidateInput {
     userId: bigint;
     projectPublicId: string;
     interactionPublicId: string;
+    operationPublicId?: string;
+}
+
+async function expireInteractionForRevalidate(
+    tx: DatabaseTransaction,
+    interaction: typeof operationInteractions.$inferSelect,
+) {
+    const elapsed =
+        interaction.status === "pending" &&
+        interaction.expiresAt !== null &&
+        interaction.expiresAt.getTime() <= Date.now();
+    if (elapsed) {
+        const now = new Date();
+        await tx
+            .update(operationInteractions)
+            .set({
+                status: "expired",
+                resolvedAt: now,
+                updatedAt: now,
+            })
+            .where(eq(operationInteractions.id, interaction.id));
+    }
+    if (!elapsed && !["expired", "superseded"].includes(interaction.status)) {
+        throw new AppError({
+            statusCode: 409,
+            code: "INTERACTION_ALREADY_RESOLVED",
+            message: "Only expired or superseded interactions can be revalidated",
+        });
+    }
 }
 
 async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: RevalidateInput) {
@@ -395,6 +329,14 @@ async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: Reva
     if (!project) {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
     }
+    const scoped = input.operationPublicId
+        ? await getOwnedOperation(
+              tx,
+              input.workspaceId,
+              input.projectPublicId,
+              input.operationPublicId,
+          )
+        : null;
     const [interaction] = await tx
         .select()
         .from(operationInteractions)
@@ -402,6 +344,7 @@ async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: Reva
             and(
                 eq(operationInteractions.projectId, project.id),
                 eq(operationInteractions.publicId, input.interactionPublicId),
+                scoped ? eq(operationInteractions.operationId, scoped.op.id) : undefined,
             ),
         )
         .for("update");
@@ -412,13 +355,7 @@ async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: Reva
             message: "Interaction not found",
         });
     }
-    if (!["expired", "superseded"].includes(interaction.status)) {
-        throw new AppError({
-            statusCode: 409,
-            code: "INTERACTION_ALREADY_RESOLVED",
-            message: "Only expired or superseded interactions can be revalidated",
-        });
-    }
+    await expireInteractionForRevalidate(tx, interaction);
     return { project, interaction };
 }
 
