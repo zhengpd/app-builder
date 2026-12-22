@@ -246,3 +246,90 @@ export async function exportCleanProject(
 
     return { files, exportedPaths, excludedPaths, strippedPaths };
 }
+
+export interface TreeEntryWithSize {
+    readonly path: string;
+    readonly sizeBytes: number | null;
+}
+
+export async function listTreeWithSizes(
+    repoDir: string,
+    ref = "refs/heads/main",
+): Promise<readonly TreeEntryWithSize[]> {
+    const stdout = await runGit(repoDir, ["ls-tree", "-r", "-l", ref]);
+    const entries: TreeEntryWithSize[] = [];
+    for (const line of stdout.split("\n")) {
+        const match = line.match(/^\S+\s+blob\s+\S+\s+(\S+)\t(.+)$/);
+        if (!match) {
+            continue;
+        }
+        const rawSize = match[1]!;
+        entries.push({
+            path: match[2]!,
+            sizeBytes: rawSize === "-" ? null : Number(rawSize),
+        });
+    }
+    return entries;
+}
+
+export interface RefDiffFile {
+    readonly path: string;
+    readonly changeType: "added" | "modified" | "deleted" | "renamed";
+    readonly patch: string | null;
+}
+
+const MAX_PATCH_BYTES = 64 * 1024;
+
+export async function diffRefs(
+    repoDir: string,
+    fromRef: string,
+    toRef: string,
+): Promise<readonly RefDiffFile[]> {
+    const nameStatus = await runGit(repoDir, [
+        "diff",
+        "--no-color",
+        "--name-status",
+        "-M",
+        fromRef,
+        toRef,
+    ]);
+    const files: RefDiffFile[] = [];
+    for (const line of nameStatus.split("\n")) {
+        const parts = line.trim().split("\t");
+        if (parts.length < 2) {
+            continue;
+        }
+        const code = parts[0]![0]!;
+        const filePath = parts[parts.length - 1]!;
+        const changeType =
+            code === "A"
+                ? "added"
+                : code === "D"
+                  ? "deleted"
+                  : code === "R"
+                    ? "renamed"
+                    : "modified";
+        let patch: string | null = null;
+        try {
+            const raw = await runGit(repoDir, [
+                "diff",
+                "--no-color",
+                "-M",
+                "--unified=3",
+                fromRef,
+                toRef,
+                "--",
+                filePath,
+            ]);
+            patch = raw.length > MAX_PATCH_BYTES ? null : raw;
+        } catch {
+            patch = null;
+        }
+        files.push({ path: filePath, changeType, patch });
+    }
+    return files;
+}
+
+export async function refExists(repoDir: string, ref: string): Promise<boolean> {
+    return (await resolveParentCommit(repoDir, ref)) !== null;
+}

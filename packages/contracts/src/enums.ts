@@ -153,6 +153,7 @@ export const toolCallStatuses = [
     "unknown",
 ] as const;
 export const toolCallStatusSchema = z.enum(toolCallStatuses);
+export type ToolCallStatus = z.infer<typeof toolCallStatusSchema>;
 
 export const sideEffectLevels = ["read_only", "sandbox_write", "stateful_external"] as const;
 export const sideEffectLevelSchema = z.enum(sideEffectLevels);
@@ -181,6 +182,7 @@ export const interactionStatuses = [
     "cancelled",
 ] as const;
 export const interactionStatusSchema = z.enum(interactionStatuses);
+export type InteractionStatus = z.infer<typeof interactionStatusSchema>;
 
 export const impactLevels = ["unassessed", "low", "high", "unknown"] as const;
 export const impactLevelSchema = z.enum(impactLevels);
