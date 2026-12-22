@@ -61,6 +61,17 @@ export function getPhaseLabel(phase: OperationPhase, t: TranslationBundle["works
     return map[phase];
 }
 
+export function getAgentRoleLabel(role: string, t: TranslationBundle["workspace"]): string {
+    const map: Record<string, string> = {
+        product_manager: t.roleProductManager,
+        architect: t.roleArchitect,
+        designer: t.roleDesigner,
+        engineer: t.roleEngineer,
+        qa_engineer: t.roleQaEngineer,
+    };
+    return map[role] ?? role;
+}
+
 function getToolStatusMeta(
     status: ToolCallStatus,
     t: TranslationBundle["workspace"],
@@ -137,7 +148,9 @@ export function StepRow({ step }: { step: WorkspaceStep }) {
         <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--text-primary)]">{step.title}</span>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">{step.role}</span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                    {getAgentRoleLabel(step.role, t.workspace)}
+                </span>
             </div>
             <div className="space-y-1 pl-2 border-l-2 border-[var(--border-default)]">
                 {step.toolCalls.map((tool) => {

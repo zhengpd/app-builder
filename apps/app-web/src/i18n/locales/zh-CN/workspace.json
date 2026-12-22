@@ -5,8 +5,8 @@
     "interruptButton": "打断",
     "stopButton": "停止",
     "resumeButton": "继续构建",
-    "tabPreview": "Preview",
-    "tabCode": "Code",
+    "tabPreview": "预览",
+    "tabCode": "代码",
     "tabVersions": "版本",
     "tabShare": "分享",
     "adminReady": "应用管理员已就绪",
@@ -166,5 +166,11 @@
     "rateLimitCountdown": "请求过于频繁，请等待后重试：",
     "baseVersionStaleAction": "刷新最新项目状态",
     "modeBuildDesc": "自动规划并直接生成可预览应用",
-    "modePlanDesc": "先输出方案与验收清单，确认后再构建"
+    "modePlanDesc": "先输出方案与验收清单，确认后再构建",
+    "roleProductManager": "产品经理",
+    "roleArchitect": "架构师",
+    "roleDesigner": "设计师",
+    "roleEngineer": "工程师",
+    "roleQaEngineer": "质量工程师",
+    "modelServiceUnavailable": "模型服务暂不可用，请检查模型配置或稍后重试。"
 }

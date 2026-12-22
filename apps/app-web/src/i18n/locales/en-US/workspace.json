@@ -166,5 +166,11 @@
     "rateLimitCountdown": "Too many requests. Retry in:",
     "baseVersionStaleAction": "Refresh Project State",
     "modeBuildDesc": "Plan internally and build a live preview directly",
-    "modePlanDesc": "Draft a plan and acceptance checklist before building"
+    "modePlanDesc": "Draft a plan and acceptance checklist before building",
+    "roleProductManager": "Product Manager",
+    "roleArchitect": "Architect",
+    "roleDesigner": "Designer",
+    "roleEngineer": "Engineer",
+    "roleQaEngineer": "QA Engineer",
+    "modelServiceUnavailable": "Model service is temporarily unavailable. Check model configuration or retry later."
 }

@@ -13,14 +13,18 @@ import {
     type MessageCardActions,
 } from "./message-cards.js";
 
-function formatTimestamp(iso: string): string {
+function formatTimestamp(iso: string, locale: string): string {
     const parsed = Date.parse(iso);
     if (Number.isNaN(parsed)) return "";
-    return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return new Date(parsed).toLocaleTimeString(locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: locale === "en-US",
+    });
 }
 
 function MessageHeader({ message }: { message: DisplayMessage }) {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const roleLabel =
         message.role === "user"
             ? t.workspace.roleUser
@@ -31,7 +35,7 @@ function MessageHeader({ message }: { message: DisplayMessage }) {
         typeof message.metadata.approvedPlanArtifactId === "string"
             ? message.metadata.approvedPlanArtifactId
             : null;
-    const time = formatTimestamp(message.createdAt);
+    const time = formatTimestamp(message.createdAt, locale);
     return (
         <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5 font-medium">

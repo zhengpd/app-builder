@@ -63,5 +63,5 @@
 
 - 字典目录：`apps/app-web/src/i18n/locales/{zh-CN,en-US}/`，分 8 个平铺命名空间（`common`、`home`、`workspace`、`preview`、`versions`、`sharing`、`recovery`、`errors`）。
 - 编译期强类型校验：以 `zh-CN` 为基准，`en-US` 键集合必须 100% 对等，缺失或多余键在 `typecheck` 阶段报错。
-- 术语与错误码：保留 `Plan`、`Build`、`Preview`、`Code`、`Diff`、`Remix` 通用术语；`errors.json` 覆盖[API 契约](api-and-events.md)全部稳定 `error.code`。
+- 术语与错误码：界面导航、Tab（如中文「预览 / 代码 / 变更 / 质量」「可视化编辑」）、Agent 角色名与消息时间戳均随当前 `locale` 完整本地化，仅保留 `Remix`、`Diff` 等产品专有名词；`errors.json` 覆盖[API 契约](api-and-events.md)全部稳定 `error.code`。
 - 无感持久化：切换语言同步更新本地状态、`localStorage` 与 `PATCH /api/v1/session/preferences`，**不整页刷新、不丢失草稿/附件/SSE 连接与预览位置**；恢复空间到新设备自动继承 `users.locale`。

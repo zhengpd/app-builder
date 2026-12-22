@@ -7,7 +7,13 @@ import { Card } from "../../../components/ui/card.js";
 import { Select } from "../../../components/ui/select.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { ChatStep } from "../../../lib/sse-reducer.js";
-import { getPhaseLabel, getStatusLabel, PhaseProgressBar, StepRow } from "../conversation-cards.js";
+import {
+    getAgentRoleLabel,
+    getPhaseLabel,
+    getStatusLabel,
+    PhaseProgressBar,
+    StepRow,
+} from "../conversation-cards.js";
 import { projectChatPath, useOperationSteps } from "./chat-data.js";
 import type { ChatMutation } from "./chat-mutations.js";
 import { DeliveryActionLinks } from "./message-cards.js";
@@ -36,6 +42,7 @@ function useElapsedSeconds(running: boolean, startedAt: number | undefined): num
 }
 
 function LiveStepItem({ step }: { step: ChatStep }) {
+    const { t } = useI18n();
     const dur = formatDuration(step.durationMs);
     const running = step.status === "running";
     return (
@@ -49,7 +56,9 @@ function LiveStepItem({ step }: { step: ChatStep }) {
                 <span className="truncate">{step.title}</span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
-                <Badge tone={running ? "info" : "neutral"}>{step.role}</Badge>
+                <Badge tone={running ? "info" : "neutral"}>
+                    {getAgentRoleLabel(step.role, t.workspace)}
+                </Badge>
                 {dur ? (
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">{dur}</span>
                 ) : null}
@@ -136,7 +145,10 @@ function StepDetails({ projectId, operationId }: { projectId: string; operationI
     const steps = useOperationSteps(projectId, operationId, open, role || undefined);
     const roleOptions = [
         { value: "", label: t.workspace.stepsFilterAllRoles },
-        ...agentRoles.map((item) => ({ value: item, label: item })),
+        ...agentRoles.map((item) => ({
+            value: item,
+            label: getAgentRoleLabel(item, t.workspace),
+        })),
     ];
     return (
         <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 px-2.5 py-1.5">

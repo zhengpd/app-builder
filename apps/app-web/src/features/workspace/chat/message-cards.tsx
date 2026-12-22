@@ -302,7 +302,10 @@ export function ErrorNoticeCard({ message }: { message: DisplayMessage }) {
     const { t } = useI18n();
     const code = readStr(message.metadata.errorCode);
     const localized = code ? t.errors[code as keyof typeof t.errors] : undefined;
-    const text = localized ?? message.content;
+    const fallback = /^Model service (is temporarily )?unavailable/i.test(message.content)
+        ? t.workspace.modelServiceUnavailable
+        : message.content;
+    const text = localized ?? fallback;
     return (
         <Card
             className="space-y-1 border-red-200/80 bg-red-50/40 p-3"

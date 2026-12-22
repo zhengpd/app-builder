@@ -5,7 +5,7 @@
     "historicalRestore": "恢复为此版本",
     "staleBanner": "项目已切换至新版本（PREVIEW_VERSION_STALE），当前页面已阻断写入，非敏感草稿已保留。",
     "staleReloadButton": "重新加载新版",
-    "visualEditToggle": "Visual Edit",
+    "visualEditToggle": "可视化编辑",
     "visualEditActive": "退出点选",
     "visualEditHint": "点击下方高亮元素以定位源码，并附加到左侧输入框。",
     "viewportDesktop": "桌面",
