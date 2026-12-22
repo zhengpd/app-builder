@@ -222,11 +222,14 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
             .slice(0, 16);
         const decision = input.breaker.recordRepairRound([sig]);
         if (decision.decision === "abort") {
+            const detail = verifyRes.errorSummary
+                ? `${decision.reason ?? "Repair stalled"}\n\n${verifyRes.errorSummary}`
+                : (decision.reason ?? "Repair stalled");
             return {
                 ok: false,
                 durationMs: Date.now() - startedAt,
                 errorCode: decision.code ?? "REPAIR_STALLED",
-                errorSummary: decision.reason ?? verifyRes.errorSummary,
+                errorSummary: detail,
             };
         }
         const continued = await executeRepairRound({
@@ -420,16 +423,14 @@ async function handleOperationFailure(
     ctx: LoadedOpContext,
     error: unknown,
 ): Promise<void> {
-    const { errorCode, userMessage } = classifyOperationError(error);
-    deps.logger.error(
-        {
-            err: error,
-            projectPublicId: ctx.project.publicId,
-            operationPublicId: ctx.operation.publicId,
-            errorCode,
-        },
-        "Agent operation failed",
-    );
+    const { errorCode, userMessage, detail } = classifyOperationError(error);
+    const logFields = {
+        err: error,
+        project_id: ctx.project.publicId,
+        operation_id: ctx.operation.publicId,
+        error_code: errorCode,
+    };
+    deps.logger.error(logFields, "Agent operation failed");
     await recordOperationFailure(deps.db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
@@ -438,8 +439,10 @@ async function handleOperationFailure(
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         kind: ctx.operation.kind,
+        failedPhase: (ctx.operation.phase as OperationPhase | null) ?? null,
         errorCode,
         userMessage,
+        errorDetail: detail,
     });
 }
 
@@ -455,20 +458,17 @@ async function tryHandleInteractionResume(
     const deliveryAns = answered.find(
         (i) => i.kind === "delivery_confirmation" || i.kind === "delivery_approval",
     );
-    if (ctx.operation.kind === "build" && deliveryAns) {
-        const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
-        if (ready) {
-            await setOpRunningPhase(deps.db, ctx, "delivering");
-            const decision = (deliveryAns.decisionPayload ?? {}) as Record<string, unknown>;
-            const visibility =
-                decision.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
-            const prompt = (deliveryAns.promptPayload ?? {}) as Record<string, unknown>;
-            const summary = String(prompt.summary ?? "Build delivery confirmed.");
-            await finalizeCommittedCandidate(deps, ctx, ready.id, summary, visibility);
-            return true;
-        }
-    }
-    return false;
+    if (ctx.operation.kind !== "build" || !deliveryAns) return false;
+    const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
+    if (!ready) return false;
+    await setOpRunningPhase(deps.db, ctx, "delivering");
+    const decision = (deliveryAns.decisionPayload ?? {}) as Record<string, unknown>;
+    const visibility =
+        decision.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
+    const prompt = (deliveryAns.promptPayload ?? {}) as Record<string, unknown>;
+    const summary = String(prompt.summary ?? "Build delivery confirmed.");
+    await finalizeCommittedCandidate(deps, ctx, ready.id, summary, visibility);
+    return true;
 }
 
 export async function executeAgentOperation(

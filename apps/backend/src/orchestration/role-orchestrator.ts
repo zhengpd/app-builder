@@ -51,21 +51,34 @@ async function emitStepEvent(
     status: "running" | "succeeded" | "failed",
     durationMs?: number,
 ): Promise<void> {
+    const eventType = status === "running" ? "step.started" : "step.completed";
+    const payload =
+        status === "running"
+            ? {
+                  operationId: ctx.operation.publicId,
+                  taskId: taskPublicId,
+                  stepId: taskPublicId,
+                  role: spec.role,
+                  title: spec.title,
+              }
+            : {
+                  operationId: ctx.operation.publicId,
+                  taskId: taskPublicId,
+                  stepId: taskPublicId,
+                  role: spec.role,
+                  status,
+                  summary: spec.title,
+                  durationMs: durationMs ?? 0,
+              };
     await db.transaction(async (tx) => {
         await appendOperationEvent(tx, {
             projectId: ctx.project.id,
             projectPublicId: ctx.project.publicId,
             operationId: ctx.operation.id,
             operationPublicId: ctx.operation.publicId,
-            eventType: "step.updated",
+            eventType,
             visibility: "user",
-            payload: {
-                stepId: taskPublicId,
-                role: spec.role,
-                title: spec.title,
-                status,
-                ...(durationMs !== undefined ? { durationMs } : {}),
-            },
+            payload,
         });
     });
 }

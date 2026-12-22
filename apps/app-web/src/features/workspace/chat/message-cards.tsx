@@ -301,22 +301,39 @@ export function InstructionFollowupCard({ message }: { message: DisplayMessage }
 export function ErrorNoticeCard({ message }: { message: DisplayMessage }) {
     const { t } = useI18n();
     const code = readStr(message.metadata.errorCode);
+    const detail = readStr(message.metadata.errorDetail);
     const localized = code ? t.errors[code as keyof typeof t.errors] : undefined;
     const fallback = /^Model service (is temporarily )?unavailable/i.test(message.content)
         ? t.workspace.modelServiceUnavailable
         : message.content;
     const text = localized ?? fallback;
+    const showDetail = Boolean(detail && detail !== text);
     return (
         <Card
-            className="space-y-1 border-red-200/80 bg-red-50/40 p-3"
+            className="space-y-1.5 border-red-200/80 bg-red-50/40 p-3"
             data-testid="error-notice-card"
         >
-            <span className="text-xs font-semibold text-[var(--danger)]">
-                {t.workspace.errorNoticeTitle}
-            </span>
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--danger)]">
+                    {t.workspace.errorNoticeTitle}
+                </span>
+                {code ? (
+                    <code className="font-mono text-[10px] text-[var(--text-muted)]">{code}</code>
+                ) : null}
+            </div>
             <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--text-secondary)]">
                 {text}
             </p>
+            {showDetail ? (
+                <details className="pt-0.5 text-[11px]" data-testid="error-detail-disclosure">
+                    <summary className="cursor-pointer select-none font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                        {t.workspace.errorDetailToggle}
+                    </summary>
+                    <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-red-200/70 bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
+                        {detail}
+                    </pre>
+                </details>
+            ) : null}
         </Card>
     );
 }

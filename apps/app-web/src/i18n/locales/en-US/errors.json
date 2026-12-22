@@ -21,5 +21,7 @@
     "CONSECUTIVE_TOOL_ERRORS": "Consecutive tool failures stopped this execution.",
     "REPAIR_STALLED": "Automated repair stalled without progress.",
     "REPAIR_BUDGET_EXHAUSTED": "Automated repair limit reached. Previous version preserved; retry manually.",
-    "STREAM_INTERRUPTED": "Model stream disconnected unexpectedly. Please retry."
+    "STREAM_INTERRUPTED": "Model stream disconnected unexpectedly. Please retry.",
+    "BUILD_FAILED": "Application build or verification failed. Review diagnostic details and quality report before retrying.",
+    "MODEL_UNAVAILABLE": "Model service is temporarily unavailable. Check model configuration or retry later."
 }

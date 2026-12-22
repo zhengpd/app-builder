@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "../../../components/ui/button.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { ApiClientError } from "../../../lib/api-client.js";
-import { errorCode } from "../../../lib/error-messages.js";
+import { errorCode, errorMessage } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
 import { ChatComposer } from "./chat-composer.js";
@@ -142,12 +142,20 @@ function useWorkspaceChat(props: ChatWorkspacePanelProps, composerMode: "build" 
 
 type WorkspaceChat = ReturnType<typeof useWorkspaceChat>;
 
-function QueryError({ retry }: { retry: () => void }) {
+function QueryError({ error, retry }: { error?: unknown; retry: () => void }) {
     const { t } = useI18n();
+    const traceId = error instanceof ApiClientError ? error.traceId : undefined;
     return (
-        <div role="alert" className="flex items-center justify-between gap-2 text-sm">
-            <span>{t.errors.INTERNAL_ERROR}</span>
-            <Button onClick={retry} variant="secondary">
+        <div role="alert" className="flex items-center justify-between gap-2 text-xs">
+            <span className="min-w-0 text-[var(--danger)]">
+                {error ? errorMessage(error, t) : t.errors.INTERNAL_ERROR}
+                {traceId ? (
+                    <code className="ml-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        #{traceId}
+                    </code>
+                ) : null}
+            </span>
+            <Button size="xs" onClick={retry} variant="secondary">
                 {t.common.retry}
             </Button>
         </div>
@@ -172,6 +180,7 @@ function ChatErrorBanner({ error, projectId }: { error: unknown; projectId: stri
 
     if (!error) return null;
     const code = errorCode(error) ?? "INTERNAL_ERROR";
+    const traceId = error instanceof ApiClientError ? error.traceId : undefined;
     const isRateLimit = error instanceof ApiClientError && error.status === 429;
     const isBaseStale = code === "BASE_VERSION_STALE";
     return (
@@ -184,6 +193,11 @@ function ChatErrorBanner({ error, projectId }: { error: unknown; projectId: stri
                 {isRateLimit && remainingSec > 0
                     ? `${t.workspace.rateLimitCountdown} ${remainingSec}s`
                     : t.errors[code]}
+                {traceId ? (
+                    <code className="ml-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        #{traceId}
+                    </code>
+                ) : null}
             </span>
             {isBaseStale ? (
                 <Button
@@ -258,7 +272,10 @@ function ChatHeaderBar({
     return (
         <div className="border-b border-[var(--border-default)] pb-2.5">
             {chat.conversations.isError ? (
-                <QueryError retry={() => void chat.conversations.refetch()} />
+                <QueryError
+                    error={chat.conversations.error}
+                    retry={() => void chat.conversations.refetch()}
+                />
             ) : (
                 <ConversationSelector
                     {...props}
@@ -282,7 +299,11 @@ function ChatMessagesSection({
     chat: WorkspaceChat;
     ui: PanelFocus;
 }) {
-    if (chat.messages.isError) return <QueryError retry={() => void chat.messages.refetch()} />;
+    if (chat.messages.isError) {
+        return (
+            <QueryError error={chat.messages.error} retry={() => void chat.messages.refetch()} />
+        );
+    }
     const op = chat.operation.data;
     const footerKey = op
         ? `${op.id}:${op.status}:${op.phase ?? ""}:${op.interactions?.length ?? 0}:${chat.stream.steps.length}`
@@ -347,7 +368,10 @@ function ChatConnectionNotices({ chat }: { chat: WorkspaceChat }) {
                 </p>
             ) : null}
             {chat.operation.isError ? (
-                <QueryError retry={() => void chat.operation.refetch()} />
+                <QueryError
+                    error={chat.operation.error}
+                    retry={() => void chat.operation.refetch()}
+                />
             ) : null}
         </>
     );

@@ -41,24 +41,32 @@ function useElapsedSeconds(running: boolean, startedAt: number | undefined): num
     return Math.max(0, Math.floor((now - startedAt) / 1000));
 }
 
+function LiveStepIcon({ status }: { status: ChatStep["status"] }) {
+    if (status === "running") {
+        return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--info)]" />;
+    }
+    if (status === "failed") {
+        return <AlertCircle className="h-3 w-3 shrink-0 text-[var(--danger)]" />;
+    }
+    if (status === "cancelled") {
+        return <Square className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    }
+    return <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--success)]" />;
+}
+
 function LiveStepItem({ step }: { step: ChatStep }) {
     const { t } = useI18n();
     const dur = formatDuration(step.durationMs);
-    const running = step.status === "running";
+    const badgeTone =
+        step.status === "running" ? "info" : step.status === "failed" ? "danger" : "neutral";
     return (
         <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                {running ? (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--info)]" />
-                ) : (
-                    <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--success)]" />
-                )}
+                <LiveStepIcon status={step.status} />
                 <span className="truncate">{step.title}</span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
-                <Badge tone={running ? "info" : "neutral"}>
-                    {getAgentRoleLabel(step.role, t.workspace)}
-                </Badge>
+                <Badge tone={badgeTone}>{getAgentRoleLabel(step.role, t.workspace)}</Badge>
                 {dur ? (
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">{dur}</span>
                 ) : null}

@@ -43,6 +43,28 @@ function groupToolsByStep(toolRows: readonly ToolRow[]) {
     return toolsByStep;
 }
 
+function formatToolSummary(tool: ToolRow): string {
+    const args = (tool.sanitizedArgs ?? {}) as Record<string, unknown>;
+    const res = (tool.resultSummary ?? {}) as Record<string, unknown>;
+    const target =
+        typeof args.command === "string"
+            ? args.command.trim()
+            : typeof args.path === "string"
+              ? args.path.trim()
+              : "";
+    const rawResult =
+        typeof res.summary === "string"
+            ? res.summary.trim()
+            : typeof res.preview === "string"
+              ? res.preview.trim()
+              : "";
+    if (tool.status === "failed") {
+        return [target, rawResult].filter(Boolean).join("\n");
+    }
+    if (target) return target;
+    return rawResult.slice(0, 120);
+}
+
 function toStepDto(
     step: typeof agentSteps.$inferSelect,
     task: typeof agentTasks.$inferSelect,
@@ -61,10 +83,7 @@ function toStepDto(
             id: tool.publicId,
             toolName: tool.toolName,
             status: tool.status as ToolCallStatus,
-            summary:
-                typeof (tool.resultSummary as Record<string, unknown> | null)?.summary === "string"
-                    ? ((tool.resultSummary as Record<string, unknown>).summary as string)
-                    : "",
+            summary: formatToolSummary(tool),
             durationMs: tool.durationMs === null ? null : Number(tool.durationMs),
             errorCode: tool.errorCode,
         })),

@@ -190,6 +190,9 @@ export async function recordAgentToolCallBestEffort(input: {
         );
         if (!ref) return;
         const { stepId, nextSequence } = await resolveStepAndSequence(input.db, ref.executionId);
+        const preview = input.ok
+            ? input.outputPreview.slice(0, 240)
+            : input.outputPreview.slice(-600);
         await input.db.insert(agentToolCalls).values({
             publicId: nanoid(21),
             operationId: input.operationId,
@@ -200,9 +203,10 @@ export async function recordAgentToolCallBestEffort(input: {
             toolName: input.toolName,
             modelToolCallId: input.modelToolCallId ?? null,
             status: input.ok ? "succeeded" : "failed",
+            errorCode: input.ok ? null : "TOOL_EXECUTION_FAILED",
             sideEffectLevel: classifyToolSideEffect(input.toolName),
             sanitizedArgs: sanitizeToolArgs(input.args),
-            resultSummary: { ok: input.ok, preview: input.outputPreview.slice(0, 240) },
+            resultSummary: { ok: input.ok, summary: preview, preview },
             durationMs: BigInt(Math.max(0, Math.round(input.durationMs))),
         });
     } catch {

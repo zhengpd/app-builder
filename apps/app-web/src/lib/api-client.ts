@@ -220,6 +220,7 @@ function dispatchSseFrame(ctx: SseStreamContext, frame: { id?: string; data: str
     }
     const parsed = sseEventSchema.safeParse(raw);
     if (!parsed.success) {
+        console.warn("[sse] dropped invalid frame", parsed.error.issues, raw);
         return;
     }
     const event = parsed.data;
@@ -254,6 +255,11 @@ async function connectSseLoop(ctx: SseStreamContext, attempt: number): Promise<v
             signal: ctx.controller.signal,
         });
         if (!response.ok || !response.body) {
+            if (response.status === 401 || response.status === 403 || response.status === 404) {
+                ctx.closed = true;
+                ctx.options.onStateChange?.("closed");
+                return;
+            }
             throw new Error(`SSE HTTP ${response.status}`);
         }
         ctx.options.onStateChange?.("open");

@@ -10,7 +10,7 @@ const DELTA_FLUSH_MIN_CHARS = 80;
 export async function emitLoopProgressEvent(
     db: AppDatabase,
     ctx: LoadedOpContext,
-    eventType: "step.updated" | "message.delta",
+    eventType: "step.started" | "step.completed" | "message.delta",
     payload: Record<string, unknown>,
 ): Promise<void> {
     await db.transaction(async (tx) => {
@@ -114,12 +114,24 @@ export async function emitToolStepEvent(
     status: "running" | "succeeded" | "failed",
     durationMs?: number,
 ): Promise<void> {
-    await emitLoopProgressEvent(db, ctx, "step.updated", {
-        operationId: ctx.operation.publicId,
-        role,
-        stepId,
-        title,
-        status,
-        ...(durationMs !== undefined ? { durationMs } : {}),
-    });
+    const eventType = status === "running" ? "step.started" : "step.completed";
+    const payload =
+        status === "running"
+            ? {
+                  operationId: ctx.operation.publicId,
+                  taskId: ctx.operation.publicId,
+                  role,
+                  stepId,
+                  title,
+              }
+            : {
+                  operationId: ctx.operation.publicId,
+                  taskId: ctx.operation.publicId,
+                  role,
+                  stepId,
+                  status,
+                  summary: title,
+                  durationMs: durationMs ?? 0,
+              };
+    await emitLoopProgressEvent(db, ctx, eventType, payload);
 }

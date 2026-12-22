@@ -21,5 +21,7 @@
     "CONSECUTIVE_TOOL_ERRORS": "连续工具调用失败，已停止本次执行。",
     "REPAIR_STALLED": "自动修复未见进展，已提前停止。",
     "REPAIR_BUDGET_EXHAUSTED": "自动修复已达次数上限，已保留上一可用版本，可手动重试。",
-    "STREAM_INTERRUPTED": "模型输出连接中断，请重试。"
+    "STREAM_INTERRUPTED": "模型输出连接中断，请重试。",
+    "BUILD_FAILED": "应用构建或验证失败，请查看诊断详情与质量报告后重试。",
+    "MODEL_UNAVAILABLE": "模型服务暂不可用，请检查模型配置或稍后重试。"
 }

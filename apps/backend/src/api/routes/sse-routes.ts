@@ -23,6 +23,7 @@ interface UserVisibleEventRow {
     sequence: bigint;
     eventType: string;
     payload: unknown;
+    createdAt: Date;
 }
 
 function formatSseFrame(id: string, event: string, data: unknown): string {
@@ -30,17 +31,31 @@ function formatSseFrame(id: string, event: string, data: unknown): string {
 }
 
 function formatHeartbeatFrame(): string {
+    const now = new Date().toISOString();
     return formatSseFrame("heartbeat", "stream.heartbeat", {
-        serverTime: new Date().toISOString(),
+        type: "stream.heartbeat",
+        protocolVersion: 1,
+        timestamp: now,
+        serverTime: now,
     });
 }
 
 function formatEventRow(row: UserVisibleEventRow): string {
-    return formatSseFrame(
-        formatEventCursor(row.operationPublicId, row.sequence),
-        row.eventType,
-        row.payload,
-    );
+    const cursor = formatEventCursor(row.operationPublicId, row.sequence);
+    const body =
+        row.payload && typeof row.payload === "object"
+            ? (row.payload as Record<string, unknown>)
+            : {};
+    const envelope = {
+        operationId: row.operationPublicId,
+        ...body,
+        type: row.eventType,
+        protocolVersion: 1,
+        eventCursor: cursor,
+        timestamp:
+            typeof body.timestamp === "string" ? body.timestamp : row.createdAt.toISOString(),
+    };
+    return formatSseFrame(cursor, row.eventType, envelope);
 }
 
 function shouldStreamSse(accept: string | undefined, once: string | undefined): boolean {
@@ -59,6 +74,7 @@ async function queryUserVisibleEvents(
             sequence: operationEvents.sequence,
             eventType: operationEvents.eventType,
             payload: operationEvents.payload,
+            createdAt: operationEvents.createdAt,
         })
         .from(operationEvents)
         .innerJoin(projectOperations, eq(projectOperations.id, operationEvents.operationId))

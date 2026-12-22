@@ -150,6 +150,50 @@ export function PhaseProgressBar(props: {
     );
 }
 
+function formatToolDuration(ms: number | null): string | null {
+    if (ms === null || ms < 0) return null;
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function ToolCallRow({
+    tool,
+    t,
+}: {
+    tool: WorkspaceStep["toolCalls"][number];
+    t: TranslationBundle["workspace"];
+}) {
+    const meta = getToolStatusMeta(tool.status, t);
+    const dur = formatToolDuration(tool.durationMs);
+    const summary = tool.summary.trim();
+    const isFailed = tool.status === "failed";
+    return (
+        <div className="space-y-1">
+            <div className="flex items-start justify-between gap-2 text-xs">
+                <span className="min-w-0 break-words text-[var(--text-secondary)]">
+                    <code className="font-mono text-[11px] text-[var(--text-primary)]">
+                        {tool.toolName}
+                    </code>
+                    {!isFailed && summary ? ` · ${summary}` : null}
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                    {dur ? (
+                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {dur}
+                        </span>
+                    ) : null}
+                    <Badge tone={meta.tone}>{meta.label}</Badge>
+                </span>
+            </div>
+            {isFailed && summary ? (
+                <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-md border border-red-200/80 bg-red-50/50 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--danger)]">
+                    {summary}
+                </pre>
+            ) : null}
+        </div>
+    );
+}
+
 export function StepRow({ step }: { step: WorkspaceStep }) {
     const { t } = useI18n();
     return (
@@ -160,26 +204,10 @@ export function StepRow({ step }: { step: WorkspaceStep }) {
                     {getAgentRoleLabel(step.role, t.workspace)}
                 </span>
             </div>
-            <div className="space-y-1 pl-2 border-l-2 border-[var(--border-default)]">
-                {step.toolCalls.map((tool) => {
-                    const meta = getToolStatusMeta(tool.status, t.workspace);
-                    return (
-                        <div
-                            key={tool.id}
-                            className="flex items-start justify-between gap-2 text-xs"
-                        >
-                            <span className="text-[var(--text-secondary)]">
-                                <code className="font-mono text-[11px] text-[var(--text-primary)]">
-                                    {tool.toolName}
-                                </code>{" "}
-                                · {tool.summary}
-                            </span>
-                            <Badge tone={meta.tone} className="shrink-0">
-                                {meta.label}
-                            </Badge>
-                        </div>
-                    );
-                })}
+            <div className="space-y-1.5 border-l-2 border-[var(--border-default)] pl-2">
+                {step.toolCalls.map((tool) => (
+                    <ToolCallRow key={tool.id} tool={tool} t={t.workspace} />
+                ))}
             </div>
         </div>
     );

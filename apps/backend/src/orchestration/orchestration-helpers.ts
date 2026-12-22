@@ -426,18 +426,28 @@ export async function commitVerifiedBuildToVersion(
 export function classifyOperationError(error: unknown): {
     errorCode: string;
     userMessage: string;
+    detail?: string;
 } {
+    const detail = error instanceof Error ? error.message.trim().slice(0, 1000) : undefined;
     if (error instanceof ProviderRequestError) {
         return {
             errorCode: error.operationErrorCode ?? "MODEL_UNAVAILABLE",
-            userMessage: `Model service unavailable: ${error.message}`,
+            userMessage: "Model service is temporarily unavailable. Please retry later.",
+            detail,
         };
     }
-    const msg = error instanceof Error ? error.message : String(error);
     if (error && typeof error === "object" && "errorCode" in error) {
-        return { errorCode: String((error as { errorCode: unknown }).errorCode), userMessage: msg };
+        return {
+            errorCode: String((error as { errorCode: unknown }).errorCode),
+            userMessage: "Execution could not be completed. The previous version is preserved.",
+            detail,
+        };
     }
-    return { errorCode: "INTERNAL_ERROR", userMessage: `Operation failed: ${msg}` };
+    return {
+        errorCode: "INTERNAL_ERROR",
+        userMessage: "Execution failed unexpectedly. The previous version is preserved.",
+        detail,
+    };
 }
 
 export async function recordOperationFailure(
@@ -450,30 +460,27 @@ export async function recordOperationFailure(
         readonly operationId: bigint;
         readonly operationPublicId: string;
         readonly kind: string;
+        readonly failedPhase?: OperationPhase | null;
         readonly errorCode: string;
         readonly userMessage: string;
+        readonly errorDetail?: string;
     },
 ): Promise<void> {
-    await transitionOperationStatus(db, {
-        projectId: input.projectId,
-        projectPublicId: input.projectPublicId,
-        operationId: input.operationId,
-        operationPublicId: input.operationPublicId,
-        kind: input.kind,
-        status: "failed",
-        phase: null,
-        errorCode: input.errorCode,
-        markFinished: true,
-    });
+    const [cur] = await db
+        .select({ phase: projectOperations.phase })
+        .from(projectOperations)
+        .where(eq(projectOperations.id, input.operationId))
+        .limit(1);
+    const phase = (cur?.phase as OperationPhase | null) ?? input.failedPhase ?? null;
+    await transitionOperationStatus(db, { ...input, status: "failed", phase, markFinished: true });
     await appendAssistantMessage(db, {
-        projectId: input.projectId,
-        projectPublicId: input.projectPublicId,
-        conversationId: input.conversationId,
-        conversationPublicId: input.conversationPublicId,
-        operationId: input.operationId,
-        operationPublicId: input.operationPublicId,
+        ...input,
         type: "error_notice",
         content: input.userMessage,
-        metadata: { errorCode: input.errorCode },
+        metadata: {
+            errorCode: input.errorCode,
+            ...(phase ? { failedPhase: phase } : {}),
+            ...(input.errorDetail ? { errorDetail: input.errorDetail } : {}),
+        },
     });
 }
