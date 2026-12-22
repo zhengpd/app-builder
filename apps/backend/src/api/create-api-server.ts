@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import type { ReadinessProbe } from "../infrastructure/readiness.js";
+import { inspectSystemDiagnostics } from "../infrastructure/diagnostics.js";
 import { createBaseServer, type AppServer } from "./create-base-server.js";
 import type { ApiDependencies } from "./http-helpers.js";
 import { registerSessionRoutes } from "./routes/session-routes.js";
@@ -35,6 +36,8 @@ export function createApiServer(options: {
         registerVersionRoutes(app, options.deps);
         registerPreviewRoutes(app, options.deps);
         registerAppAdminRoutes(app, options.deps);
+        const { db, env } = options.deps;
+        app.get("/health/diagnostics", async () => inspectSystemDiagnostics(db, env.REDIS_URL));
     }
 
     return app;
