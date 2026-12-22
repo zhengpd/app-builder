@@ -1,17 +1,39 @@
 import { defineConfig } from "@playwright/test";
+import { apiPort, webPort } from "./e2e/ports.js";
+
+const baseURL = `http://127.0.0.1:${webPort}`;
+const shutdown = { signal: "SIGTERM" as const, timeout: 5_000 };
 
 export default defineConfig({
     testDir: "./e2e",
     timeout: 30_000,
     retries: 0,
     use: {
-        baseURL: "http://127.0.0.1:5173",
+        baseURL,
         headless: true,
     },
-    webServer: {
-        command: "./node_modules/.bin/vp dev apps/app-web --host 127.0.0.1 --port 5173",
-        url: "http://127.0.0.1:5173",
-        reuseExistingServer: true,
-        timeout: 30_000,
-    },
+    webServer: [
+        {
+            command:
+                "pnpm --filter @app-builder/backend exec tsx src/testing/playwright-fixtures.ts",
+            env: {
+                NODE_ENV: "test",
+                AB_E2E_FIXTURE_SERVER: "1",
+                AB_API_PORT: String(apiPort),
+                AB_APP_ORIGIN: baseURL,
+                NODE_OPTIONS: [process.env.NODE_OPTIONS, "--conditions=source"]
+                    .filter(Boolean)
+                    .join(" "),
+            },
+            url: `http://127.0.0.1:${apiPort}/health/ready`,
+            gracefulShutdown: shutdown,
+            timeout: 30_000,
+        },
+        {
+            command: `./node_modules/.bin/vp dev apps/app-web --config e2e/vite.config.ts --host 127.0.0.1 --port ${webPort} --strictPort`,
+            url: baseURL,
+            gracefulShutdown: shutdown,
+            timeout: 30_000,
+        },
+    ],
 });
