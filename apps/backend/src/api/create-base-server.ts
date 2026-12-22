@@ -1,6 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import Fastify, { type FastifyInstance, type RawServerDefault } from "fastify";
+import Fastify, {
+    type FastifyInstance,
+    type FastifyReply,
+    type FastifyRequest,
+    type RawServerDefault,
+} from "fastify";
 import { nanoid } from "nanoid";
+import { ZodError } from "zod";
 import {
     createErrorEnvelope,
     healthLiveSchema,
@@ -8,6 +14,7 @@ import {
     type ServiceName,
 } from "@app-builder/contracts";
 import type { Logger } from "pino";
+import { AppError } from "../domains/errors.js";
 import { evaluateReadiness } from "../domains/health/evaluate-readiness.js";
 import type { ReadinessProbe } from "../infrastructure/readiness.js";
 
@@ -17,6 +24,40 @@ export interface HealthServerOptions {
     service: ServiceName;
     logger: Logger;
     probes: readonly ReadinessProbe[];
+}
+
+function handleServerError(error: unknown, request: FastifyRequest, reply: FastifyReply): void {
+    if (error instanceof AppError) {
+        const envelope = createErrorEnvelope({
+            code: error.code,
+            message: error.message,
+            traceId: request.id,
+            retryable: error.retryable,
+            retryAfterMs: error.retryAfterMs,
+            details: error.details,
+        });
+        reply.code(error.statusCode).send(envelope);
+        return;
+    }
+    if (error instanceof ZodError) {
+        const envelope = createErrorEnvelope({
+            code: "VALIDATION_ERROR",
+            message: "Request validation failed",
+            traceId: request.id,
+            retryable: false,
+            details: { issues: error.issues },
+        });
+        reply.code(400).send(envelope);
+        return;
+    }
+    request.log.error({ err: error, trace_id: request.id }, "unhandled_request_error");
+    const envelope = createErrorEnvelope({
+        code: "INTERNAL_ERROR",
+        message: "Unexpected internal error",
+        traceId: request.id,
+        retryable: false,
+    });
+    reply.code(500).send(envelope);
 }
 
 export function createBaseServer(options: HealthServerOptions): AppServer {
@@ -41,16 +82,6 @@ export function createBaseServer(options: HealthServerOptions): AppServer {
         return payload;
     });
 
-    app.setErrorHandler((error, request, reply) => {
-        request.log.error({ err: error, trace_id: request.id }, "unhandled_request_error");
-        const envelope = createErrorEnvelope({
-            code: "INTERNAL_ERROR",
-            message: "Unexpected internal error",
-            traceId: request.id,
-            retryable: false,
-        });
-        reply.code(500).send(envelope);
-    });
-
+    app.setErrorHandler(handleServerError);
     return app;
 }

@@ -1,0 +1,103 @@
+import { and, eq } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import type { AppDatabase } from "../../infrastructure/db/client.js";
+import { assets, projects } from "../../infrastructure/db/schema/index.js";
+import { detectAllowedImageMime, sha256Hex } from "../../infrastructure/crypto.js";
+import type { ObjectStore } from "../../infrastructure/storage/local-object-store.js";
+import { AppError } from "../errors.js";
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+async function resolveOptionalProjectId(
+    db: AppDatabase,
+    workspaceId: bigint,
+    projectPublicId?: string,
+): Promise<bigint | null> {
+    if (!projectPublicId) {
+        return null;
+    }
+    const [project] = await db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)))
+        .limit(1);
+    if (!project) {
+        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
+    }
+    return project.id;
+}
+
+export interface UploadAssetInput {
+    workspaceId: bigint;
+    userId: bigint;
+    projectPublicId?: string;
+    originalFilename: string;
+    data: Buffer;
+}
+
+export async function uploadWorkspaceAsset(
+    db: AppDatabase,
+    objectStore: ObjectStore,
+    input: UploadAssetInput,
+) {
+    if (input.data.length === 0 || input.data.length > MAX_UPLOAD_BYTES) {
+        throw new AppError({
+            statusCode: 400,
+            code: "VALIDATION_ERROR",
+            message: "Asset size must be between 1 byte and 10 MB",
+        });
+    }
+    const detectedMime = detectAllowedImageMime(input.data);
+    if (!detectedMime) {
+        throw new AppError({
+            statusCode: 400,
+            code: "VALIDATION_ERROR",
+            message: "Unsupported or spoofed image file format",
+        });
+    }
+
+    const projectId = await resolveOptionalProjectId(db, input.workspaceId, input.projectPublicId);
+    const storageKey = await objectStore.put(input.data, "assets");
+    const [asset] = await db
+        .insert(assets)
+        .values({
+            publicId: nanoid(21),
+            workspaceId: input.workspaceId,
+            projectId,
+            uploadedByUserId: input.userId,
+            source: "user_upload",
+            mimeType: detectedMime,
+            originalFilename: input.originalFilename.slice(0, 200),
+            sizeBytes: BigInt(input.data.length),
+            sha256: sha256Hex(input.data),
+            storageKey,
+            status: "ready",
+        })
+        .returning();
+
+    return {
+        id: asset!.publicId,
+        mimeType: asset!.mimeType,
+        sizeBytes: Number(asset!.sizeBytes),
+        originalFilename: asset!.originalFilename,
+    };
+}
+
+export async function readOwnedAsset(
+    db: AppDatabase,
+    objectStore: ObjectStore,
+    workspaceId: bigint,
+    assetPublicId: string,
+): Promise<{ mimeType: string; data: Buffer }> {
+    const [asset] = await db
+        .select()
+        .from(assets)
+        .where(and(eq(assets.publicId, assetPublicId), eq(assets.workspaceId, workspaceId)))
+        .limit(1);
+
+    if (!asset || asset.status !== "ready") {
+        throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Asset not found" });
+    }
+    const data = await objectStore.get(asset.storageKey);
+    return { mimeType: asset.mimeType, data };
+}

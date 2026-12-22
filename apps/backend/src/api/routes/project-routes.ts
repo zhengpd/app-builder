@@ -1,0 +1,98 @@
+import { listProjectsQuerySchema, patchProjectRequestSchema } from "@app-builder/contracts";
+import type { AppServer } from "../create-base-server.js";
+import { assertCsrfOrigin, requireSession, type ApiDependencies } from "../http-helpers.js";
+import {
+    getOwnedProject,
+    listWorkspaceProjects,
+    patchOwnedProject,
+    restoreTrashedProject,
+    trashOwnedProject,
+} from "../../domains/projects/project-service.js";
+
+function registerProjectReadRoutes(app: AppServer, deps: ApiDependencies): void {
+    app.get("/api/v1/projects", async (request) => {
+        const ctx = await requireSession(request, deps);
+        const query = listProjectsQuerySchema.parse(request.query);
+        const items = await listWorkspaceProjects(deps.db, ctx.workspaceId, query);
+        return { data: items, meta: { hasMore: false, nextCursor: null } };
+    });
+
+    app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId", async (request) => {
+        const ctx = await requireSession(request, deps);
+        const project = await getOwnedProject(deps.db, ctx.workspaceId, request.params.projectId);
+        return {
+            data: {
+                id: project.publicId,
+                name: project.name,
+                status: project.status,
+                archivedAt: project.archivedAt?.toISOString() ?? null,
+                deletedAt: project.deletedAt?.toISOString() ?? null,
+                purgeAfter: project.purgeAfter?.toISOString() ?? null,
+                appAdmin: { authEnabled: false, hasAdmin: false },
+            },
+            meta: { eventCursor: null },
+        };
+    });
+}
+
+function registerProjectTrashRoutes(app: AppServer, deps: ApiDependencies): void {
+    app.delete<{ Params: { projectId: string } }>(
+        "/api/v1/projects/:projectId",
+        async (request) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const ctx = await requireSession(request, deps);
+            const trashed = await trashOwnedProject(
+                deps.db,
+                ctx.workspaceId,
+                ctx.userId,
+                request.params.projectId,
+            );
+            return {
+                data: {
+                    id: trashed.publicId,
+                    status: trashed.status,
+                    deletedAt: trashed.deletedAt?.toISOString() ?? null,
+                    purgeAfter: trashed.purgeAfter?.toISOString() ?? null,
+                },
+            };
+        },
+    );
+
+    app.post<{ Params: { projectId: string } }>(
+        "/api/v1/projects/:projectId/restore-trash",
+        async (request) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const ctx = await requireSession(request, deps);
+            const restored = await restoreTrashedProject(
+                deps.db,
+                ctx.workspaceId,
+                ctx.userId,
+                request.params.projectId,
+            );
+            return { data: { id: restored.publicId, status: restored.status } };
+        },
+    );
+}
+
+export function registerProjectRoutes(app: AppServer, deps: ApiDependencies): void {
+    registerProjectReadRoutes(app, deps);
+    app.patch<{ Params: { projectId: string } }>("/api/v1/projects/:projectId", async (request) => {
+        assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+        const ctx = await requireSession(request, deps);
+        const body = patchProjectRequestSchema.parse(request.body);
+        const updated = await patchOwnedProject(
+            deps.db,
+            ctx.workspaceId,
+            request.params.projectId,
+            body,
+        );
+        return {
+            data: {
+                id: updated.publicId,
+                name: updated.name,
+                archivedAt: updated.archivedAt?.toISOString() ?? null,
+            },
+        };
+    });
+    registerProjectTrashRoutes(app, deps);
+}
