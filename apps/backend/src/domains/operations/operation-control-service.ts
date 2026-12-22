@@ -184,6 +184,7 @@ async function updateOperationControl(
         .set({
             status,
             ...(status === "cancelling" ? { cancellationRequestedAt: now } : {}),
+            ...(status === "cancelled" ? { finishedAt: now } : {}),
             updatedAt: now,
         })
         .where(eq(projectOperations.id, op.id));
@@ -420,6 +421,28 @@ async function lockPendingInteraction(
     return interaction;
 }
 
+const REJECTION_CLOSES_KINDS = new Set(["plan_approval", "delivery_approval"]);
+
+async function applyInteractionOperationTransition(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+    interactionKind: string,
+    nextStatus: "answered" | "rejected",
+    now: Date,
+): Promise<void> {
+    if (op.status !== "waiting_for_user") return;
+    if (nextStatus === "answered") {
+        await tx
+            .update(projectOperations)
+            .set({ status: "preparing", updatedAt: now })
+            .where(eq(projectOperations.id, op.id));
+        await enqueueOperationExecution(tx, project, op);
+    } else if (REJECTION_CLOSES_KINDS.has(interactionKind)) {
+        await updateOperationControl(tx, project, op, "cancelled");
+    }
+}
+
 export async function respondToOperationInteraction(
     db: DatabaseExecutor,
     input: RespondInteractionInput,
@@ -444,13 +467,14 @@ export async function respondToOperationInteraction(
                 updatedAt: now,
             })
             .where(eq(operationInteractions.id, interaction.id));
-        if (op.status === "waiting_for_user" && nextStatus === "answered") {
-            await tx
-                .update(projectOperations)
-                .set({ status: "preparing", updatedAt: now })
-                .where(eq(projectOperations.id, op.id));
-            await enqueueOperationExecution(tx, project, op);
-        }
+        await applyInteractionOperationTransition(
+            tx,
+            project,
+            op,
+            interaction.kind,
+            nextStatus,
+            now,
+        );
         await appendOperationEvent(tx, {
             projectId: project.id,
             projectPublicId: project.publicId,

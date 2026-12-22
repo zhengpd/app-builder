@@ -203,7 +203,7 @@ export const appAdminActionResultSchema = z.object({
     authEnabled: z.boolean(),
     hasAdmin: z.boolean(),
     lastResetAt: z.string().datetime().nullable(),
-    provisioning: z.enum(["recorded", "pending_runtime"]),
+    provisioning: z.enum(["applied", "recorded", "pending_runtime"]),
 });
 
 export const demoSessionResponseSchema = z.object({

@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { DatabaseExecutor } from "../../infrastructure/db/tx.js";
@@ -6,7 +7,9 @@ import {
     auditEvents,
     projectVersions,
     projects,
+    sandboxes,
 } from "../../infrastructure/db/schema/index.js";
+import type { SandboxProvider } from "../../infrastructure/sandbox/sandbox-provider.js";
 import { sha256Hex } from "../../infrastructure/crypto.js";
 import { AppError } from "../errors.js";
 
@@ -17,11 +20,25 @@ import { AppError } from "../errors.js";
  * live sandbox is attached the result is marked `pending_runtime`.
  */
 
+export interface AppAdminRuntimeDelivery {
+    sandboxProvider?: SandboxProvider;
+    bootstrapSecret?: string;
+    fetchImpl?: typeof fetch;
+}
+
+type RuntimeDeliveryOutcome =
+    | { applied: true; endpoint: string; statusCode: number }
+    | { applied: false; reason: string };
+
 interface AdminState {
     authEnabled: boolean;
     hasAdmin: boolean;
     lastResetAt: string | null;
     adminEmail: string | null;
+}
+
+export function computeBootstrapSignature(email: string, secret: string): string {
+    return createHmac("sha256", secret).update(email).digest("hex");
 }
 
 async function getOwnedProject(
@@ -81,9 +98,12 @@ async function readAdminState(db: DatabaseExecutor, projectId: bigint): Promise<
     };
 }
 
-async function runtimeAttached(db: DatabaseExecutor, projectId: bigint): Promise<boolean> {
+async function findActiveOwnerSandboxRef(
+    db: DatabaseExecutor,
+    projectId: bigint,
+): Promise<string | null> {
     const [envRow] = await db
-        .select()
+        .select({ activeSandboxId: applicationEnvironments.activeSandboxId })
         .from(applicationEnvironments)
         .where(
             and(
@@ -92,7 +112,60 @@ async function runtimeAttached(db: DatabaseExecutor, projectId: bigint): Promise
             ),
         )
         .limit(1);
-    return Boolean(envRow?.activeSandboxId);
+    if (!envRow?.activeSandboxId) {
+        return null;
+    }
+    const [sandbox] = await db
+        .select({ externalInstanceId: sandboxes.externalInstanceId })
+        .from(sandboxes)
+        .where(eq(sandboxes.id, envRow.activeSandboxId))
+        .limit(1);
+    return sandbox?.externalInstanceId ?? null;
+}
+
+async function deliverAdminToRuntime(params: {
+    sandboxRef: string | null;
+    path: "/__ab/internal/bootstrap-admin" | "/__ab/internal/reset-admin";
+    email: string | null;
+    password: string;
+    credentialSecret: string;
+    runtimeDelivery?: AppAdminRuntimeDelivery;
+}): Promise<RuntimeDeliveryOutcome | null> {
+    const provider = params.runtimeDelivery?.sandboxProvider;
+    const getEndpointUrl = provider?.getEndpointUrl;
+    if (!params.sandboxRef || !getEndpointUrl || !params.email) {
+        return null;
+    }
+    const secret = params.runtimeDelivery?.bootstrapSecret ?? params.credentialSecret;
+    const fetchFn = params.runtimeDelivery?.fetchImpl ?? fetch;
+    try {
+        const endpoint = (await getEndpointUrl.call(provider, params.sandboxRef, 3000)).replace(
+            /\/+$/,
+            "",
+        );
+        const signature = computeBootstrapSignature(params.email, secret);
+        const response = await fetchFn(`${endpoint}${params.path}`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                "x-ab-bootstrap-signature": signature,
+            },
+            body: JSON.stringify({ email: params.email, password: params.password }),
+        });
+        if (response.ok) {
+            return { applied: true, endpoint, statusCode: response.status };
+        }
+        const detail = await response.text().catch(() => "");
+        return {
+            applied: false,
+            reason: `runtime_http_${response.status}${detail ? `:${detail.slice(0, 200)}` : ""}`,
+        };
+    } catch (error) {
+        return {
+            applied: false,
+            reason: error instanceof Error ? error.message : String(error),
+        };
+    }
 }
 
 function hashAdminPassword(password: string, secret: string): string {
@@ -113,17 +186,50 @@ export async function getAppAdminState(
     };
 }
 
-export async function bootstrapAppAdmin(
-    db: DatabaseExecutor,
-    input: {
+export interface BootstrapAppAdminInput {
+    workspaceId: bigint;
+    userId: bigint;
+    projectPublicId: string;
+    email: string;
+    password: string;
+    credentialSecret: string;
+    runtimeDelivery?: AppAdminRuntimeDelivery;
+}
+
+export interface ResetAppAdminInput {
+    workspaceId: bigint;
+    userId: bigint;
+    projectPublicId: string;
+    newPassword: string;
+    credentialSecret: string;
+    runtimeDelivery?: AppAdminRuntimeDelivery;
+}
+
+async function recordAdminAudit(
+    tx: DatabaseExecutor,
+    params: {
         workspaceId: bigint;
-        userId: bigint;
+        projectId: bigint;
         projectPublicId: string;
-        email: string;
-        password: string;
-        credentialSecret: string;
+        userId: bigint;
+        action: "app_admin_bootstrapped" | "app_admin_reset";
+        metadata: Record<string, unknown>;
     },
-) {
+): Promise<void> {
+    await tx.insert(auditEvents).values({
+        publicId: nanoid(21),
+        workspaceId: params.workspaceId,
+        projectId: params.projectId,
+        actorUserId: params.userId,
+        action: params.action,
+        targetType: "project",
+        targetRef: params.projectPublicId,
+        outcome: "succeeded",
+        metadata: params.metadata,
+    });
+}
+
+export async function bootstrapAppAdmin(db: DatabaseExecutor, input: BootstrapAppAdminInput) {
     return db.transaction(async (tx) => {
         const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId, true);
         const state = await readAdminState(tx, project.id);
@@ -134,40 +240,37 @@ export async function bootstrapAppAdmin(
                 message: "Admin already initialized; use reset instead",
             });
         }
-        await tx.insert(auditEvents).values({
-            publicId: nanoid(21),
+        const sandboxRef = await findActiveOwnerSandboxRef(tx, project.id);
+        const delivery = await deliverAdminToRuntime({
+            sandboxRef,
+            path: "/__ab/internal/bootstrap-admin",
+            email: input.email,
+            password: input.password,
+            credentialSecret: input.credentialSecret,
+            runtimeDelivery: input.runtimeDelivery,
+        });
+        await recordAdminAudit(tx, {
             workspaceId: input.workspaceId,
             projectId: project.id,
-            actorUserId: input.userId,
+            projectPublicId: project.publicId,
+            userId: input.userId,
             action: "app_admin_bootstrapped",
-            targetType: "project",
-            targetRef: project.publicId,
-            outcome: "succeeded",
             metadata: {
                 email: input.email,
                 passwordHash: hashAdminPassword(input.password, input.credentialSecret),
+                ...(delivery && !delivery.applied ? { runtimeDeliveryError: delivery.reason } : {}),
             },
         });
-        const attached = await runtimeAttached(tx, project.id);
         return {
             authEnabled: true,
             hasAdmin: true,
             lastResetAt: null,
-            provisioning: attached ? ("recorded" as const) : ("pending_runtime" as const),
+            provisioning: delivery?.applied ? ("applied" as const) : ("pending_runtime" as const),
         };
     });
 }
 
-export async function resetAppAdmin(
-    db: DatabaseExecutor,
-    input: {
-        workspaceId: bigint;
-        userId: bigint;
-        projectPublicId: string;
-        newPassword: string;
-        credentialSecret: string;
-    },
-) {
+export async function resetAppAdmin(db: DatabaseExecutor, input: ResetAppAdminInput) {
     return db.transaction(async (tx) => {
         const project = await getOwnedProject(tx, input.workspaceId, input.projectPublicId, true);
         const state = await readAdminState(tx, project.id);
@@ -179,26 +282,32 @@ export async function resetAppAdmin(
             });
         }
         const now = new Date();
-        await tx.insert(auditEvents).values({
-            publicId: nanoid(21),
+        const sandboxRef = await findActiveOwnerSandboxRef(tx, project.id);
+        const delivery = await deliverAdminToRuntime({
+            sandboxRef,
+            path: "/__ab/internal/reset-admin",
+            email: state.adminEmail,
+            password: input.newPassword,
+            credentialSecret: input.credentialSecret,
+            runtimeDelivery: input.runtimeDelivery,
+        });
+        await recordAdminAudit(tx, {
             workspaceId: input.workspaceId,
             projectId: project.id,
-            actorUserId: input.userId,
+            projectPublicId: project.publicId,
+            userId: input.userId,
             action: "app_admin_reset",
-            targetType: "project",
-            targetRef: project.publicId,
-            outcome: "succeeded",
             metadata: {
                 passwordHash: hashAdminPassword(input.newPassword, input.credentialSecret),
                 revokedSessionsAt: now.toISOString(),
+                ...(delivery && !delivery.applied ? { runtimeDeliveryError: delivery.reason } : {}),
             },
         });
-        const attached = await runtimeAttached(tx, project.id);
         return {
             authEnabled: true,
             hasAdmin: true,
             lastResetAt: now.toISOString(),
-            provisioning: attached ? ("recorded" as const) : ("pending_runtime" as const),
+            provisioning: delivery?.applied ? ("applied" as const) : ("pending_runtime" as const),
         };
     });
 }

@@ -12,9 +12,21 @@ import {
     bootstrapAppAdmin,
     getAppAdminState,
     resetAppAdmin,
+    type AppAdminRuntimeDelivery,
 } from "../../domains/app-admin/app-admin-service.js";
+import { createSandboxProvider } from "../../infrastructure/sandbox/create-sandbox-provider.js";
 
 type ProjectParams = { projectId: string };
+
+function buildRuntimeDelivery(deps: ApiDependencies): AppAdminRuntimeDelivery | undefined {
+    if (!deps.env.AB_SANDBOX_PROVIDER) {
+        return undefined;
+    }
+    return {
+        sandboxProvider: createSandboxProvider(deps.env),
+        bootstrapSecret: deps.env.AB_PREVIEW_COOKIE_SECRET,
+    };
+}
 
 function registerAppAdminBootstrap(app: AppServer, deps: ApiDependencies): void {
     app.post<{ Params: ProjectParams }>(
@@ -40,6 +52,7 @@ function registerAppAdminBootstrap(app: AppServer, deps: ApiDependencies): void 
                         email: body.email,
                         password: body.password,
                         credentialSecret: deps.env.AB_PREVIEW_COOKIE_SECRET,
+                        runtimeDelivery: buildRuntimeDelivery(deps),
                     });
                     return { statusCode: 201, payload: { data: created } };
                 },
@@ -72,6 +85,7 @@ function registerAppAdminReset(app: AppServer, deps: ApiDependencies): void {
                         projectPublicId: request.params.projectId,
                         newPassword: body.newPassword,
                         credentialSecret: deps.env.AB_PREVIEW_COOKIE_SECRET,
+                        runtimeDelivery: buildRuntimeDelivery(deps),
                     });
                     return { statusCode: 200, payload: { data: reset } };
                 },

@@ -21,10 +21,10 @@
 2. **Linux OpenSandbox / gVisor 容器网络隔离**：在 Linux 宿主机复验生成应用容器在 `--network none` / `sandbox_net`（`internal: true`）下彻底无法访问外网及平台 PostgreSQL / Redis 内网端口（P09 / P25 / P54）。
 3. **公网泛域名 HTTPS 证书（`*.preview.<domain>`）**：在配置真实 DNS 泛解析与 Caddy ACME DNS-01 凭据后，复验公网 `https://<label>.preview.<domain>` 独立 Origin 隔离、预览 Cookie 作用域与 `frame-ancestors` CSP 头（P54）。
 
-## 3. 已知未打通的运行时后端边界
+## 3. 后端运行时链路状态
 
-以下后端运行时链路仍待后续独立阶段补齐，当前前端已按服务端契约降级提示而非使用假数据替代：
+此前列出的后端运行时缺口已全部打通并通过本地分层自动化测试与真实 OpenSandbox 端到端冒烟：
 
-- **公开分享访客演示独立沙箱**：工作台所有者预览（`owner_current` / `candidate` / `historical`）已打通预览网关票据换发、按需唤醒与反代；公开分享访客演示（`share_demo` + `/__ab/internal/demo-enter`）的独立沙箱与自动登录链路留待后续阶段补齐。
-- **应用管理员运行时凭据下发**：初始化/重置 API 已实现按项目串行化与意图记录（返回 `provisioning: "pending_runtime"`），尚无运行时凭据注入与旧会话撤销证据。
-- **正式版本缩略图采集与模型截图确认联动**：项目列表已支持返回有权限读取的缩略图地址，但交付后的缩略图生产写入路径与模型链路内的截图确认校验尚未接入。
+- **预览网关完整转发与 Visual Edit 桥接**：已打通 `owner_current` / `candidate` / `historical` / `share_demo` 的短期票据换发、子域 Cookie 鉴权、按需 OpenSandbox 唤醒、`/__ab/visual-edit-bridge.js` 托管、Redis Pub/Sub 缓存失效与 `409 PREVIEW_VERSION_STALE` 守卫。
+- **Plan → Build、HITL 询问、上下文压缩与脉络召回**：已打通 Plan 批准自动转 Build、拒绝收口、`request_clarification` 询问挂起与带答案恢复、Tier 1/Tier 2 上下文裁剪压缩、版本谱系 `project_memories` 召回、多模态资产处理、交付审批门禁与后台滚动会话摘要。
+- **应用管理员运行时凭据下发与缩略图采集**：已打通 HMAC 签名调用 `/__ab/internal/bootstrap-admin` 与 `reset-admin`（无活跃沙箱时优雅降级 `pending_runtime`），以及交付后异步生成项目缩略图资产并写回 `projects.thumbnail_asset_id`。

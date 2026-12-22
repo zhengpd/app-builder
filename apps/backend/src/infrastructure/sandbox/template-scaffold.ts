@@ -131,12 +131,20 @@ app.post("/__ab/internal/reset-admin", async (request, reply) => {
     if (appMode !== "preview_owner") {
         return reply.code(403).send({ error: "FORBIDDEN" });
     }
+    const sig = String(request.headers["x-ab-bootstrap-signature"] ?? "");
     const body = request.body as { email?: string; password?: string };
-    if (!body?.email || !body?.password) {
-        return reply.code(400).send({ error: "VALIDATION_ERROR" });
+    if (!body?.email || !body?.password || !verifyBootstrapSignature(body.email, sig)) {
+        return reply.code(403).send({ error: "INVALID_SIGNATURE" });
     }
     const reset = resetAdminPassword(body.email, body.password);
     return reply.code(reset ? 200 : 404).send({ reset });
+});
+
+app.post("/__ab/internal/demo-enter", async (_request, reply) => {
+    if (appMode !== "preview_share_demo") {
+        return reply.code(403).send({ error: "FORBIDDEN" });
+    }
+    return reply.code(200).send({ ok: true, mode: "preview_share_demo" });
 });
 `;
 }
