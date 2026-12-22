@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { Logger } from "pino";
 import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
+import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
 import {
     assets,
     conversationSummaries,
     conversations,
     messages,
+    projectOperations,
     projectVersions,
     projects,
 } from "../infrastructure/db/schema/index.js";
@@ -49,18 +51,27 @@ function escapeXml(value: string): string {
         .replaceAll("'", "&apos;");
 }
 
+function mergeSnippets(
+    previous: unknown,
+    rows: readonly SummaryMessageRow[],
+    role: string,
+    limit: number,
+): string[] {
+    const prior = Array.isArray(previous)
+        ? previous.filter((item): item is string => typeof item === "string")
+        : [];
+    const next = rows.filter((row) => row.role === role).map((row) => truncateSnippet(row.content));
+    return [...new Set([...prior, ...next])].slice(-limit);
+}
+
 function buildDeterministicSummary(
     rows: readonly SummaryMessageRow[],
+    previous: unknown,
     versionId?: string,
 ): { summaryText: string; structuredFacts: Record<string, unknown> } {
-    const userGoals = rows
-        .filter((row) => row.role === "user")
-        .slice(-5)
-        .map((row) => truncateSnippet(row.content));
-    const keyDecisions = rows
-        .filter((row) => row.role === "assistant")
-        .slice(-5)
-        .map((row) => truncateSnippet(row.content));
+    const prior = previous as { userGoals?: unknown; assistantUpdates?: unknown } | null;
+    const userGoals = mergeSnippets(prior?.userGoals, rows, "user", 18);
+    const assistantUpdates = mergeSnippets(prior?.assistantUpdates, rows, "assistant", 8);
     const latestAssistant = [...rows].reverse().find((row) => row.role === "assistant");
     const latestDeliveryStatus = latestAssistant
         ? `${latestAssistant.status}: ${truncateSnippet(latestAssistant.content, 100)}`
@@ -70,8 +81,8 @@ function buildDeterministicSummary(
     if (userGoals.length > 0) {
         parts.push(`User goals: ${userGoals.join(" | ")}`);
     }
-    if (keyDecisions.length > 0) {
-        parts.push(`Key decisions: ${keyDecisions.join(" | ")}`);
+    if (assistantUpdates.length > 0) {
+        parts.push(`Assistant updates: ${assistantUpdates.join(" | ")}`);
     }
     parts.push(`Latest status: ${latestDeliveryStatus}`);
     if (versionId) {
@@ -82,7 +93,7 @@ function buildDeterministicSummary(
         summaryText: parts.join("\n"),
         structuredFacts: {
             userGoals,
-            keyDecisions,
+            assistantUpdates,
             latestDeliveryStatus,
             messageCount: rows.length,
             versionPublicId: versionId ?? null,
@@ -91,7 +102,7 @@ function buildDeterministicSummary(
 }
 
 async function resolveBoundVersionId(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     projectId: bigint,
     versionPublicId?: string,
 ): Promise<bigint | null> {
@@ -111,38 +122,35 @@ async function resolveBoundVersionId(
     return row?.id ?? null;
 }
 
-async function loadConversationContext(
-    db: AppDatabase,
-    payload: ConversationSummaryJobPayload,
-): Promise<{ projectId: bigint; conversationId: bigint; newMessages: SummaryMessageRow[] } | null> {
-    const [project] = await db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(eq(projects.publicId, payload.projectPublicId))
-        .limit(1);
-    if (!project) {
-        return null;
-    }
-    const [conversation] = await db
-        .select({ id: conversations.id })
-        .from(conversations)
+async function loadSummaryDelta(
+    db: DatabaseExecutor,
+    conversationId: bigint,
+    versionId: bigint | null,
+) {
+    const [prior] = await db
+        .select({
+            sequence: conversationSummaries.coveredThroughMessageSeq,
+            structuredFacts: conversationSummaries.structuredFacts,
+        })
+        .from(conversationSummaries)
         .where(
             and(
-                eq(conversations.projectId, project.id),
-                eq(conversations.publicId, payload.conversationPublicId),
+                eq(conversationSummaries.conversationId, conversationId),
+                versionId === null
+                    ? isNull(conversationSummaries.boundVersionId)
+                    : eq(conversationSummaries.boundVersionId, versionId),
             ),
         )
+        .orderBy(
+            desc(conversationSummaries.coveredThroughMessageSeq),
+            desc(conversationSummaries.id),
+        )
         .limit(1);
-    if (!conversation) {
-        return null;
-    }
-    const [latest] = await db
-        .select({ coveredThroughMessageSeq: conversationSummaries.coveredThroughMessageSeq })
-        .from(conversationSummaries)
-        .where(eq(conversationSummaries.conversationId, conversation.id))
-        .orderBy(desc(conversationSummaries.coveredThroughMessageSeq))
-        .limit(1);
-    const lastSeq = latest?.coveredThroughMessageSeq ?? 0n;
+    const onVersion =
+        versionId === null
+            ? isNull(projectOperations.baseVersionId)
+            : eq(projectOperations.baseVersionId, versionId);
+    const planOnVersion = and(eq(projectOperations.kind, "plan"), onVersion);
     const newMessages = await db
         .select({
             sequence: messages.sequence,
@@ -151,45 +159,87 @@ async function loadConversationContext(
             content: messages.content,
         })
         .from(messages)
-        .where(and(eq(messages.conversationId, conversation.id), gt(messages.sequence, lastSeq)))
+        .leftJoin(projectOperations, eq(projectOperations.id, messages.operationId))
+        .leftJoin(
+            projectVersions,
+            and(
+                eq(projectVersions.operationId, messages.operationId),
+                versionId === null ? isNull(projectVersions.id) : eq(projectVersions.id, versionId),
+            ),
+        )
+        .where(
+            and(
+                eq(messages.conversationId, conversationId),
+                gt(messages.sequence, prior?.sequence ?? 0n),
+                or(
+                    and(eq(messages.role, "user"), or(isNull(messages.operationId), onVersion)),
+                    planOnVersion,
+                    versionId === null ? undefined : eq(projectVersions.id, versionId),
+                ),
+            ),
+        )
         .orderBy(asc(messages.sequence));
-    return { projectId: project.id, conversationId: conversation.id, newMessages };
+    return { newMessages, prior: prior?.structuredFacts };
 }
 
 export async function processConversationSummaryJob(
     deps: { readonly db: AppDatabase; readonly logger: Logger },
     payload: ConversationSummaryJobPayload,
 ): Promise<void> {
-    const ctx = await loadConversationContext(deps.db, payload);
-    if (!ctx) {
-        deps.logger.warn(payload, "Skipping conversation summary: context not found");
-        return;
-    }
-    if (ctx.newMessages.length < 1) {
-        return;
-    }
-    const maxSeq = ctx.newMessages[ctx.newMessages.length - 1]!.sequence;
-    const boundVersionId = await resolveBoundVersionId(deps.db, ctx.projectId, payload.versionId);
-    const { summaryText, structuredFacts } = buildDeterministicSummary(
-        ctx.newMessages,
-        payload.versionId,
-    );
-    await deps.db.insert(conversationSummaries).values({
-        projectId: ctx.projectId,
-        conversationId: ctx.conversationId,
-        coveredThroughMessageSeq: maxSeq,
-        boundVersionId,
-        summaryText,
-        structuredFacts,
+    const maxSeq = await deps.db.transaction(async (tx) => {
+        const [project] = await tx
+            .select({ id: projects.id, versionId: projects.currentVersionId })
+            .from(projects)
+            .where(eq(projects.publicId, payload.projectPublicId))
+            .for("share");
+        if (!project) return null;
+        const [conversation] = await tx
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(
+                and(
+                    eq(conversations.projectId, project.id),
+                    eq(conversations.publicId, payload.conversationPublicId),
+                ),
+            )
+            .for("update");
+        if (!conversation) return null;
+        const boundVersionId = payload.versionId
+            ? await resolveBoundVersionId(tx, project.id, payload.versionId)
+            : project.versionId;
+        if (payload.versionId && boundVersionId === null) return null;
+        const delta = await loadSummaryDelta(tx, conversation.id, boundVersionId);
+        if (
+            delta.newMessages.length === 0 ||
+            (!payload.versionId && delta.newMessages.length < 12)
+        ) {
+            return null;
+        }
+        const maxSeq = delta.newMessages.at(-1)!.sequence;
+        const summary = buildDeterministicSummary(
+            delta.newMessages,
+            delta.prior,
+            payload.versionId,
+        );
+        await tx.insert(conversationSummaries).values({
+            projectId: project.id,
+            conversationId: conversation.id,
+            coveredThroughMessageSeq: maxSeq,
+            boundVersionId,
+            ...summary,
+        });
+        return maxSeq;
     });
-    deps.logger.info(
-        {
-            project_id: payload.projectPublicId,
-            conversation_id: payload.conversationPublicId,
-            covered_through_seq: maxSeq.toString(),
-        },
-        "Persisted conversation summary",
-    );
+    if (maxSeq !== null) {
+        deps.logger.info(
+            {
+                project_id: payload.projectPublicId,
+                conversation_id: payload.conversationPublicId,
+                covered_through_seq: maxSeq.toString(),
+            },
+            "Persisted conversation summary",
+        );
+    }
 }
 
 function renderBrandedThumbnailSvg(

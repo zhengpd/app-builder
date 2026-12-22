@@ -1,4 +1,7 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { projectOperations } from "../infrastructure/db/schema/index.js";
 import type { Logger } from "pino";
+import { nanoid } from "nanoid";
 import type { OperationPhase, OperationStatus } from "@app-builder/contracts";
 import { ModelGateway, type UnifiedMessage } from "../agents/model-gateway.js";
 import { CircuitBreakerTracker } from "../agents/runtime-engine.js";
@@ -19,7 +22,23 @@ import {
     type BuildVerifyResult,
 } from "./build-verifier.js";
 import { evaluateRepairAbort, recordFailedBuildVerification } from "./verification-recorder.js";
-import { assembleInitialContext, type LoopCompactionState } from "./context-assembly.js";
+import {
+    claimOperationWorker,
+    ExecutionLeaseLost,
+    releaseOperationWorker,
+    renewOperationLease,
+} from "./execution-fence.js";
+import {
+    loadRecoveredContextMessages,
+    loadRecoveredContextNotes,
+    loadUnjournaledMergedSteerTexts,
+} from "./context-epoch.js";
+import {
+    appendDynamicTailHints,
+    assembleInitialContext,
+    buildWorkspaceResumeMessages,
+    type LoopCompactionState,
+} from "./context-assembly.js";
 import {
     checkAndPauseForDeliveryApproval,
     finalizePlanApproval,
@@ -49,7 +68,13 @@ import {
     maybeAppendDesignerBrief,
     runQaVerifyStep,
     runTrackedRoleLoop,
+    runTrackedRoleTask,
 } from "./role-orchestrator.js";
+import {
+    loadWorkspaceCheckpoint,
+    releaseFinishedWorkspaceCheckpoints,
+    saveWorkspaceCheckpoint,
+} from "./workspace-checkpoint.js";
 import type { ToolExecutionContext } from "./tool-executor.js";
 
 export interface HandoverCommitContext {
@@ -78,7 +103,8 @@ function setOpRunningPhase(
     ctx: LoadedOpContext,
     phase: OperationPhase,
     markStarted = false,
-): Promise<void> {
+    expectedStatus: OperationStatus = "running",
+): Promise<boolean> {
     return transitionOperationStatus(db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
@@ -88,6 +114,8 @@ function setOpRunningPhase(
         status: "running",
         phase,
         markStarted,
+        expectedStatus,
+        expectedWorkerId: ctx.workerId,
     });
 }
 
@@ -96,7 +124,14 @@ async function runPlanOperation(
     ctx: LoadedOpContext,
     gateway: ModelGateway,
 ): Promise<void> {
-    await setOpRunningPhase(deps.db, ctx, "planning", !ctx.operation.startedAt);
+    const claimed = await setOpRunningPhase(
+        deps.db,
+        ctx,
+        "planning",
+        !ctx.operation.startedAt,
+        ctx.operation.status as OperationStatus,
+    );
+    if (!claimed) return;
     const memProvider = new InMemorySandboxProvider();
     const sbx = await memProvider.provision({
         name: `plan-${ctx.operation.publicId}`,
@@ -125,6 +160,7 @@ async function runPlanOperation(
                 sandboxId: sbx.id,
                 workspaceRoot: WORKSPACE_ROOT,
                 mode: "plan",
+                objectStore: deps.objectStore,
             }),
             mode: "plan",
             role: "product_manager",
@@ -155,6 +191,7 @@ interface RepairCycleInput {
     readonly breaker: CircuitBreakerTracker;
     readonly contextWindowTokens: number;
     readonly compactionState: LoopCompactionState;
+    readonly saveWorkspace: (executionId: bigint) => Promise<void>;
 }
 
 async function executeRepairRound(
@@ -193,9 +230,15 @@ async function executeRepairRound(
             breaker: input.breaker,
             contextWindowTokens: input.contextWindowTokens,
             compactionState: input.compactionState,
+            saveWorkspace: input.saveWorkspace,
         },
     );
-    return !repairRes.stopped;
+    return !(await checkLoopHaltedOrClarified(
+        input.deps.db,
+        input.ctx,
+        repairRes,
+        "Repair loop aborted",
+    ));
 }
 
 async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCycleResult> {
@@ -242,6 +285,7 @@ async function finalizeCommittedCandidate(
     candidateId: bigint,
     summary: string,
     deliveryVisibility: "keep_public" | "make_private",
+    ownerExecutionId: bigint,
 ): Promise<void> {
     const committed = await commitDeliveryCandidate(deps.db, {
         projectId: ctx.project.id,
@@ -250,6 +294,7 @@ async function finalizeCommittedCandidate(
         summary,
         runtimeManifest: buildDefaultRuntimeManifest(),
         deliveryVisibility,
+        expectedExecutionId: ownerExecutionId,
     });
     if (deps.onHandoverCommit) {
         await deps.onHandoverCommit({
@@ -274,6 +319,38 @@ async function finalizeCommittedCandidate(
     });
 }
 
+async function commitDeliveredCandidate(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+    candidateId: bigint,
+    summary: string,
+    deliveryVisibility: "keep_public" | "make_private",
+): Promise<void> {
+    await runTrackedRoleTask(
+        deps.db,
+        ctx,
+        {
+            role: "qa_engineer",
+            kind: "deliver",
+            title: "Commit Verified Build",
+            goal: "Commit the verified delivery candidate.",
+        },
+        async (handles) => {
+            if (handles.executionId === undefined) {
+                throw new Error("Could not initialize the delivery execution.");
+            }
+            await finalizeCommittedCandidate(
+                deps,
+                ctx,
+                candidateId,
+                summary,
+                deliveryVisibility,
+                handles.executionId,
+            );
+        },
+    );
+}
+
 async function commitSandboxBuildOutput(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
@@ -281,6 +358,7 @@ async function commitSandboxBuildOutput(
     summary: string,
     durationMs: number,
     verifyResult?: BuildVerifyResult,
+    ownerExecutionId?: bigint,
 ): Promise<void> {
     const collected = await collectSandboxFiles(deps.sandboxProvider, sandboxId, WORKSPACE_ROOT);
     const repoDir = resolveRepoDir(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey);
@@ -316,7 +394,17 @@ async function commitSandboxBuildOutput(
         summary,
     );
     if (!paused) {
-        await finalizeCommittedCandidate(deps, ctx, prepared.candidateId, summary, "keep_public");
+        if (ownerExecutionId === undefined) {
+            throw new Error("A delivery execution is required before committing the build.");
+        }
+        await finalizeCommittedCandidate(
+            deps,
+            ctx,
+            prepared.candidateId,
+            summary,
+            "keep_public",
+            ownerExecutionId,
+        );
     }
 }
 
@@ -337,13 +425,29 @@ async function verifyAndCommitSandboxBuild(
         });
         throw Object.assign(new Error(summary), { errorCode: verifyOutcome.errorCode });
     }
-    await commitSandboxBuildOutput(
-        input.deps,
+    await runTrackedRoleTask(
+        input.deps.db,
         input.ctx,
-        input.toolCtx.sandboxId,
-        input.summary,
-        verifyOutcome.durationMs,
-        verifyOutcome.verifyResult,
+        {
+            role: "qa_engineer",
+            kind: "deliver",
+            title: "Prepare Verified Delivery",
+            goal: "Prepare and commit the verified delivery candidate.",
+        },
+        async (handles) => {
+            if (handles.executionId === undefined) {
+                throw new Error("Could not initialize the delivery execution.");
+            }
+            await commitSandboxBuildOutput(
+                input.deps,
+                input.ctx,
+                input.toolCtx.sandboxId,
+                input.summary,
+                verifyOutcome.durationMs,
+                verifyOutcome.verifyResult,
+                handles.executionId,
+            );
+        },
     );
 }
 
@@ -354,14 +458,39 @@ async function runBuildInSandbox(
     sandboxId: string,
 ): Promise<void> {
     const assembled = await assembleInitialContext(deps, ctx, "build", "engineer");
+    const briefOffset = assembled.messagesList.length;
     if (await maybeAppendDesignerBrief(deps.db, ctx, gateway, assembled.messagesList)) {
         await setOpRunningPhase(deps.db, ctx, "implementing");
     }
-    const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
+    const briefMessages = assembled.messagesList.slice(briefOffset);
+    const savedWorkspace = await loadWorkspaceCheckpoint(deps, ctx);
+    const seed = savedWorkspace?.files ?? (await loadWorkspaceSeedFiles(deps.env, deps.db, ctx));
+    let initialMessages = assembled.messagesList;
+    if (savedWorkspace) {
+        const [recovered, mergedSteerTexts] = await Promise.all([
+            loadRecoveredContextMessages(deps.db, ctx),
+            loadUnjournaledMergedSteerTexts(deps.db, ctx),
+        ]);
+        const notes = recovered.length === 0 ? await loadRecoveredContextNotes(deps.db, ctx) : [];
+        initialMessages = buildWorkspaceResumeMessages({
+            systemMessages: assembled.messagesList.filter((message) => message.role === "system"),
+            baseNonSystem: assembled.baseMessages.filter((message) => message.role !== "system"),
+            recovered,
+            notes,
+            dynamicTailHints: assembled.dynamicTailHints,
+            supplementalMessages: briefMessages,
+            mergedSteerTexts,
+        });
+    } else {
+        initialMessages = appendDynamicTailHints(
+            [...assembled.baseMessages, ...briefMessages],
+            assembled.dynamicTailHints,
+        );
+    }
     await prepareSandboxWorkspace(
         deps.sandboxProvider,
         sandboxId,
-        [...seed, ...assembled.webAssetFiles],
+        savedWorkspace ? seed : [...seed, ...assembled.webAssetFiles],
         WORKSPACE_ROOT,
     );
     const shared: RepairCycleInput = {
@@ -375,11 +504,23 @@ async function runBuildInSandbox(
             sandboxId,
             workspaceRoot: WORKSPACE_ROOT,
             mode: "build",
+            objectStore: deps.objectStore,
         }),
-        messagesList: assembled.messagesList,
+        messagesList: initialMessages,
         breaker: new CircuitBreakerTracker({ maxRepairRounds: deps.env.AB_MAX_REPAIR_ROUNDS }),
         contextWindowTokens: assembled.contextWindowTokens,
         compactionState: { compactions: 0 },
+        saveWorkspace: (executionId) =>
+            saveWorkspaceCheckpoint(
+                deps,
+                ctx,
+                {
+                    provider: deps.sandboxProvider,
+                    id: sandboxId,
+                    root: WORKSPACE_ROOT,
+                },
+                executionId,
+            ),
     };
     const loopRes = await runTrackedRoleLoop(
         {
@@ -402,7 +543,14 @@ async function runBuildOperation(
     ctx: LoadedOpContext,
     gateway: ModelGateway,
 ): Promise<void> {
-    await setOpRunningPhase(deps.db, ctx, "building", !ctx.operation.startedAt);
+    const claimed = await setOpRunningPhase(
+        deps.db,
+        ctx,
+        "building",
+        !ctx.operation.startedAt,
+        ctx.operation.status as OperationStatus,
+    );
+    if (!claimed) return;
     const sandbox = await deps.sandboxProvider.provision({
         name: `build-${ctx.operation.publicId}`,
         kind: "build",
@@ -447,6 +595,7 @@ async function handleOperationFailure(
         errorCode,
         userMessage,
         errorDetail: detail,
+        expectedWorkerId: ctx.workerId,
     });
 }
 
@@ -455,8 +604,9 @@ async function tryHandleInteractionResume(
     ctx: LoadedOpContext,
 ): Promise<boolean> {
     const answered = await loadAnsweredInteractions(deps.db, ctx.operation.id);
-    if (ctx.operation.kind === "plan" && answered.some((i) => i.kind === "plan_approval")) {
-        await handoffApprovedPlanToBuild(deps.db, ctx);
+    const planApproval = answered.find((i) => i.kind === "plan_approval");
+    if (ctx.operation.kind === "plan" && planApproval) {
+        await handoffApprovedPlanToBuild(deps.db, ctx, planApproval);
         return true;
     }
     const ans = answered.find(
@@ -465,12 +615,19 @@ async function tryHandleInteractionResume(
     if (ctx.operation.kind !== "build" || !ans) return false;
     const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
     if (!ready) return false;
-    await setOpRunningPhase(deps.db, ctx, "delivering");
+    const claimed = await setOpRunningPhase(
+        deps.db,
+        ctx,
+        "delivering",
+        false,
+        ctx.operation.status as OperationStatus,
+    );
+    if (!claimed) return true;
     const dec = (ans.decisionPayload ?? {}) as Record<string, unknown>;
     const vis = dec.deliveryVisibility === "make_private" ? "make_private" : "keep_public";
     const prompt = (ans.promptPayload ?? {}) as Record<string, unknown>;
     const summary = String(prompt.summary ?? "Build delivery confirmed.");
-    await finalizeCommittedCandidate(deps, ctx, ready.id, summary, vis);
+    await commitDeliveredCandidate(deps, ctx, ready.id, summary, vis);
     return true;
 }
 
@@ -478,19 +635,63 @@ export async function executeAgentOperation(
     deps: OperationRunnerDeps,
     input: { projectPublicId: string; operationPublicId: string },
 ): Promise<void> {
-    const ctx = await loadOperationContext(deps.db, input.projectPublicId, input.operationPublicId);
-    if (!ctx) {
+    const loaded = await loadOperationContext(
+        deps.db,
+        input.projectPublicId,
+        input.operationPublicId,
+    );
+    if (!loaded) {
         deps.logger.warn(input, "Agent operation context not found; skipping");
         return;
     }
+    const ctx: LoadedOpContext = { ...loaded, workerId: nanoid(21) };
     const status = ctx.operation.status as OperationStatus;
-    if (isTerminalOperationStatus(status) || SKIP_STATUSES.has(status)) return;
+    if (isTerminalOperationStatus(status) || SKIP_STATUSES.has(status) || status === "running")
+        return;
+    if (!ctx.workerId || !(await claimOperationWorker(deps.db, ctx.operation.id, ctx.workerId))) {
+        deps.logger.info(
+            { operation_id: ctx.operation.publicId },
+            "Operation is already claimed by another worker; skipping",
+        );
+        return;
+    }
+    const leaseTimer = setInterval(() => {
+        void renewOperationLease(deps.db, ctx.operation.id, ctx.workerId!).catch(() => {});
+    }, 15_000);
+    leaseTimer.unref();
     const gateway = deps.modelGateway ?? createDefaultModelGateway(deps.env);
     try {
         if (await tryHandleInteractionResume(deps, ctx)) return;
+        if (ctx.operation.budgetSnapshot === null) {
+            await deps.db
+                .update(projectOperations)
+                .set({ budgetSnapshot: { max_cost: deps.env.AB_DEFAULT_RUN_MAX_COST_USD } })
+                .where(
+                    and(
+                        eq(projectOperations.id, ctx.operation.id),
+                        isNull(projectOperations.budgetSnapshot),
+                    ),
+                );
+        }
         if (ctx.operation.kind === "plan") await runPlanOperation(deps, ctx, gateway);
         else await runBuildOperation(deps, ctx, gateway);
     } catch (error) {
-        await handleOperationFailure(deps, ctx, error);
+        if (!(error instanceof ExecutionLeaseLost)) await handleOperationFailure(deps, ctx, error);
+    } finally {
+        clearInterval(leaseTimer);
+        await releaseOperationWorker(deps.db, ctx.operation.id, ctx.workerId).catch((err) => {
+            deps.logger.warn(
+                { err, operation_id: ctx.operation.publicId },
+                "Failed to release operation worker claim",
+            );
+        });
+        if (ctx.operation.kind === "build") {
+            await releaseFinishedWorkspaceCheckpoints(deps, ctx).catch(() => {
+                deps.logger.warn(
+                    { operation_id: ctx.operation.publicId },
+                    "Failed to release workspace checkpoint",
+                );
+            });
+        }
     }
 }

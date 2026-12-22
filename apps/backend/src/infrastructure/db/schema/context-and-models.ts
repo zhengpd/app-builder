@@ -14,6 +14,7 @@ import {
     text,
     timestamp,
     unique,
+    uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { workspaces } from "./identity.js";
 import { projects } from "./projects.js";
@@ -97,6 +98,9 @@ export const agentContextEpochs = pgTable(
     (t) => [
         check("chk_context_epochs_num_pos", sql`${t.epochNumber} >= 1`),
         unique("uq_context_epochs_exec_num").on(t.executionId, t.epochNumber),
+        uniqueIndex("uq_context_epochs_active_execution")
+            .on(t.executionId)
+            .where(sql`${t.status} = 'active'`),
     ],
 );
 
@@ -118,6 +122,8 @@ export const agentMessages = pgTable(
         role: text("role").notNull(),
         contentBlocks: jsonb("content_blocks").notNull(),
         toolCallPairId: text("tool_call_pair_id"),
+        turnIndex: integer("turn_index"),
+        toolBatchId: text("tool_batch_id"),
         payloadObjectKey: text("payload_object_key"),
         tokenCount: integer("token_count"),
         createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -129,27 +135,43 @@ export const agentMessages = pgTable(
     ],
 );
 
-export const agentContextCheckpoints = pgTable("agent_context_checkpoints", {
-    id: bigint("id", { mode: "bigint" }).generatedAlwaysAsIdentity().primaryKey(),
-    projectId: bigint("project_id", { mode: "bigint" }).notNull(),
-    operationId: bigint("operation_id", { mode: "bigint" })
-        .notNull()
-        .references(() => projectOperations.id, { onDelete: "cascade" }),
-    executionId: bigint("execution_id", { mode: "bigint" })
-        .notNull()
-        .references(() => agentExecutions.id, { onDelete: "cascade" }),
-    fromEpochId: bigint("from_epoch_id", { mode: "bigint" })
-        .notNull()
-        .references(() => agentContextEpochs.id, { onDelete: "cascade" }),
-    toEpochId: bigint("to_epoch_id", { mode: "bigint" }).references(() => agentContextEpochs.id, {
-        onDelete: "set null",
-    }),
-    coveredThroughSequence: integer("covered_through_sequence").notNull(),
-    inputRevision: integer("input_revision").notNull(),
-    summaryPayload: jsonb("summary_payload").notNull(),
-    verifiedAgainstRawAt: timestamp("verified_against_raw_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const agentContextCheckpoints = pgTable(
+    "agent_context_checkpoints",
+    {
+        id: bigint("id", { mode: "bigint" }).generatedAlwaysAsIdentity().primaryKey(),
+        projectId: bigint("project_id", { mode: "bigint" }).notNull(),
+        operationId: bigint("operation_id", { mode: "bigint" })
+            .notNull()
+            .references(() => projectOperations.id, { onDelete: "cascade" }),
+        executionId: bigint("execution_id", { mode: "bigint" })
+            .notNull()
+            .references(() => agentExecutions.id, { onDelete: "cascade" }),
+        fromEpochId: bigint("from_epoch_id", { mode: "bigint" })
+            .notNull()
+            .references(() => agentContextEpochs.id, { onDelete: "cascade" }),
+        toEpochId: bigint("to_epoch_id", { mode: "bigint" }).references(
+            () => agentContextEpochs.id,
+            {
+                onDelete: "set null",
+            },
+        ),
+        coveredThroughSequence: integer("covered_through_sequence").notNull(),
+        inputRevision: integer("input_revision").notNull(),
+        summaryPayload: jsonb("summary_payload").notNull(),
+        verifiedAgainstRawAt: timestamp("verified_against_raw_at", { withTimezone: true }),
+        createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    },
+    (t) => [
+        uniqueIndex("uq_context_checkpoint_from_epoch")
+            .on(t.fromEpochId)
+            .where(sql`${t.toEpochId} IS NOT NULL`),
+        index("idx_context_checkpoint_execution_created").on(
+            t.executionId,
+            t.createdAt.desc(),
+            t.id.desc(),
+        ),
+    ],
+);
 
 export const projectMemories = pgTable(
     "project_memories",

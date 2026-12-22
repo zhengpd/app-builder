@@ -197,7 +197,9 @@ describe("preview proxy /__ab/exchange and reverse proxy", () => {
             const setCookie = String(exchangeRes.headers["set-cookie"]);
             expect(setCookie).toContain("ab_preview=");
             expect(setCookie).toContain("HttpOnly");
-            expect(setCookie).toContain("SameSite=Lax");
+            expect(setCookie).toContain("SameSite=None");
+            expect(setCookie).toContain("Secure");
+            expect(setCookie).toContain("Partitioned");
             const cookiePair = setCookie.split(";")[0]!;
 
             const getRes = await app.inject({

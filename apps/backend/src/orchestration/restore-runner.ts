@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { nanoid } from "nanoid";
 import type { Logger } from "pino";
 import type { OperationStatus } from "@app-builder/contracts";
 import type { BackendEnv } from "../config/env.js";
@@ -18,6 +19,11 @@ import {
 } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
+import {
+    claimOperationWorker,
+    releaseOperationWorker,
+    renewOperationLease,
+} from "./execution-fence.js";
 import {
     commitVerifiedBuildToVersion,
     transitionOperationStatus,
@@ -88,6 +94,7 @@ async function loadRestoreContext(
 async function performRestoreCommit(
     deps: RestoreRunnerDeps,
     ctx: LoadedRestoreContext,
+    workerId: string,
 ): Promise<void> {
     const repoDir = resolveRepoDir(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey);
     if (!repoDirExists(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey)) {
@@ -105,7 +112,7 @@ async function performRestoreCommit(
         message: summary,
         files,
     });
-    const committed = await commitVerifiedBuildToVersion(deps.db, {
+    await commitVerifiedBuildToVersion(deps.db, {
         projectId: ctx.project.id,
         operationId: ctx.operation.id,
         repositoryId: ctx.repo.id,
@@ -115,11 +122,28 @@ async function performRestoreCommit(
         expectedCurrentVersionId: ctx.operation.expectedCurrentVersionId,
         imageDigest: deps.env.AB_SANDBOX_IMAGE,
         summary,
+        expectedWorkerId: workerId,
+        restoredFromVersionId: ctx.sourceVersion.id,
     });
-    await deps.db
-        .update(projectVersions)
-        .set({ restoredFromVersionId: ctx.sourceVersion.id })
-        .where(eq(projectVersions.publicId, committed.versionId));
+}
+
+async function settleCancelledIfNeeded(
+    deps: RestoreRunnerDeps,
+    ctx: LoadedRestoreContext,
+    workerId?: string,
+): Promise<void> {
+    await transitionOperationStatus(deps.db, {
+        projectId: ctx.project.id,
+        projectPublicId: ctx.project.publicId,
+        operationId: ctx.operation.id,
+        operationPublicId: ctx.operation.publicId,
+        kind: ctx.operation.kind,
+        status: "cancelled",
+        phase: null,
+        markFinished: true,
+        expectedStatus: "cancelling",
+        ...(workerId !== undefined ? { expectedWorkerId: workerId } : {}),
+    });
 }
 
 export async function executeRestoreOperation(
@@ -131,21 +155,37 @@ export async function executeRestoreOperation(
         deps.logger.warn(input, "Restore operation context not found; skipping");
         return;
     }
-    if (isTerminalOperationStatus(ctx.operation.status as OperationStatus)) {
+    const initialStatus = ctx.operation.status as OperationStatus;
+    if (isTerminalOperationStatus(initialStatus)) return;
+    if (initialStatus === "cancelling") {
+        await settleCancelledIfNeeded(deps, ctx);
         return;
     }
-    await transitionOperationStatus(deps.db, {
-        projectId: ctx.project.id,
-        projectPublicId: ctx.project.publicId,
-        operationId: ctx.operation.id,
-        operationPublicId: ctx.operation.publicId,
-        kind: ctx.operation.kind,
-        status: "running",
-        phase: "delivering",
-        markStarted: !ctx.operation.startedAt,
-    });
+    if (initialStatus !== "queued" && initialStatus !== "preparing") return;
+    const workerId = nanoid(21);
+    if (!(await claimOperationWorker(deps.db, ctx.operation.id, workerId))) return;
+    const leaseTimer = setInterval(() => {
+        void renewOperationLease(deps.db, ctx.operation.id, workerId).catch(() => {});
+    }, 15_000);
+    leaseTimer.unref();
     try {
-        await performRestoreCommit(deps, ctx);
+        const started = await transitionOperationStatus(deps.db, {
+            projectId: ctx.project.id,
+            projectPublicId: ctx.project.publicId,
+            operationId: ctx.operation.id,
+            operationPublicId: ctx.operation.publicId,
+            kind: ctx.operation.kind,
+            status: "running",
+            phase: "delivering",
+            markStarted: !ctx.operation.startedAt,
+            expectedStatus: initialStatus,
+            expectedWorkerId: workerId,
+        });
+        if (!started) {
+            await settleCancelledIfNeeded(deps, ctx, workerId);
+            return;
+        }
+        await performRestoreCommit(deps, ctx, workerId);
     } catch (error) {
         deps.logger.error({ err: error, ...input }, "Restore operation failed");
         await transitionOperationStatus(deps.db, {
@@ -158,6 +198,12 @@ export async function executeRestoreOperation(
             phase: null,
             errorCode: "INTERNAL_ERROR",
             markFinished: true,
+            expectedStatus: "running",
+            expectedWorkerId: workerId,
         });
+        await settleCancelledIfNeeded(deps, ctx, workerId);
+    } finally {
+        clearInterval(leaseTimer);
+        await releaseOperationWorker(deps.db, ctx.operation.id, workerId).catch(() => {});
     }
 }

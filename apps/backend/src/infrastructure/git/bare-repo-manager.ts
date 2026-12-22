@@ -195,6 +195,18 @@ export async function commitFilesToRef(options: CommitFilesOptions): Promise<Com
     }
 }
 
+export async function deleteRefIfMatches(
+    repoDir: string,
+    ref: string,
+    expectedOid: string,
+): Promise<void> {
+    if (!/^refs\/app-builder\/checkpoints\/[\w-]+\/[\w-]+$/.test(ref)) {
+        throw new Error("Invalid workspace checkpoint reference.");
+    }
+    if ((await resolveParentCommit(repoDir, ref)) === null) return;
+    await runGit(repoDir, ["update-ref", "-d", ref, expectedOid]);
+}
+
 export async function listTree(
     repoDir: string,
     ref = "refs/heads/main",

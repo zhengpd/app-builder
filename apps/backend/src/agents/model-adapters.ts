@@ -135,6 +135,44 @@ export function buildOpenAiBody(
     return body;
 }
 
+export function estimateOpenAiInputTokens(
+    endpoint: ModelEndpointConfig,
+    request: ModelCompletionRequest,
+): number {
+    let visionTokens = 0;
+    const transport = buildOpenAiBody(endpoint, request);
+    const messageBodies = transport.messages as Record<string, unknown>[];
+    const measuredMessages = messageBodies.map((message) => {
+        if (!Array.isArray(message.content)) return message;
+        return {
+            ...message,
+            content: message.content.map((part: Record<string, unknown>) => {
+                if (part.type !== "image_url") return part;
+                // Vision tokenization is endpoint-specific and independent of base64 size.
+                visionTokens += 2048;
+                return { type: "image_url" };
+            }),
+        };
+    });
+    const serialized = JSON.stringify({ ...transport, messages: measuredMessages });
+    const ascii = serialized.replace(/[^\x00-\x7f]/g, "");
+    return Math.ceil(ascii.length / 3 + (serialized.length - ascii.length) * 1.5) + visionTokens;
+}
+
+async function isContextOverflow(response: Response): Promise<boolean> {
+    if (response.status !== 400 && response.status !== 413) return false;
+    const payload: unknown = await response.json().catch(() => null);
+    if (!payload || typeof payload !== "object" || !("error" in payload)) return false;
+    const error = payload.error;
+    if (!error || typeof error !== "object") return false;
+    return (
+        ("code" in error && error.code === "context_length_exceeded") ||
+        ("message" in error &&
+            typeof error.message === "string" &&
+            /maximum context length|context length exceeded/i.test(error.message))
+    );
+}
+
 async function* readSseResponseStream(
     body: ReadableStream<Uint8Array>,
 ): AsyncIterable<ModelStreamChunk> {
@@ -193,9 +231,10 @@ export class DeepSeekOpenAiCompatibleAdapter implements ModelProviderAdapter {
         });
         if (!response.ok || !response.body) {
             const retryAfterSec = Number(response.headers.get("retry-after"));
-            const detail = (await response.text().catch(() => "")).trim().slice(0, 400);
+            const contextOverflow = await isContextOverflow(response);
             throw new ProviderRequestError({
-                message: `Upstream provider HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+                message: `Upstream provider HTTP ${response.status}`,
+                contextOverflow,
                 statusCode: response.status,
                 retryable: isRetryableHttpStatus(response.status),
                 retryAfterMs: Number.isFinite(retryAfterSec) ? retryAfterSec * 1000 : undefined,

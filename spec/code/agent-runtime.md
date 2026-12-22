@@ -62,6 +62,7 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | `pkg_add_dependency` | `sandbox_write` | Engineer（Build） | `name`、`scope` | 强制核对固定版本白名单；由受控流程安装并校验锁文件 |
 | `sandbox_exec` | `sandbox_write` | Engineer（Build） | `command`、`timeout_ms?` | 仅限受控命令白名单（`typecheck`/`lint`/`test`/`build`/`drizzle-kit`）；非特权、默认断外网、默认 120s 超时 |
 | `artifact_read` | `read_only` | 全部（Plan / Build） | `artifact_public_id` | 仅同项目合法 Artifact |
+| `tool_result_read` | `read_only` | 全部（Plan / Build） | `resultObjectKey`、`offset?`、`limit?` | 仅本 Operation 的 `result_object_key`；单次请求最多 6,000 字符且响应按 JSON 序列化字节预算收缩以保证 `nextOffset` 一致；对象缺失或跨 Operation 引用时返回不可用 |
 | `artifact_write` | `stateful_external` | 全部（Plan / Build） | `logical_key`、`kind`、`content_json` | 按角色限制 `kind`，内容须通过对应 Zod Schema |
 | `memory_query` | `read_only` | 全部（Plan / Build） | `categories?`、`limit?` | 强制过滤到 `base_version_id` 谱系，排除未来版本假设 |
 | `request_clarification` | `stateful_external` | PM、Architect（Plan / Build） | `question`、`options[]`、`blocking_scope`、`impact` | 写入 `clarification` 交互并阻塞对应 Task/Run |
@@ -71,7 +72,7 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | `browser_capture_verify_screenshot` | `read_only` | QA、Designer（Build） | `route`、`viewport` | 仅截取隔离验证环境页面，自动入 `verification_evidence` |
 | `migration_check_compat` | `read_only` | QA / 编排器（Build） | `candidate_commit_oid`、`target_schema_version` | 在临时副本核验旧版读写兼容性，无法证明即阻塞 |
 
-单条工具结果直接回注上下文的上限为 **16 KB**；超大输出保留首尾摘要并将完整内容外置至对象存储（`agent_tool_calls.result_object_key`）。所有落库参数、摘要与事件先经统一脱敏管道，移除凭据、令牌、恢复码、分享原文与宿主机绝对路径。
+单条工具结果直接回注上下文的上限为 **16 KB**；超大输出保留首尾摘要并将完整内容外置至对象存储（`agent_tool_calls.result_object_key`），通过 `tool_result_read` 按 Operation 归属分页读取。所有落库参数、摘要与事件先经统一脱敏管道，移除凭据、令牌、恢复码、分享原文与宿主机绝对路径。
 
 ## 4. 无进展检测与默认技术预算
 
@@ -86,5 +87,5 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | 单次 Run 最大模型请求数 | Build 60 次 / Plan 15 次 | 超限优雅收口或置 `failed`（`BUDGET_EXCEEDED`） |
 | 单次 Execution 最大工具调用数 | 40 次 | 触发任务失败或阶段收口 |
 | 单次 Execution 最大墙钟时间（不含用户等待） | 600,000 ms（10 分钟） | 技术超时中断，保留已落盘成果 |
-| Worker 租约 TTL / 心跳周期 | 60,000 ms / 15,000 ms | 到期对账将 Execution 置 `interrupted` 并允许重派 |
+| Worker 租约 TTL / 心跳周期 | 60,000 ms / 15,000 ms | Operation claim（`worker_id` / `worker_lease_expires_at`）与 Execution 租约协同校验；到期且无活租约后恢复对账，技术重跑按任务签名累计并受 Task `max_attempts` 约束 |
 | 单次 Build 最大并行 Task 数 | 3 | 控制并发预算预留与单机沙箱负载 |

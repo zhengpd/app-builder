@@ -123,6 +123,13 @@ export const DEFAULT_TOOL_REGISTRY: readonly ToolDefinition[] = [
         description: "Read project artifact by public id.",
     },
     {
+        name: "tool_result_read",
+        sideEffectLevel: "read_only",
+        allowedRoles: ALL_ROLES,
+        allowedModes: BOTH_MODES,
+        description: "Read an externalized tool result owned by the current operation.",
+    },
+    {
         name: "artifact_write",
         sideEffectLevel: "stateful_external",
         allowedRoles: ALL_ROLES,

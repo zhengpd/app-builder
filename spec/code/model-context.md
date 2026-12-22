@@ -26,6 +26,7 @@
    - 返回真实用量：`model_requests` 置 `succeeded` 与 `usage_source = 'reported'`，`usage_reservations` 置 `settled`，原子累加 `operation_usage_summaries`。
    - 调用前取消或明确未计费失败：`model_requests` 置 `cancelled`/`failed`，`usage_reservations` 置 `released`。
    - 断流/超时且计费未知：`model_requests` 置 `timeout` 与 `usage_source = 'unknown'`，`usage_reservations` 置 `pending_reconciliation`，`operation_usage_summaries.has_pending_reconciliation = true`。
+   - Worker 恢复关闭 `in_flight` 请求时，必须在同一事务内完成请求状态迁移、预留转 `pending_reconciliation` 与 `operation_usage_summaries` 累加；只有实际完成 `in_flight` 状态迁移的请求才增加 `request_count` / `failed_request_count`。迟到到达的真实用量可以补记成本与 token 并将对应预留结清，但不得重复增加请求计数；`has_pending_reconciliation` 按是否仍存在未决预留重算。
 
 ### DeepSeek 字段映射（防重复累加）
 
@@ -66,7 +67,7 @@
    - 同一 `tool_call_pair_id` 的请求与结果必须同留或同摘要，严禁拆散配对。
 2. **Tier 2 · 跨 Epoch 检查点压缩（触及 85% 或遇 `context_length_exceeded`）**：
    - 先核对当前 Execution 无 `status IN ('running', 'unknown')` 的未决工具调用，防止用摘要误判副作用已完成。
-   - 调用 `summarization` Profile 生成结构化 `agent_context_checkpoints.summary_payload`（必含 `original_goal`、`approved_scope`、`input_revision`、`modified_files[]`、`completed_side_effects[]`、`unresolved_issues[]`、`referenced_artifact_ids[]`）。
+   - 调用 `summarization` Profile 生成结构化 `agent_context_checkpoints.summary_payload`（必含 `original_goal`、`approved_scope`、`input_revision`、`modified_files[]`、`completed_side_effects[]`、`unresolved_issues[]`、`referenced_artifact_ids[]`）。其中原始目标、批准范围、输入修订、修改文件、已确认副作用与引用产物等权威字段由程序从业务与执行记录读取并跨压缩累积合并；模型仅生成工作 notes 与 `unresolved_issues`，不得覆盖程序确认的事实或写入未验证的工具成功状态。
    - 将旧 `agent_context_epochs` 置 `compacted`，创建 `epoch_number + 1`，以「段 1 稳定前缀 + Checkpoint 摘要 + 最近 2 轮完整配对消息」继续；不因换 Epoch 重放工具或沿用过期审批。
 3. **一个月后冷恢复**：
    - 不依赖供应商缓存，不重放已清理的 `agent_messages`。

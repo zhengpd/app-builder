@@ -123,16 +123,18 @@
 ### 35. `agent_context_epochs`
 
 - 列：`id bigint PK`、`project_id bigint NOT NULL`、`run_id bigint NOT NULL FK agent_runs(operation_id) ON DELETE CASCADE`、`execution_id bigint NOT NULL FK agent_executions(id) ON DELETE CASCADE`、`epoch_number integer NOT NULL CHECK (epoch_number >= 1)`、`prefix_digest text NOT NULL`、`model_provider text NOT NULL`、`model_name text NOT NULL`、`provider_continuation_meta jsonb`、`status text NOT NULL DEFAULT 'active'`（`active`、`compacted`、`closed`）、`created_at timestamptz NOT NULL DEFAULT now()`、`closed_at timestamptz`。
-- 约束：`UNIQUE (execution_id, epoch_number)`。
+- 约束与索引：`UNIQUE (execution_id, epoch_number)`；部分唯一索引 `uq_context_epochs_active_execution ON (execution_id) WHERE status = 'active'`，保证同一 Execution 最多一个 active Epoch。
 
 ### 36. `agent_messages`
 
-- 列：`id bigint PK`、`project_id bigint NOT NULL`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`execution_id bigint NOT NULL FK agent_executions(id) ON DELETE CASCADE`、`epoch_id bigint NOT NULL FK agent_context_epochs(id) ON DELETE CASCADE`、`sequence integer NOT NULL CHECK (sequence >= 1)`、`role text NOT NULL`（`system`、`user`、`assistant`、`tool`）、`content_blocks jsonb NOT NULL`、`tool_call_pair_id text`、`payload_object_key text`、`token_count integer`、`created_at timestamptz NOT NULL DEFAULT now()`。
+- 列：`id bigint PK`、`project_id bigint NOT NULL`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`execution_id bigint NOT NULL FK agent_executions(id) ON DELETE CASCADE`、`epoch_id bigint NOT NULL FK agent_context_epochs(id) ON DELETE CASCADE`、`sequence integer NOT NULL CHECK (sequence >= 1)`、`role text NOT NULL`（`system`、`user`、`assistant`、`tool`）、`content_blocks jsonb NOT NULL`、`tool_call_pair_id text`、`turn_index integer`、`tool_batch_id text`、`payload_object_key text`、`token_count integer`、`created_at timestamptz NOT NULL DEFAULT now()`。
 - 约束与索引：`UNIQUE (execution_id, epoch_id, sequence)`；`INDEX (operation_id)`。终态 30 天清理。
 
 ### 37. `agent_context_checkpoints`
 
 - 列：`id bigint PK`、`project_id bigint NOT NULL`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`execution_id bigint NOT NULL FK agent_executions(id) ON DELETE CASCADE`、`from_epoch_id bigint NOT NULL FK agent_context_epochs(id) ON DELETE CASCADE`、`to_epoch_id bigint FK agent_context_epochs(id) ON DELETE SET NULL`、`covered_through_sequence integer NOT NULL`、`input_revision integer NOT NULL`、`summary_payload jsonb NOT NULL`、`verified_against_raw_at timestamptz`、`created_at timestamptz NOT NULL DEFAULT now()`。
+
+- 约束与索引：部分唯一索引 `uq_context_checkpoint_from_epoch ON (from_epoch_id) WHERE to_epoch_id IS NOT NULL`，支持旧 Epoch 的成功切换去重；普通索引 `idx_context_checkpoint_execution_created ON (execution_id, created_at DESC, id DESC)` 用于恢复记录查询。
 
 ### 38. `project_memories` 与 39. `conversation_summaries`
 

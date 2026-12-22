@@ -1,16 +1,19 @@
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { ExecutionLeaseLost } from "./execution-fence.js";
 import { nanoid } from "nanoid";
 import { evaluateMergeApprovalGate } from "../domains/delivery/delivery-gate-service.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
     agentRuns,
+    artifacts,
     deliveryCandidates,
     operationInteractions,
     outboxEvents,
     projectMemories,
     projectOperations,
     projectShares,
+    projects,
     projectVersions,
 } from "../infrastructure/db/schema/index.js";
 import type { DatabaseTransaction } from "../infrastructure/db/tx.js";
@@ -90,15 +93,18 @@ export async function finalizeClarificationRequest(
         kind: "clarification",
         promptPayload,
     });
-    await transitionOperationStatus(db, {
+    const transitioned = await transitionOperationStatus(db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         kind: ctx.operation.kind,
         status: "waiting_for_user",
+        expectedStatus: "running",
+        expectedWorkerId: ctx.workerId,
         phase: ctx.operation.kind === "plan" ? "planning" : "analyzing",
     });
+    if (!transitioned) throw new ExecutionLeaseLost();
 }
 
 export async function finalizePlanApproval(
@@ -139,15 +145,18 @@ export async function finalizePlanApproval(
             artifactId: persisted.planArtifactId,
         },
     });
-    await transitionOperationStatus(db, {
+    const transitioned = await transitionOperationStatus(db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         kind: ctx.operation.kind,
         status: "waiting_for_user",
+        expectedStatus: "running",
+        expectedWorkerId: ctx.workerId,
         phase: "planning",
     });
+    if (!transitioned) throw new ExecutionLeaseLost();
 }
 
 export async function loadAnsweredInteractions(db: AppDatabase, operationId: bigint) {
@@ -217,6 +226,7 @@ async function enqueueBuildOperationEvents(
 async function insertQueuedBuildOperation(
     tx: DatabaseTransaction,
     ctx: LoadedOpContext,
+    approvedPlanArtifactId: bigint,
 ): Promise<string> {
     const [buildOp] = await tx
         .insert(projectOperations)
@@ -236,6 +246,7 @@ async function insertQueuedBuildOperation(
         projectId: ctx.project.id,
         conversationId: ctx.conversation.id,
         inputMessageId: ctx.run.inputMessageId,
+        approvedPlanArtifactId,
         orchestratorVersion: "v1",
         runtimeVersion: "v1",
     });
@@ -246,13 +257,70 @@ async function insertQueuedBuildOperation(
 export async function handoffApprovedPlanToBuild(
     db: AppDatabase,
     ctx: LoadedOpContext,
+    approval: typeof operationInteractions.$inferSelect,
 ): Promise<{ buildOperationPublicId: string | null }> {
     const now = new Date();
     return db.transaction(async (tx) => {
-        await tx
+        const [project] = await tx
+            .select({ currentVersionId: projects.currentVersionId })
+            .from(projects)
+            .where(eq(projects.id, ctx.project.id))
+            .for("update");
+        if (
+            !project ||
+            project.currentVersionId !== ctx.operation.baseVersionId ||
+            project.currentVersionId !== ctx.project.currentVersionId
+        ) {
+            throw Object.assign(
+                new Error("The project version changed after the plan was prepared."),
+                {
+                    errorCode: "BASE_VERSION_STALE",
+                },
+            );
+        }
+        const binding = approval.bindingSnapshot as {
+            planArtifactId?: string;
+            inputRevision?: number;
+        };
+        const [plan] =
+            binding?.planArtifactId && binding.inputRevision === ctx.operation.inputRevision
+                ? await tx
+                      .select({ id: artifacts.id })
+                      .from(artifacts)
+                      .where(
+                          and(
+                              eq(artifacts.publicId, binding.planArtifactId),
+                              eq(artifacts.projectId, ctx.project.id),
+                              eq(artifacts.sourceOperationId, ctx.operation.id),
+                              eq(artifacts.inputRevision, ctx.operation.inputRevision),
+                              eq(artifacts.kind, "plan"),
+                              ctx.operation.baseVersionId === null
+                                  ? isNull(artifacts.baseVersionId)
+                                  : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
+                          ),
+                      )
+                      .limit(1)
+                : [];
+        if (!plan) {
+            throw Object.assign(
+                new Error("Approved plan could not be matched to the operation input revision."),
+                {
+                    errorCode: "INTERACTION_EXPIRED",
+                },
+            );
+        }
+        const [updated] = await tx
             .update(projectOperations)
             .set({ status: "succeeded", phase: null, finishedAt: now, updatedAt: now })
-            .where(eq(projectOperations.id, ctx.operation.id));
+            .where(
+                and(
+                    eq(projectOperations.id, ctx.operation.id),
+                    eq(projectOperations.status, "preparing"),
+                    eq(projectOperations.inputRevision, ctx.operation.inputRevision),
+                ),
+            )
+            .returning({ id: projectOperations.id });
+        if (!updated) return { buildOperationPublicId: null };
         await appendOperationEvent(tx, {
             projectId: ctx.project.id,
             projectPublicId: ctx.project.publicId,
@@ -280,7 +348,7 @@ export async function handoffApprovedPlanToBuild(
             )
             .limit(1);
         if (activeWriter) return { buildOperationPublicId: activeWriter.publicId };
-        const buildOperationPublicId = await insertQueuedBuildOperation(tx, ctx);
+        const buildOperationPublicId = await insertQueuedBuildOperation(tx, ctx, plan.id);
         return { buildOperationPublicId };
     });
 }
@@ -366,15 +434,18 @@ async function persistDeliveryApprovalPause(
         content: `Build verified. Please confirm delivery before updating the active public share.\n\n${summary}`,
         metadata: { interactionId, candidateId: candidate.publicId, reason: gate.reason },
     });
-    await transitionOperationStatus(db, {
+    const transitioned = await transitionOperationStatus(db, {
         projectId: ctx.project.id,
         projectPublicId: ctx.project.publicId,
         operationId: ctx.operation.id,
         operationPublicId: ctx.operation.publicId,
         kind: ctx.operation.kind,
         status: "waiting_for_user",
+        expectedStatus: "running",
+        expectedWorkerId: ctx.workerId,
         phase: "delivering",
     });
+    if (!transitioned) throw new ExecutionLeaseLost();
 }
 
 export async function checkAndPauseForDeliveryApproval(

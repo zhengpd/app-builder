@@ -18,6 +18,7 @@ import {
     type ModelPricingSnapshot,
     type ModelProfile,
 } from "./model-gateway.js";
+import { DeepSeekOpenAiCompatibleAdapter } from "./model-adapters.js";
 import { assembleAgentPrompt } from "./prompt-assembler.js";
 
 const DEEPSEEK_PRICING: ModelPricingSnapshot = {
@@ -379,5 +380,73 @@ describe("prompt-assembler", () => {
         expect(first.activeSkills).toContain("visual-edit-precision");
         expect(first.segments.versionAndTaskBaseline).toContain("src/client/App.tsx:42:9");
         expect(first.prefixDigest).toBe(second.prefixDigest);
+        expect(first.systemPrompt).toBe(second.systemPrompt);
+        expect(first.systemPrompt).not.toContain("Budget at 70%");
+        expect(first.segments.dynamicTail).toBe("Budget at 70%");
+    });
+});
+
+describe("request window preflight", () => {
+    it("rejects an oversized request before invoking the adapter", async () => {
+        const endpoint = { ...TEXT_ENDPOINT, contextWindowTokens: 10_000 };
+        const profile = { ...TEST_PROFILE, endpoints: { [endpoint.id]: endpoint } };
+        const adapter = new MockModelProviderAdapter(() => {
+            throw new Error("Adapter must not be reached");
+        });
+        const gateway = new ModelGateway(profile, adapter);
+        await expect(
+            gateway.complete({
+                purpose: "coding",
+                messages: [
+                    { role: "user", content: [{ type: "text", text: "需求".repeat(20_000) }] },
+                ],
+            }),
+        ).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    });
+});
+
+describe("provider context limits", () => {
+    it("does not drop a tool schema property named image_url from the estimate", () => {
+        const gateway = new ModelGateway(TEST_PROFILE, new MockModelProviderAdapter(() => []));
+        const request = { purpose: "coding" as const, messages: [] };
+        const budget = gateway.measure({
+            ...request,
+            tools: [
+                {
+                    name: "record_image",
+                    description: "Record an image reference",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            image_url: { type: "string", description: "x".repeat(12_000) },
+                        },
+                    },
+                },
+            ],
+        });
+        expect(budget.estimatedTokens - gateway.measure(request).estimatedTokens).toBeGreaterThan(
+            4_000,
+        );
+    });
+
+    it("classifies provider overflow without including upstream content in the error", async () => {
+        const adapter = new DeepSeekOpenAiCompatibleAdapter({
+            resolveApiKey: () => "test",
+            fetchFn: async () =>
+                Response.json(
+                    {
+                        error: {
+                            code: "context_length_exceeded",
+                            message: "upstream-only diagnostic",
+                        },
+                    },
+                    { status: 400 },
+                ),
+        });
+        const gateway = new ModelGateway(TEST_PROFILE, adapter);
+        await expect(gateway.complete({ purpose: "coding", messages: [] })).rejects.toMatchObject({
+            contextOverflow: true,
+            message: "Upstream provider HTTP 400",
+        });
     });
 });

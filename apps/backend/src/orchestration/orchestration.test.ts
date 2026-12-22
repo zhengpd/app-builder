@@ -13,14 +13,27 @@ import {
     prepareSandboxWorkspace,
     runBuildAndVerify,
 } from "./build-verifier.js";
-import { detectNeededSkills, maybeCompactLoopMessages } from "./context-assembly.js";
 import {
+    appendDynamicTailHints,
+    buildWorkspaceResumeMessages,
+    detectNeededSkills,
+    shouldCompactLoopContext,
+} from "./context-assembly.js";
+import {
+    dropUnpairedToolParts,
+    selectCompactionInput,
+    type ContextEpochState,
+} from "./context-epoch.js";
+import {
+    boundedToolOutput,
     DEFAULT_LOCKED_PATHS,
     buildToolSchemas,
     executeToolCall,
+    redactSensitiveToolText,
     type ToolExecutionContext,
 } from "./tool-executor.js";
 import { shouldRunArchitect, shouldRunDesigner } from "./role-orchestrator.js";
+import { sanitizeToolArgs } from "./tool-persistence.js";
 
 function createTestToolContext(
     provider: InMemorySandboxProvider,
@@ -38,6 +51,57 @@ function createTestToolContext(
 }
 
 describe("tool-executor", () => {
+    it("recursively redacts sensitive tool arguments before persistence", () => {
+        const sanitized = sanitizeToolArgs({
+            command: "echo token=secret-value",
+            nested: { password: "secret-value", safe: "keep" },
+            list: [{ api_key: "secret-value" }],
+        });
+        const serialized = JSON.stringify(sanitized);
+        expect(serialized).not.toContain("secret-value");
+        expect(serialized).toContain("keep");
+        expect(sanitizeToolArgs({ path: "src/token-store.ts" }).path).toBe("src/token-store.ts");
+    });
+
+    it("redacts credential assignments in JSON, URL queries, and CLI flags", () => {
+        for (const secret of [
+            '{"token":"secret-json"}',
+            "https://example.test?api_key=secret-url&safe=1",
+            "curl --password=secret-cli https://example.test",
+            "Authorization: Bearer secret-bearer",
+            "Authorization: Basic c2VjcmV0LWJhc2lj",
+            "OPENAI_API_KEY=secret-prefixed",
+            "GITHUB_TOKEN=secret-github",
+            "access_token=secret-access",
+            "client_secret=secret-client",
+            "Cookie: session=secret-cookie",
+            '{"content":"password=secret-nested"}',
+        ]) {
+            expect(redactSensitiveToolText(secret)).not.toMatch(/secret-/);
+        }
+        expect(redactSensitiveToolText("Authorization: Basic c2VjcmV0LWJhc2lj")).not.toContain(
+            "c2VjcmV0LWJhc2lj",
+        );
+        expect(redactSensitiveToolText("src/token-store.ts")).toBe("src/token-store.ts");
+        const redactedJson = redactSensitiveToolText(
+            '{"token":"secret-json","safe":"keep","nested":{"password":"secret-nested"}}',
+        );
+        expect(JSON.parse(redactedJson)).toEqual({
+            token: "[redacted]",
+            safe: "keep",
+            nested: { password: "[redacted]" },
+        });
+    });
+
+    it("bounds large tool results, retains the reference, and redacts secrets", () => {
+        const output = `api_key=sk-test ${"x".repeat(20_000)}`;
+        const bounded = boundedToolOutput(output, "tool-results/123/abc");
+        expect(Buffer.byteLength(bounded, "utf8")).toBeLessThanOrEqual(16 * 1024);
+        expect(bounded).toContain("tool-results/123/abc");
+        expect(bounded).not.toContain("sk-test");
+        expect(redactSensitiveToolText(output)).not.toContain("sk-test");
+    });
+
     it("builds effective tool schemas per mode and role", () => {
         const planTools = buildToolSchemas("plan", "product_manager").map((t) => t.name);
         expect(planTools).toContain("repo_list_files");
@@ -293,17 +357,208 @@ describe("orchestration closure helpers", () => {
         expect(detectNeededSkills("Simple static landing page", false)).toEqual([]);
     });
 
-    it("compacts loop messages with Tier 1 prune and Tier 2 checkpoint", () => {
-        const bigOutput = "x".repeat(4000);
-        const msgs: UnifiedMessage[] = [
-            { role: "system", content: [{ type: "text", text: "System prompt" }] },
+    it("leaves loop history untouched below the 85% compaction threshold", () => {
+        expect(shouldCompactLoopContext({ estimatedTokens: 7_500, effectiveBudget: 10_000 })).toBe(
+            false,
+        );
+        expect(shouldCompactLoopContext({ estimatedTokens: 8_499, effectiveBudget: 10_000 })).toBe(
+            false,
+        );
+        expect(shouldCompactLoopContext({ estimatedTokens: 8_500, effectiveBudget: 10_000 })).toBe(
+            true,
+        );
+        expect(
+            shouldCompactLoopContext({ estimatedTokens: 100, effectiveBudget: 10_000 }, true),
+        ).toBe(true);
+    });
+
+    it("appends dynamic hints as a tail message without changing the system prefix", () => {
+        const base: UnifiedMessage[] = [
+            { role: "system", content: [{ type: "text", text: "Stable system prompt" }] },
             { role: "user", content: [{ type: "text", text: "Build app" }] },
+        ];
+        const withHintA = appendDynamicTailHints(base, ["[User Clarification Answer] A: blue"]);
+        const withHintB = appendDynamicTailHints(base, ["[Plan Approved by User]"]);
+        expect(withHintA[0]).toEqual(withHintB[0]);
+        expect(withHintA[0]).toEqual(base[0]);
+        expect(withHintA.at(-1)).toMatchObject({
+            role: "user",
+            content: [{ type: "text", text: "[User Clarification Answer] A: blue" }],
+        });
+        expect(appendDynamicTailHints(base, [])).toEqual(base);
+    });
+
+    it("replaces rather than duplicates history on workspace resume and keeps dynamic tail last", () => {
+        const result = buildWorkspaceResumeMessages({
+            systemMessages: [{ role: "system", content: [{ type: "text", text: "SYS" }] }],
+            baseNonSystem: [
+                { role: "user", content: [{ type: "text", text: "OLD_COMPACTED_USER_PROMPT" }] },
+            ],
+            recovered: [
+                { role: "user", content: [{ type: "text", text: "RECOVERED_GOAL" }] },
+                { role: "assistant", content: [{ type: "text", text: "Progress" }] },
+                {
+                    role: "user",
+                    preserveInContext: true,
+                    content: [
+                        {
+                            type: "text",
+                            text: "[User Clarification Answer] Q: x -> A: line1\nline2",
+                        },
+                    ],
+                },
+            ],
+            notes: ["note one"],
+            dynamicTailHints: ["[User Clarification Answer] Q: x -> A: fresh"],
+            supplementalMessages: [
+                { role: "user", content: [{ type: "text", text: "[Designer Brief] brief" }] },
+            ],
+            mergedSteerTexts: ["MERGED_UNJOURNALED_STEER"],
+        });
+        const serialized = JSON.stringify(result);
+        expect(serialized).not.toContain("OLD_COMPACTED_USER_PROMPT");
+        expect(serialized).not.toContain("line2");
+        expect(serialized.match(/RECOVERED_GOAL/g)).toHaveLength(1);
+        expect(serialized.match(/MERGED_UNJOURNALED_STEER/g)).toHaveLength(1);
+        expect(serialized).toContain("[Designer Brief] brief");
+        expect(serialized).toContain("note one");
+        expect(result.at(-1)?.content[0]).toMatchObject({
+            type: "text",
+            text: "[User Clarification Answer] Q: x -> A: fresh",
+        });
+        expect(result[0]?.role).toBe("system");
+    });
+
+    it("redacts secret assignments idempotently", () => {
+        const once = redactSensitiveToolText("token=secret123 password: abcdef");
+        expect(once).not.toContain("secret123");
+        expect(redactSensitiveToolText(once)).toBe(once);
+        const bracket = redactSensitiveToolText('password: [s3cr3t] token=["abc"]');
+        expect(bracket).not.toContain("s3cr3t");
+        expect(bracket).not.toContain("abc");
+        expect(redactSensitiveToolText(bracket)).toBe(bracket);
+    });
+
+    it("keeps complete tool batches on one side of compaction selection", () => {
+        const state: ContextEpochState = {
+            id: 1n,
+            number: 1,
+            sequence: 0,
+            notes: [],
+            unresolvedIssues: [],
+            facts: {
+                originalGoal: "Build app",
+                approvedScope: [],
+                modifiedFiles: [],
+                completedSideEffects: [],
+                referencedArtifactIds: [],
+            },
+            journaled: new Map(),
+        };
+        const callIds = ["a", "b"];
+        const messages: UnifiedMessage[] = [
+            { role: "system", content: [{ type: "text", text: "System" }] },
+            { role: "user", preserveInContext: true, content: [{ type: "text", text: "Goal" }] },
+            {
+                role: "assistant",
+                content: callIds.map((callId) => ({
+                    type: "tool_call" as const,
+                    callId,
+                    name: "repo_read_file",
+                    argumentsJson: '{"path":"src/app.ts"}',
+                })),
+            },
+            {
+                role: "tool",
+                content: callIds.map((callId) => ({
+                    type: "tool_result" as const,
+                    callId,
+                    name: "repo_read_file",
+                    content: "content",
+                })),
+            },
+            { role: "assistant", content: [{ type: "text", text: "Turn two" }] },
+            { role: "assistant", content: [{ type: "text", text: "Turn three" }] },
+        ];
+        const draft = selectCompactionInput(state, messages)!;
+        for (const partition of [draft.removed, draft.retained]) {
+            const parts = partition.flatMap((message) => message.content);
+            expect(parts.filter((part) => part.type === "tool_call").map((p) => p.callId)).toEqual(
+                partition === draft.removed ? callIds : [],
+            );
+            expect(
+                parts.filter((part) => part.type === "tool_result").map((p) => p.callId),
+            ).toEqual(partition === draft.removed ? callIds : []);
+        }
+    });
+
+    it("compresses a request with only one assistant turn instead of returning no progress", () => {
+        const state: ContextEpochState = {
+            id: 1n,
+            number: 1,
+            sequence: 0,
+            notes: [],
+            unresolvedIssues: [],
+            facts: {
+                originalGoal: "Build app",
+                approvedScope: [],
+                modifiedFiles: [],
+                completedSideEffects: [],
+                referencedArtifactIds: [],
+            },
+            journaled: new Map(),
+        };
+        const messages: UnifiedMessage[] = [
+            { role: "system", content: [{ type: "text", text: "System" }] },
+            {
+                role: "user",
+                preserveInContext: true,
+                content: [{ type: "text", text: "Build app" }],
+            },
             {
                 role: "assistant",
                 content: [
                     {
                         type: "tool_call",
-                        callId: "c1",
+                        callId: "read-1",
+                        name: "repo_read_file",
+                        argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+                    },
+                ],
+            },
+            {
+                role: "tool",
+                content: [
+                    {
+                        type: "tool_result",
+                        callId: "read-1",
+                        name: "repo_read_file",
+                        content: "large result",
+                    },
+                ],
+            },
+        ];
+        const draft = selectCompactionInput(state, messages);
+        expect(draft).not.toBeNull();
+        expect(draft?.removed).toHaveLength(2);
+        expect(draft?.retained).toHaveLength(0);
+    });
+
+    it("drops unpaired recovered tool calls and results", () => {
+        const messages: UnifiedMessage[] = [
+            { role: "user", content: [{ type: "text", text: "continue" }] },
+            {
+                role: "assistant",
+                content: [
+                    {
+                        type: "tool_call",
+                        callId: "paired",
+                        name: "repo_read_file",
+                        argumentsJson: "{}",
+                    },
+                    {
+                        type: "tool_call",
+                        callId: "orphan",
                         name: "repo_read_file",
                         argumentsJson: "{}",
                     },
@@ -314,39 +569,48 @@ describe("orchestration closure helpers", () => {
                 content: [
                     {
                         type: "tool_result",
-                        callId: "c1",
+                        callId: "paired",
                         name: "repo_read_file",
-                        content: bigOutput,
+                        content: "ok",
+                    },
+                    {
+                        type: "tool_result",
+                        callId: "missing",
+                        name: "repo_read_file",
+                        content: "x",
                     },
                 ],
             },
-            { role: "user", content: [{ type: "text", text: "Turn 2" }] },
-            { role: "assistant", content: [{ type: "text", text: "Ack 2" }] },
-            { role: "user", content: [{ type: "text", text: "Turn 3" }] },
-            { role: "assistant", content: [{ type: "text", text: "Ack 3" }] },
         ];
-        // ~1020 tokens; contextWindow 8200 -> effectiveBudget ~1236 -> ~82% -> tier1_prune
-        const tier1 = maybeCompactLoopMessages(msgs, 8200);
-        expect(tier1.action).toBe("tier1_prune");
-        const toolMsg = tier1.messages[3]!;
-        expect(toolMsg.role).toBe("tool");
-        expect(toolMsg.content[0]?.type).toBe("tool_result");
-        if (toolMsg.content[0]?.type === "tool_result") {
-            expect(toolMsg.content[0].callId).toBe("c1");
-            expect(toolMsg.content[0].content).toContain("[pruned tool_result:");
-        }
+        const repaired = dropUnpairedToolParts(messages);
+        const parts = repaired.flatMap((message) => message.content);
+        expect(parts.filter((part) => part.type === "tool_call")).toHaveLength(1);
+        expect(parts.filter((part) => part.type === "tool_result")).toHaveLength(1);
+        expect(parts.some((part) => part.type === "text")).toBe(true);
+    });
 
-        // Smaller window triggers tier2_checkpoint preserving system + checkpoint + tail
-        const state = { compactions: 0 };
-        const tier2 = maybeCompactLoopMessages(msgs, 7800, state);
-        expect(tier2.action).toBe("tier2_checkpoint");
-        expect(state.compactions).toBe(1);
-        expect(tier2.messages[0]?.role).toBe("system");
-        expect(tier2.messages[1]?.content[0]?.type).toBe("text");
-        if (tier2.messages[1]?.content[0]?.type === "text") {
-            expect(tier2.messages[1].content[0].text).toContain("[Context Checkpoint]");
-        }
-        expect(tier2.messages.length).toBe(6);
+    it("preserves complete tool batches when cleaning recovered history", () => {
+        const calls = ["a", "b"];
+        const messages: UnifiedMessage[] = [
+            { role: "system", content: [{ type: "text", text: "System" }] },
+            {
+                role: "assistant",
+                content: calls.map((callId) => ({
+                    type: "tool_call" as const,
+                    callId,
+                    name: "repo_read_file",
+                    argumentsJson: '{"path":"src/app.ts"}',
+                })),
+            },
+            ...calls.map((callId) => ({
+                role: "tool" as const,
+                content: [
+                    { type: "tool_result" as const, callId, name: "repo_read_file", content: "ok" },
+                ],
+            })),
+        ];
+        const cleaned = dropUnpairedToolParts(messages);
+        expect(cleaned).toEqual(messages);
     });
 
     it("enforces delivery approval gate when active public share exists", () => {

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type {
     ImpactLevel,
@@ -9,6 +9,8 @@ import type { AppDatabase } from "../../infrastructure/db/client.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     applicationEnvironments,
+    agentExecutions,
+    agentTasks,
     deliveryCandidates,
     operationInstructions,
     projectOperations,
@@ -33,6 +35,9 @@ export interface CommitCandidateInput {
     summary: string;
     runtimeManifest: Record<string, unknown>;
     deliveryVisibility: "keep_public" | "make_private";
+    expectedExecutionId?: bigint;
+    expectedWorkerId?: string;
+    restoredFromVersionId?: bigint | null;
 }
 
 export function evaluateVerificationVerdict(
@@ -173,6 +178,7 @@ async function persistCommittedVersion(
             candidateId: cand.id,
             baseVersionId: cand.baseVersionId,
             previousVersionId: project.currentVersionId,
+            restoredFromVersionId: input.restoredFromVersionId ?? null,
             acceptanceSetId: cand.acceptanceSetId,
             runtimeManifest: input.runtimeManifest,
             summary: input.summary,
@@ -264,6 +270,76 @@ export async function commitDeliveryCandidate(db: AppDatabase, input: CommitCand
                 statusCode: 409,
                 code: "BASE_VERSION_STALE",
                 message: "Project current version changed before commit",
+            });
+        }
+        if (input.expectedExecutionId !== undefined) {
+            const [owner] = await tx
+                .select({
+                    id: agentExecutions.id,
+                    status: agentExecutions.status,
+                    leaseExpiresAt: agentExecutions.leaseExpiresAt,
+                    leaseGeneration: agentExecutions.leaseGeneration,
+                    workerId: agentExecutions.workerId,
+                    currentExecutionId: agentTasks.currentExecutionId,
+                    taskInputRevision: agentTasks.inputRevision,
+                })
+                .from(agentExecutions)
+                .innerJoin(agentTasks, eq(agentTasks.id, agentExecutions.taskId))
+                .where(
+                    and(
+                        eq(agentExecutions.id, input.expectedExecutionId),
+                        eq(agentExecutions.runId, op.id),
+                        eq(agentExecutions.projectId, project.id),
+                    ),
+                )
+                .for("update");
+            if (
+                !owner ||
+                owner.status !== "running" ||
+                owner.currentExecutionId !== input.expectedExecutionId ||
+                owner.leaseGeneration !== 1n ||
+                owner.workerId === null ||
+                owner.workerId !== op.workerId ||
+                !op.workerLeaseExpiresAt ||
+                op.workerLeaseExpiresAt.getTime() <= now.getTime() ||
+                !owner.leaseExpiresAt ||
+                owner.leaseExpiresAt.getTime() <= now.getTime() ||
+                owner.taskInputRevision !== op.inputRevision
+            ) {
+                throw new AppError({
+                    statusCode: 409,
+                    code: "PROJECT_WRITE_LOCKED",
+                    message: "The operation execution no longer owns delivery.",
+                });
+            }
+            const [otherLive] = await tx
+                .select({ id: agentExecutions.id })
+                .from(agentExecutions)
+                .where(
+                    and(
+                        eq(agentExecutions.runId, op.id),
+                        inArray(agentExecutions.status, ["created", "running"]),
+                        ne(agentExecutions.id, input.expectedExecutionId),
+                    ),
+                )
+                .limit(1);
+            if (otherLive) {
+                throw new AppError({
+                    statusCode: 409,
+                    code: "PROJECT_WRITE_LOCKED",
+                    message: "Another operation execution is still active.",
+                });
+            }
+        } else if (
+            input.expectedWorkerId !== undefined &&
+            (op.workerId !== input.expectedWorkerId ||
+                !op.workerLeaseExpiresAt ||
+                op.workerLeaseExpiresAt.getTime() <= now.getTime())
+        ) {
+            throw new AppError({
+                statusCode: 409,
+                code: "PROJECT_WRITE_LOCKED",
+                message: "The operation worker claim no longer owns delivery.",
             });
         }
         const cand = await assertCandidateReady(tx, project.id, op.id, input.candidateId);

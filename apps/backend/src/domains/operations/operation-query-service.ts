@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type {
     AgentRole,
@@ -193,6 +193,16 @@ async function assertRetryPreconditions(
             message: "Another operation is still running for this project",
         });
     }
+    const [unresolved] = await tx.select({ id: agentToolCalls.id }).from(agentToolCalls)
+        .where(and(eq(agentToolCalls.operationId, sourceOp.id),
+            inArray(agentToolCalls.status, ["running", "unknown"]),
+            ne(agentToolCalls.sideEffectLevel, "read_only"))).limit(1);
+    if (unresolved) {
+        throw new AppError({
+            statusCode: 409, code: "PROJECT_WRITE_LOCKED",
+            message: "An earlier tool outcome must be reconciled before retrying this operation.",
+        });
+    }
     const [sourceRun] = await tx
         .select()
         .from(agentRuns)
@@ -224,7 +234,9 @@ async function insertRetryOperation(
             kind: sourceOp.kind,
             status: "queued",
             phase: "analyzing",
-            baseVersionId: sourceOp.baseVersionId ?? project.currentVersionId,
+            baseVersionId: sourceRun.approvedPlanArtifactId
+                ? sourceOp.baseVersionId
+                : (sourceOp.baseVersionId ?? project.currentVersionId),
             expectedCurrentVersionId: project.currentVersionId,
             retryOfOperationId: sourceOp.id,
         })

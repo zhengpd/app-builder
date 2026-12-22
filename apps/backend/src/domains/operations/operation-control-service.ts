@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type {
     InstructionDeliveryMode,
@@ -146,7 +146,13 @@ async function assertCanResume(
     const [unknown] = await tx
         .select({ id: agentToolCalls.id })
         .from(agentToolCalls)
-        .where(and(eq(agentToolCalls.operationId, op.id), eq(agentToolCalls.status, "unknown")))
+        .where(
+            and(
+                eq(agentToolCalls.operationId, op.id),
+                ne(agentToolCalls.sideEffectLevel, "read_only"),
+                inArray(agentToolCalls.status, ["running", "unknown"]),
+            ),
+        )
         .limit(1);
     if (unknown) {
         throw new AppError({
@@ -456,6 +462,24 @@ export async function respondToOperationInteraction(
             input.operationPublicId,
         );
         const interaction = await lockPendingInteraction(tx, op.id, input.interactionPublicId, now);
+        if (interaction.kind === "plan_approval" && input.decision === "answer") {
+            throw new AppError({
+                statusCode: 400,
+                code: "VALIDATION_ERROR",
+                message: "A plan approval requires an explicit approval or rejection.",
+            });
+        }
+        if (
+            interaction.kind === "plan_approval" &&
+            input.decision !== "reject" &&
+            project.currentVersionId !== op.baseVersionId
+        ) {
+            throw new AppError({
+                statusCode: 409,
+                code: "BASE_VERSION_STALE",
+                message: "The project version changed. Revalidate the plan before approving it.",
+            });
+        }
         const nextStatus = input.decision === "reject" ? "rejected" : "answered";
         await tx
             .update(operationInteractions)

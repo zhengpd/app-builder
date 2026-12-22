@@ -27,15 +27,25 @@ import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import type { SandboxFileEntry } from "../infrastructure/sandbox/sandbox-provider.js";
 import { generateFullstackTemplateFiles } from "../infrastructure/sandbox/template-scaffold.js";
-import { maybeCompactLoopMessages, type LoopCompactionState } from "./context-assembly.js";
+import { shouldCompactLoopContext, type LoopCompactionState } from "./context-assembly.js";
 import {
     createThrottledDeltaEmitter,
     describeToolAction,
     emitToolStepEvent,
 } from "./loop-progress.js";
 import { transitionOperationStatus } from "./orchestration-helpers.js";
-import { recordModelRequestUsage } from "./usage-recorder.js";
 import {
+    appendContextJournal,
+    closeContextEpoch,
+    compactContextEpoch,
+    openContextEpoch,
+    type ContextEpochScope,
+    type ContextEpochState,
+} from "./context-epoch.js";
+import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
+import { trackModelAttempt } from "./model-attempt-ledger.js";
+import {
+    boundedToolOutput,
     buildToolSchemas,
     executeToolCall,
     type ToolExecutionContext,
@@ -49,6 +59,7 @@ export interface LoadedOpContext {
     readonly conversation: typeof conversations.$inferSelect;
     readonly repo: typeof projectRepositories.$inferSelect;
     readonly userPrompt: string;
+    readonly workerId?: string;
 }
 
 export interface LoopRunResult {
@@ -121,11 +132,19 @@ export async function loadWorkspaceSeedFiles(
     ctx: LoadedOpContext,
 ): Promise<SandboxFileEntry[]> {
     const repoDir = resolveRepoDir(env.AB_DATA_ROOT, ctx.repo.repositoryKey);
-    if (ctx.project.currentVersionId && repoDirExists(env.AB_DATA_ROOT, ctx.repo.repositoryKey)) {
+    if (ctx.operation.baseVersionId !== null) {
+        if (!repoDirExists(env.AB_DATA_ROOT, ctx.repo.repositoryKey)) {
+            throw new Error("The repository for the operation base version is unavailable.");
+        }
         const [ver] = await db
             .select({ commitOid: projectVersions.commitOid })
             .from(projectVersions)
-            .where(eq(projectVersions.id, ctx.project.currentVersionId))
+            .where(
+                and(
+                    eq(projectVersions.id, ctx.operation.baseVersionId),
+                    eq(projectVersions.projectId, ctx.project.id),
+                ),
+            )
             .limit(1);
         if (ver) {
             const exported = await exportCleanProject({ repoDir, ref: ver.commitOid });
@@ -134,6 +153,7 @@ export async function loadWorkspaceSeedFiles(
                 content,
             }));
         }
+        throw new Error("The operation base version is unavailable.");
     }
     return generateFullstackTemplateFiles({
         projectName: ctx.project.name,
@@ -141,41 +161,46 @@ export async function loadWorkspaceSeedFiles(
     }).map((f) => ({ path: f.path, content: f.content }));
 }
 
-async function drainPendingSteerMessages(db: AppDatabase, operationId: bigint): Promise<string[]> {
-    const pending = await db
-        .select({ id: operationInstructions.id, messageId: operationInstructions.messageId })
-        .from(operationInstructions)
-        .where(
-            and(
-                eq(operationInstructions.operationId, operationId),
-                eq(operationInstructions.status, "pending"),
-            ),
-        );
-    if (pending.length === 0) return [];
-    const msgRows = await db
-        .select({ content: messages.content })
-        .from(messages)
-        .where(
-            inArray(
-                messages.id,
-                pending.map((p) => p.messageId),
-            ),
-        );
-    await db
-        .update(operationInstructions)
-        .set({ status: "merged", updatedAt: new Date() })
-        .where(
-            inArray(
-                operationInstructions.id,
-                pending.map((p) => p.id),
-            ),
-        );
-    return msgRows.map((m) => m.content);
+async function drainPendingSteerMessages(db: AppDatabase, ctx: LoadedOpContext): Promise<string[]> {
+    return db.transaction(async (tx) => {
+        await assertOperationClaim(tx, ctx.operation.id, ctx.workerId);
+        const pending = await tx
+            .select({ id: operationInstructions.id, messageId: operationInstructions.messageId })
+            .from(operationInstructions)
+            .where(
+                and(
+                    eq(operationInstructions.operationId, ctx.operation.id),
+                    eq(operationInstructions.status, "pending"),
+                ),
+            )
+            .for("update");
+        if (pending.length === 0) return [];
+        const msgRows = await tx
+            .select({ content: messages.content })
+            .from(messages)
+            .where(
+                inArray(
+                    messages.id,
+                    pending.map((p) => p.messageId),
+                ),
+            );
+        await tx
+            .update(operationInstructions)
+            .set({ status: "merged", updatedAt: new Date() })
+            .where(
+                inArray(
+                    operationInstructions.id,
+                    pending.map((p) => p.id),
+                ),
+            );
+        return msgRows.map((m) => m.content);
+    });
 }
 
 export async function checkOperationControlState(
     db: AppDatabase,
     ctx: LoadedOpContext,
+    beforePause?: () => Promise<void>,
 ): Promise<{ stopped: boolean; steerMessages: string[] }> {
     const [latest] = await db
         .select({ status: projectOperations.status })
@@ -192,6 +217,8 @@ export async function checkOperationControlState(
                 operationPublicId: ctx.operation.publicId,
                 kind: ctx.operation.kind,
                 status: "cancelled",
+                expectedStatus: "cancelling",
+                expectedWorkerId: ctx.workerId,
                 phase: null,
                 markFinished: true,
             });
@@ -199,6 +226,7 @@ export async function checkOperationControlState(
         return { stopped: true, steerMessages: [] };
     }
     if (status === "pausing") {
+        await beforePause?.();
         await transitionOperationStatus(db, {
             projectId: ctx.project.id,
             projectPublicId: ctx.project.publicId,
@@ -206,11 +234,13 @@ export async function checkOperationControlState(
             operationPublicId: ctx.operation.publicId,
             kind: ctx.operation.kind,
             status: "paused",
+            expectedStatus: "pausing",
+            expectedWorkerId: ctx.workerId,
             phase: null,
         });
         return { stopped: true, steerMessages: [] };
     }
-    const steerMessages = await drainPendingSteerMessages(db, ctx.operation.id);
+    const steerMessages = await drainPendingSteerMessages(db, ctx);
     return { stopped: false, steerMessages };
 }
 
@@ -232,14 +262,60 @@ async function executeTrackedTool(call: AssembledToolCall, input: SingleTurnInpu
     return res;
 }
 
+function toolFileInvalidation(call: AssembledToolCall): string | undefined {
+    const path = call.parsedArguments.path;
+    if (
+        ["fs_write_file", "fs_patch_file", "fs_delete_file"].includes(call.name) &&
+        typeof path === "string"
+    ) {
+        return `[file_modified: ${JSON.stringify(path)}] Verify the current file before using earlier reads.`;
+    }
+    if (call.name === "sandbox_exec")
+        return "[workspace_command] Re-read files before relying on old content.";
+    return undefined;
+}
+
+function appendSkippedToolResults(
+    messagesList: UnifiedMessage[],
+    skipped: readonly AssembledToolCall[],
+): void {
+    for (const call of skipped) {
+        messagesList.push({
+            role: "tool",
+            content: [
+                {
+                    type: "tool_result",
+                    callId: call.id,
+                    name: call.name,
+                    content: "Not executed because the batch ended.",
+                },
+            ],
+        });
+    }
+}
+
+function appendBatchWarnings(
+    messagesList: UnifiedMessage[],
+    warnings: readonly string[],
+): void {
+    if (warnings.length === 0) return;
+    messagesList.push({
+        role: "user",
+        content: [{ type: "text", text: `Warning: ${warnings.join("\n")}` }],
+    });
+}
+
 async function runToolBatch(
     calls: readonly AssembledToolCall[],
     input: SingleTurnInput,
     finalText: string,
 ): Promise<LoopRunResult | null> {
+    const warnings: string[] = [];
     for (let idx = 0; idx < calls.length; idx += 1) {
         const call = calls[idx]!;
         const res = await executeTrackedTool(call, input, idx);
+        const invalidation = res.ok ? toolFileInvalidation(call) : undefined;
+        if (invalidation) warnings.push(invalidation);
         const argsHash = createHash("sha256").update(call.argumentsJson).digest("hex");
         const decision = input.breaker.recordToolCall({
             toolName: call.name,
@@ -249,25 +325,31 @@ async function runToolBatch(
         input.messagesList.push({
             role: "tool",
             content: [
-                { type: "tool_result", callId: call.id, name: call.name, content: res.output },
+                {
+                    type: "tool_result",
+                    callId: call.id,
+                    name: call.name,
+                    content: boundedToolOutput(res.output),
+                },
             ],
         });
-        if (res.finished) return { stopped: false, finalText, finished: res.finished };
-        if (decision.decision === "abort") {
-            return {
-                stopped: false,
-                finalText,
-                abortErrorCode: decision.code ?? "LOOP_DETECTED",
-                abortReason: decision.reason,
-            };
+        if (res.finished || decision.decision === "abort") {
+            appendSkippedToolResults(input.messagesList, calls.slice(idx + 1));
+            appendBatchWarnings(input.messagesList, warnings);
+            return res.finished
+                ? { stopped: false, finalText, finished: res.finished }
+                : {
+                      stopped: false,
+                      finalText,
+                      abortErrorCode: decision.code ?? "LOOP_DETECTED",
+                      abortReason: decision.reason,
+                  };
         }
         if (decision.decision === "warn" && decision.reason) {
-            input.messagesList.push({
-                role: "user",
-                content: [{ type: "text", text: `Warning: ${decision.reason}` }],
-            });
+            warnings.push(decision.reason);
         }
     }
+    appendBatchWarnings(input.messagesList, warnings);
     return null;
 }
 
@@ -301,83 +383,109 @@ interface SingleTurnInput {
     readonly tools: ReturnType<typeof buildToolSchemas>;
     readonly messagesList: UnifiedMessage[];
     readonly breaker: CircuitBreakerTracker;
-    readonly contextWindow: number;
     readonly compactionState?: LoopCompactionState;
     readonly streamMessageId: string;
     readonly turn: number;
+    readonly journal?: { scope: ContextEpochScope; state: ContextEpochState };
+    readonly checkpointWorkspace?: () => Promise<void>;
 }
 
-function compactMessagesInPlace(
-    messagesList: UnifiedMessage[],
-    contextWindow: number,
-    compactionState?: LoopCompactionState,
-): void {
-    const compacted = maybeCompactLoopMessages(messagesList, contextWindow, compactionState);
-    if (compacted.action !== "none") {
-        messagesList.splice(0, messagesList.length, ...compacted.messages);
-    }
+function measureTurn(input: SingleTurnInput) {
+    return input.gateway.measure({
+        purpose: input.purpose,
+        messages: input.messagesList,
+        tools: input.tools,
+    });
 }
 
-async function completeWithObservability(
-    input: SingleTurnInput,
-    onTextDelta?: (delta: string) => void,
-) {
-    const startedAt = Date.now();
-    try {
-        const completion = await input.gateway.complete({
+function completeTrackedTurn(input: SingleTurnInput, onTextDelta?: (delta: string) => void) {
+    return input.gateway.complete({
+        purpose: input.purpose,
+        messages: input.messagesList,
+        tools: input.tools,
+        onTextDelta,
+        trackAttempt: trackModelAttempt({
+            db: input.db,
+            ctx: input.ctx,
             purpose: input.purpose,
-            messages: input.messagesList,
-            tools: input.tools,
-            onTextDelta,
-        });
-        await recordModelRequestUsage(input.db, {
-            workspaceId: input.ctx.project.workspaceId,
-            projectId: input.ctx.project.id,
-            operationId: input.ctx.operation.id,
-            operationKind: input.ctx.operation.kind,
-            purpose: input.purpose,
-            provider: "deepseek",
-            endpointId: completion.endpointId,
-            modelName: completion.modelName,
-            status: "succeeded",
-            durationMs: Date.now() - startedAt,
-            usage: completion.usage,
-        });
-        return completion;
-    } catch (error) {
-        const providerErr = error instanceof ProviderRequestError ? error : null;
-        const errCode =
-            providerErr?.operationErrorCode ??
-            (providerErr?.statusCode ? `HTTP_${providerErr.statusCode}` : null) ??
-            (error instanceof Error ? error.name : "MODEL_ERROR");
-        await recordModelRequestUsage(input.db, {
-            workspaceId: input.ctx.project.workspaceId,
-            projectId: input.ctx.project.id,
-            operationId: input.ctx.operation.id,
-            operationKind: input.ctx.operation.kind,
-            purpose: input.purpose,
-            provider: "deepseek",
-            endpointId: providerErr?.endpointId ?? "unknown",
-            modelName: providerErr?.modelName ?? "unknown",
-            status: "failed",
-            durationMs: Date.now() - startedAt,
-            errorCode: errCode,
-        });
-        throw error;
-    }
+            taskId: input.toolCtx.taskId,
+            executionId: input.toolCtx.executionId,
+            epochId: input.journal?.state.id,
+        }),
+    });
+}
+
+async function prepareTurnContext(input: SingleTurnInput, force = false): Promise<boolean> {
+    const budget = measureTurn(input);
+    if (!shouldCompactLoopContext(budget, force)) return false;
+    if (!input.journal) return false;
+    const { scope, state } = input.journal;
+    const view = { messages: input.messagesList, tools: input.tools, purpose: input.purpose };
+    const compacted = await compactContextEpoch(
+        scope,
+        state,
+        view,
+        input.turn,
+        input.checkpointWorkspace,
+    );
+    if (!compacted) return false;
+    input.journal.state = compacted.state;
+    input.messagesList.splice(0, input.messagesList.length, ...compacted.messages);
+    return true;
 }
 
 async function executeSingleModelTurn(
     input: SingleTurnInput,
 ): Promise<{ done: boolean; result?: LoopRunResult; textDelta: string }> {
-    compactMessagesInPlace(input.messagesList, input.contextWindow, input.compactionState);
+    if (input.journal) {
+        await appendContextJournal(
+            input.db,
+            input.journal.scope,
+            input.journal.state,
+            input.messagesList,
+            input.turn,
+        );
+    }
+    await prepareTurnContext(input);
     const deltaEmitter = createThrottledDeltaEmitter(input.db, input.ctx, input.streamMessageId);
-    const completion = await completeWithObservability(input, deltaEmitter.push);
+    const completion = await completeTrackedTurn(input, deltaEmitter.push).catch(async (error) => {
+        if (!(error instanceof ProviderRequestError) || !error.contextOverflow) throw error;
+        if (!(await prepareTurnContext(input, true))) throw error;
+        return completeTrackedTurn(input, deltaEmitter.push);
+    });
+    if (input.journal)
+        await assertExecutionFence(
+            input.db,
+            input.ctx.operation.id,
+            input.journal.scope.executionId,
+        );
     await deltaEmitter.flush();
+    if (completion.finishReason === "length" || completion.finishReason === "content_filter") {
+        throw new ProviderRequestError({
+            retryable: false,
+            operationErrorCode: "STREAM_INTERRUPTED",
+            message: "Model response ended without completing the turn.",
+        });
+    }
     appendAssistantCompletionMessage(input.messagesList, completion.text, completion.toolCalls);
-    if (completion.toolCalls.length === 0) return { done: true, textDelta: completion.text };
-    const early = await runToolBatch(completion.toolCalls, input, completion.text);
-    return { done: early !== null, result: early ?? undefined, textDelta: completion.text };
+    const early =
+        completion.toolCalls.length > 0
+            ? await runToolBatch(completion.toolCalls, input, completion.text)
+            : null;
+    if (input.journal) {
+        await appendContextJournal(
+            input.db,
+            input.journal.scope,
+            input.journal.state,
+            input.messagesList,
+            input.turn,
+        );
+    }
+    return {
+        done: early !== null || completion.toolCalls.length === 0,
+        result: early ?? undefined,
+        textDelta: completion.text,
+    };
 }
 
 export async function runModelToolLoop(input: {
@@ -392,33 +500,71 @@ export async function runModelToolLoop(input: {
     readonly breaker: CircuitBreakerTracker;
     readonly contextWindowTokens?: number;
     readonly compactionState?: LoopCompactionState;
+    readonly saveWorkspace?: (executionId: bigint) => Promise<void>;
 }): Promise<LoopRunResult> {
     const tools = buildToolSchemas(input.mode, input.role);
     const purpose = input.mode === "plan" ? "planning" : "coding";
-    const contextWindow = input.contextWindowTokens ?? 64_000;
     const streamMessageId = `stream-${nanoid(16)}`;
     let finalText = "";
 
-    for (let turn = 0; turn < input.maxTurns; turn += 1) {
-        const control = await checkOperationControlState(input.db, input.ctx);
-        if (control.stopped) return { stopped: true, finalText };
-        for (const steer of control.steerMessages) {
-            input.messagesList.push({ role: "user", content: [{ type: "text", text: steer }] });
+    const { taskId, executionId } = input.toolCtx;
+    const scope =
+        taskId !== undefined && executionId !== undefined
+            ? { db: input.db, ctx: input.ctx, gateway: input.gateway, taskId, executionId }
+            : null;
+    const journal = scope
+        ? {
+              scope,
+              state: await openContextEpoch(scope, {
+                  purpose,
+                  tools,
+                  messages: input.messagesList,
+              }),
+          }
+        : undefined;
+    const saveWorkspace =
+        scope && input.saveWorkspace ? () => input.saveWorkspace!(scope.executionId) : undefined;
+
+    try {
+        for (let turn = 0; turn < input.maxTurns; turn += 1) {
+            if (scope)
+                await assertExecutionFence(input.db, input.ctx.operation.id, scope.executionId);
+            const control = await checkOperationControlState(input.db, input.ctx, saveWorkspace);
+            if (control.stopped) return { stopped: true, finalText };
+            for (const steer of control.steerMessages) {
+                input.messagesList.push({
+                    role: "user",
+                    preserveInContext: true,
+                    content: [{ type: "text", text: steer }],
+                });
+            }
+            const outcome = await executeSingleModelTurn({
+                ...input,
+                purpose,
+                tools,
+                streamMessageId,
+                turn,
+                journal,
+                checkpointWorkspace: saveWorkspace,
+            });
+            if (outcome.textDelta) finalText = outcome.textDelta;
+            if (!outcome.done && saveWorkspace && (turn + 1) % 4 === 0) {
+                await saveWorkspace();
+            }
+            if (outcome.done) {
+                await saveWorkspace?.();
+                return outcome.result ?? { stopped: false, finalText };
+            }
         }
-        const outcome = await executeSingleModelTurn({
-            ...input,
-            purpose,
-            tools,
-            contextWindow,
-            streamMessageId,
-            turn,
-        });
-        if (outcome.textDelta) finalText = outcome.textDelta;
-        if (outcome.done) {
-            return outcome.result ?? { stopped: false, finalText };
-        }
+        return {
+            stopped: false,
+            finalText,
+            abortErrorCode: "BUDGET_EXCEEDED",
+            abortReason: "The model turn limit was reached before the operation completed.",
+        };
+    } finally {
+        if (journal) await closeContextEpoch(journal.scope, journal.state);
     }
-    return { stopped: false, finalText };
 }
 
 export function buildInitialMessages(

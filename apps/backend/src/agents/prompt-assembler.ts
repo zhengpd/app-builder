@@ -254,7 +254,7 @@ export function assembleAgentPrompt(input: PromptAssemblyInput): AssembledPrompt
     const epochStream = (input.epochMessages ?? []).join("\n");
     const dynamicTail = (input.dynamicTailHints ?? []).join("\n");
 
-    const fullParts = [stableSystemPrefix, versionAndTaskBaseline, epochStream, dynamicTail].filter(
+    const fullParts = [stableSystemPrefix, versionAndTaskBaseline].filter(
         (part) => part.length > 0,
     );
 

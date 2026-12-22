@@ -46,6 +46,8 @@ export const projectOperations = pgTable(
         cancellationRequestedAt: timestamp("cancellation_requested_at", { withTimezone: true }),
         finishedAt: timestamp("finished_at", { withTimezone: true }),
         detailPurgedAt: timestamp("detail_purged_at", { withTimezone: true }),
+        workerId: text("worker_id"),
+        workerLeaseExpiresAt: timestamp("worker_lease_expires_at", { withTimezone: true }),
         errorCode: text("error_code"),
         createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
         updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

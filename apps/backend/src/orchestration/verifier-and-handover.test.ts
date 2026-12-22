@@ -35,6 +35,8 @@ afterEach(async () => {
 function createSelectChain(result: unknown[]) {
     const chain = Object.assign(Promise.resolve(result), {
         from: () => chain,
+        leftJoin: () => chain,
+        for: () => chain,
         where: () => chain,
         orderBy: () => chain,
         limit: () => Promise.resolve(result),
@@ -48,6 +50,8 @@ function createFakeDb(selectQueue: unknown[][]) {
     let insertId = 200n;
 
     const db = {
+        transaction: async (callback: (executor: AppDatabase) => Promise<unknown>) =>
+            callback(db as unknown as AppDatabase),
         select: () => createSelectChain(selectQueue.shift() ?? []),
         insert: (table: unknown) => ({
             values: (values: unknown) => {
@@ -156,7 +160,10 @@ describe("runBuildAndVerify", () => {
         expect(result.migrationCompatible).toBe(true);
         const commands = provider.execHistory.map((entry) => entry.command.join(" "));
         expect(commands.some((c) => c.includes("drizzle-kit migrate"))).toBe(true);
-        expect(commands.some((c) => c.includes("/__ab/health") && c.includes("ROOT_CODE"))).toBe(
+        expect(
+            commands.some((c) => c.includes("/__ab/health") && c.includes('d.status==="ok"')),
+        ).toBe(true);
+        expect(commands.some((c) => c.includes("127.0.0.1:3000/") && c.includes("ROOT_OK=1"))).toBe(
             true,
         );
     });
@@ -165,9 +172,9 @@ describe("runBuildAndVerify", () => {
 describe("processConversationSummaryJob", () => {
     it("is a no-op when there are no new messages after coveredThroughMessageSeq", async () => {
         const { db, inserts } = createFakeDb([
-            [{ id: 10n }],
+            [{ id: 10n, versionId: null }],
             [{ id: 20n }],
-            [{ coveredThroughMessageSeq: 5n }],
+            [{ sequence: 5n }],
             [],
         ]);
 
@@ -180,8 +187,9 @@ describe("processConversationSummaryJob", () => {
 
     it("persists deterministic summary for new messages", async () => {
         const { db, inserts } = createFakeDb([
-            [{ id: 10n }],
+            [{ id: 10n, versionId: 99n }],
             [{ id: 20n }],
+            [{ id: 99n }],
             [],
             [
                 { sequence: 1n, role: "user", status: "completed", content: "Build a CRM" },
@@ -192,7 +200,6 @@ describe("processConversationSummaryJob", () => {
                     content: "Created contacts table and dashboard",
                 },
             ],
-            [{ id: 99n }],
         ]);
 
         await processConversationSummaryJob(

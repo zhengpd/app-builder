@@ -1,22 +1,27 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, SupportedLocale } from "@app-builder/contracts";
-import {
-    ProviderRequestError,
-    type ModelGateway,
-    type ModelPurpose,
-    type UnifiedMessage,
-} from "../agents/model-gateway.js";
+import { AppError } from "../domains/errors.js";
+import type { ModelGateway, ModelPurpose, UnifiedMessage } from "../agents/model-gateway.js";
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import { agentExecutions, agentSteps, agentTasks } from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
+import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import { runBuildAndVerify, type BuildVerifyResult } from "./build-verifier.js";
 import { finalizeClarificationRequest } from "./delivery-approval-helper.js";
 import { runModelToolLoop, type LoadedOpContext, type LoopRunResult } from "./operation-loop.js";
 import { DEFAULT_LOCKED_PATHS, type ToolExecutionContext } from "./tool-executor.js";
-import { recordModelRequestUsage } from "./usage-recorder.js";
+import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import {
+    assertExecutionFence,
+    assertOperationClaim,
+    ExecutionLeaseLost,
+    renewExecutionLease,
+} from "./execution-fence.js";
+import { projectOperations } from "../infrastructure/db/schema/index.js";
+import { trackModelAttempt } from "./model-attempt-ledger.js";
 
 export interface RoleTaskSpec {
     readonly role: AgentRole;
@@ -49,7 +54,7 @@ function detectLocale(text: string): SupportedLocale {
 }
 
 async function emitStepEvent(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     ctx: LoadedOpContext,
     taskPublicId: string,
     spec: RoleTaskSpec,
@@ -98,10 +103,11 @@ interface TrackedTaskHandles {
 }
 
 async function insertExecutionAndStep(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     ctx: LoadedOpContext,
     spec: RoleTaskSpec,
     taskId: bigint,
+    attemptNumber: number,
     now: Date,
 ): Promise<{ executionId?: bigint; stepId?: bigint }> {
     const [exec] = await db
@@ -111,8 +117,11 @@ async function insertExecutionAndStep(
             projectId: ctx.project.id,
             runId: ctx.run.operationId,
             taskId,
-            attemptNumber: 1,
+            attemptNumber,
             status: "running",
+            workerId: ctx.workerId ?? null,
+            leaseExpiresAt: new Date(now.getTime() + 60_000),
+            heartbeatAt: now,
             modelProfileSnapshot: {},
             roleVersion: `${spec.role}-v1.0.0`,
             toolsetVersion: "toolset-v1.0.0",
@@ -137,6 +146,37 @@ async function insertExecutionAndStep(
     return { executionId: exec.id, stepId: step?.id };
 }
 
+async function loadNextTaskAttempt(
+    tx: DatabaseExecutor,
+    ctx: LoadedOpContext,
+    spec: RoleTaskSpec,
+): Promise<{ attemptCount: number; maxAttempts: number }> {
+    const [prior] = await tx
+        .select({
+            attemptCount: sql<number>`coalesce(max(${agentTasks.attemptCount}), 0)::int`,
+            maxAttempts: sql<number>`coalesce(max(${agentTasks.maxAttempts}), 3)::int`,
+        })
+        .from(agentTasks)
+        .where(
+            and(
+                eq(agentTasks.runId, ctx.run.operationId),
+                eq(agentTasks.kind, spec.kind),
+                eq(agentTasks.title, spec.title),
+                sql`${agentTasks.status} IN ('pending', 'blocked', 'ready', 'running', 'failed')`,
+            ),
+        );
+    const attemptCount = (prior?.attemptCount ?? 0) + 1;
+    const maxAttempts = prior?.maxAttempts ?? 3;
+    if (attemptCount > maxAttempts) {
+        throw new AppError({
+            statusCode: 422,
+            code: "BUDGET_EXCEEDED",
+            message: "Task technical attempt budget is exhausted.",
+        });
+    }
+    return { attemptCount, maxAttempts };
+}
+
 async function createRoleTaskRows(
     db: AppDatabase,
     ctx: LoadedOpContext,
@@ -145,25 +185,43 @@ async function createRoleTaskRows(
     startedAt: number,
 ): Promise<TrackedTaskHandles> {
     const now = new Date(startedAt);
-    const [task] = await db
-        .insert(agentTasks)
-        .values({
-            publicId,
-            projectId: ctx.project.id,
-            runId: ctx.run.operationId,
-            role: spec.role,
-            kind: spec.kind,
-            title: spec.title,
-            goal: spec.goal.slice(0, 500),
-            status: "running",
-            inputRevision: ctx.operation.inputRevision,
-            attemptCount: 1,
-            startedAt: now,
-        })
-        .returning({ id: agentTasks.id });
-    if (!task) return { publicId, spec, startedAt };
-    const { executionId, stepId } = await insertExecutionAndStep(db, ctx, spec, task.id, now);
-    return { taskId: task.id, executionId, stepId, publicId, spec, startedAt };
+    return db.transaction(async (tx) => {
+        await assertOperationClaim(tx, ctx.operation.id, ctx.workerId);
+        const { attemptCount, maxAttempts } = await loadNextTaskAttempt(tx, ctx, spec);
+        const [task] = await tx
+            .insert(agentTasks)
+            .values({
+                publicId,
+                projectId: ctx.project.id,
+                runId: ctx.run.operationId,
+                role: spec.role,
+                kind: spec.kind,
+                title: spec.title,
+                goal: spec.goal.slice(0, 500),
+                status: "running",
+                inputRevision: ctx.operation.inputRevision,
+                attemptCount,
+                maxAttempts,
+                startedAt: now,
+            })
+            .returning({ id: agentTasks.id });
+        if (!task) return { publicId, spec, startedAt };
+        const { executionId, stepId } = await insertExecutionAndStep(
+            tx,
+            ctx,
+            spec,
+            task.id,
+            attemptCount,
+            now,
+        );
+        if (executionId !== undefined) {
+            await tx
+                .update(agentTasks)
+                .set({ currentExecutionId: executionId })
+                .where(eq(agentTasks.id, task.id));
+        }
+        return { taskId: task.id, executionId, stepId, publicId, spec, startedAt };
+    });
 }
 
 async function finalizeRoleTask(
@@ -180,41 +238,62 @@ async function finalizeRoleTask(
         finishedAt: now,
         updatedAt: now,
     };
-    if (task.taskId !== undefined) {
-        await db.update(agentTasks).set(patch).where(eq(agentTasks.id, task.taskId));
-    }
-    if (task.executionId !== undefined) {
-        await db.update(agentExecutions).set(patch).where(eq(agentExecutions.id, task.executionId));
-    }
-    if (task.stepId !== undefined) {
-        await db
-            .update(agentSteps)
-            .set({ status: outcome.status, durationMs: BigInt(durationMs), finishedAt: now })
-            .where(eq(agentSteps.id, task.stepId));
-    }
-    await emitStepEvent(db, ctx, task.publicId, task.spec, outcome.status, durationMs);
+    await db.transaction(async (tx) => {
+        await tx
+            .select({ id: projectOperations.id })
+            .from(projectOperations)
+            .where(eq(projectOperations.id, ctx.operation.id))
+            .for("update");
+        if (task.executionId !== undefined) {
+            await assertExecutionFence(tx, ctx.operation.id, task.executionId);
+            await tx
+                .update(agentExecutions)
+                .set(patch)
+                .where(eq(agentExecutions.id, task.executionId));
+        }
+        if (task.taskId !== undefined) {
+            await tx.update(agentTasks).set(patch).where(eq(agentTasks.id, task.taskId));
+        }
+        if (task.stepId !== undefined) {
+            await tx
+                .update(agentSteps)
+                .set({ status: outcome.status, durationMs: BigInt(durationMs), finishedAt: now })
+                .where(eq(agentSteps.id, task.stepId));
+        }
+        await emitStepEvent(tx, ctx, task.publicId, task.spec, outcome.status, durationMs);
+    });
 }
 
 export async function runTrackedRoleTask<T>(
     db: AppDatabase,
     ctx: LoadedOpContext,
     spec: RoleTaskSpec,
-    execute: () => Promise<T>,
+    execute: (handles: TrackedTaskHandles) => Promise<T>,
 ): Promise<T> {
     const publicId = nanoid(21);
     const handles = await createRoleTaskRows(db, ctx, spec, publicId, Date.now());
     await emitStepEvent(db, ctx, publicId, spec, "running");
+    const timer =
+        handles.executionId === undefined
+            ? undefined
+            : setInterval(() => {
+                  void renewExecutionLease(db, handles.executionId!).catch(() => {});
+              }, 15_000);
+    timer?.unref();
     try {
-        const result = await execute();
+        const result = await execute(handles);
         await finalizeRoleTask(db, ctx, handles, { status: "succeeded" });
         return result;
     } catch (error) {
+        if (error instanceof ExecutionLeaseLost) throw error;
         const errorCode =
             typeof (error as { errorCode?: unknown })?.errorCode === "string"
                 ? (error as { errorCode: string }).errorCode
                 : "INTERNAL_ERROR";
         await finalizeRoleTask(db, ctx, handles, { status: "failed", errorCode });
         throw error;
+    } finally {
+        if (timer) clearInterval(timer);
     }
 }
 
@@ -224,48 +303,16 @@ async function completeAuxiliaryBrief(params: {
     readonly gateway: ModelGateway;
     readonly purpose: ModelPurpose;
     readonly messages: UnifiedMessage[];
+    readonly taskId: bigint;
+    readonly executionId: bigint;
 }): Promise<string | null> {
-    const startedAt = Date.now();
-    try {
-        const res = await params.gateway.complete({
-            purpose: params.purpose,
-            messages: params.messages,
-            maxOutputTokens: 1200,
-        });
-        await recordModelRequestUsage(params.db, {
-            workspaceId: params.ctx.project.workspaceId,
-            projectId: params.ctx.project.id,
-            operationId: params.ctx.operation.id,
-            operationKind: params.ctx.operation.kind,
-            purpose: params.purpose,
-            provider: "deepseek",
-            endpointId: res.endpointId,
-            modelName: res.modelName,
-            status: "succeeded",
-            durationMs: Date.now() - startedAt,
-            usage: res.usage,
-        });
-        const text = res.text.trim();
-        return text.length > 0 ? text : null;
-    } catch (error) {
-        const providerErr = error instanceof ProviderRequestError ? error : null;
-        await recordModelRequestUsage(params.db, {
-            workspaceId: params.ctx.project.workspaceId,
-            projectId: params.ctx.project.id,
-            operationId: params.ctx.operation.id,
-            operationKind: params.ctx.operation.kind,
-            purpose: params.purpose,
-            provider: "deepseek",
-            endpointId: providerErr?.endpointId ?? "unknown",
-            modelName: providerErr?.modelName ?? "unknown",
-            status: "failed",
-            durationMs: Date.now() - startedAt,
-            errorCode:
-                providerErr?.operationErrorCode ??
-                (providerErr?.statusCode ? `HTTP_${providerErr.statusCode}` : "MODEL_ERROR"),
-        });
-        throw error;
-    }
+    const res = await params.gateway.complete({
+        purpose: params.purpose,
+        messages: params.messages,
+        maxOutputTokens: 1200,
+        trackAttempt: trackModelAttempt(params),
+    });
+    return res.finishReason === "stop" ? res.text.trim() || null : null;
 }
 
 export async function runAuxiliaryRoleBrief(params: {
@@ -298,9 +345,28 @@ export async function runAuxiliaryRoleBrief(params: {
                 title,
                 goal: instruction,
             },
-            () => completeAuxiliaryBrief({ db, ctx, gateway, purpose, messages }),
+            async (handles) => {
+                if (handles.taskId === undefined || handles.executionId === undefined) {
+                    throw new Error("Could not initialize the auxiliary role execution.");
+                }
+                return completeAuxiliaryBrief({
+                    db,
+                    ctx,
+                    gateway,
+                    purpose,
+                    messages,
+                    taskId: handles.taskId,
+                    executionId: handles.executionId,
+                });
+            },
         );
     } catch (err) {
+        if (
+            err instanceof ExecutionLeaseLost ||
+            (err instanceof AppError && err.code === "BUDGET_EXCEEDED")
+        ) {
+            throw err;
+        }
         console.warn("[role-orchestrator] auxiliary role brief failed", {
             role,
             operation_id: ctx.operation.publicId,
@@ -371,11 +437,13 @@ export function buildRoleToolContext(params: {
     readonly sandboxId: string;
     readonly workspaceRoot: string;
     readonly mode: "plan" | "build";
+    readonly objectStore?: ObjectStore;
 }): ToolExecutionContext {
     return {
         sandboxProvider: params.sandboxProvider,
         sandboxId: params.sandboxId,
         workspaceRoot: params.workspaceRoot,
+        objectStore: params.objectStore,
         lockedPaths: DEFAULT_LOCKED_PATHS,
         mode: params.mode,
         role: params.mode === "plan" ? "product_manager" : "engineer",
@@ -390,9 +458,28 @@ export async function runTrackedRoleLoop(
     spec: RoleTaskSpec,
     loopParams: Parameters<typeof runModelToolLoop>[0],
 ): Promise<LoopRunResult> {
-    return runTrackedRoleTask(loopParams.db, loopParams.ctx, spec, () =>
-        runModelToolLoop(loopParams),
-    );
+    return runTrackedRoleTask(loopParams.db, loopParams.ctx, spec, async (handles) => {
+        if (handles.taskId === undefined || handles.executionId === undefined) {
+            throw new Error("Could not initialize the role execution.");
+        }
+        const result = await runModelToolLoop({
+            ...loopParams,
+            toolCtx: {
+                ...loopParams.toolCtx,
+                taskId: handles.taskId,
+                executionId: handles.executionId,
+            },
+        });
+        if (result.abortErrorCode) {
+            throw Object.assign(
+                new Error(result.abortReason ?? "Agent execution could not continue."),
+                {
+                    errorCode: result.abortErrorCode,
+                },
+            );
+        }
+        return result;
+    });
 }
 
 export async function checkLoopHaltedOrClarified(

@@ -1,15 +1,25 @@
 import path from "node:path";
+import { and, eq } from "drizzle-orm";
 import type { AgentRole, SubmitMode } from "@app-builder/contracts";
 import type { AppDatabase } from "../infrastructure/db/client.js";
+import { agentToolCalls } from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
+import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import {
+    beginTrackedToolCall,
     persistClarificationInteraction,
     persistPlanApprovalRecords,
     recordAgentToolCallBestEffort,
+    redactSensitiveToolText,
+    settleTrackedToolCall,
 } from "./tool-persistence.js";
 
 export { buildToolSchemas } from "./tool-schemas.js";
-export { persistClarificationInteraction, persistPlanApprovalRecords } from "./tool-persistence.js";
+export {
+    persistClarificationInteraction,
+    persistPlanApprovalRecords,
+    redactSensitiveToolText,
+} from "./tool-persistence.js";
 
 export const DEFAULT_LOCKED_PATHS: ReadonlySet<string> = new Set([
     "tsconfig.json",
@@ -22,6 +32,18 @@ export const DEFAULT_LOCKED_PATHS: ReadonlySet<string> = new Set([
     "src/database/schema/_auth.ts",
 ]);
 
+const TOOL_OUTPUT_LIMIT_BYTES = 16 * 1024;
+
+export function boundedToolOutput(output: string, resultObjectKey?: string): string {
+    const safeOutput = redactSensitiveToolText(output);
+    const bytes = Buffer.from(safeOutput);
+    if (bytes.length <= TOOL_OUTPUT_LIMIT_BYTES) return safeOutput;
+    const head = bytes.subarray(0, 7800).toString("utf8");
+    const tail = bytes.subarray(-7800).toString("utf8");
+    const reference = resultObjectKey ? ` Full output: ${resultObjectKey}.` : "";
+    return `${head}\n[Tool output shortened. Use a narrower read or search.${reference}]\n${tail}`;
+}
+
 export interface ToolExecutionContext {
     readonly sandboxProvider: SandboxProvider;
     readonly sandboxId: string;
@@ -30,6 +52,7 @@ export interface ToolExecutionContext {
     readonly mode: SubmitMode;
     readonly role: AgentRole;
     readonly db?: AppDatabase;
+    readonly objectStore?: ObjectStore;
     readonly projectId?: bigint;
     readonly operationId?: bigint;
     readonly runId?: bigint;
@@ -393,6 +416,71 @@ async function handleFinishPlan(
     };
 }
 
+const MAX_TOOL_RESULT_CHUNK = 6000;
+
+export async function handleToolResultRead(
+    ctx: ToolExecutionContext,
+    args: Record<string, unknown>,
+): Promise<ToolExecutionResult> {
+    const key = typeof args.resultObjectKey === "string" ? args.resultObjectKey.trim() : "";
+    if (!key) return { ok: false, output: "resultObjectKey is required." };
+    if (!ctx.db || !ctx.operationId || !ctx.objectStore) {
+        return { ok: false, output: "Externalized tool results are unavailable." };
+    }
+    const [ref] = await ctx.db
+        .select({ toolName: agentToolCalls.toolName })
+        .from(agentToolCalls)
+        .where(
+            and(
+                eq(agentToolCalls.operationId, ctx.operationId),
+                eq(agentToolCalls.resultObjectKey, key),
+            ),
+        )
+        .limit(1);
+    if (!ref) {
+        return { ok: false, output: "The tool result does not belong to this operation." };
+    }
+    let content: string;
+    try {
+        content = (await ctx.objectStore.get(key)).toString("utf8");
+    } catch {
+        return { ok: false, output: "The tool result is no longer available." };
+    }
+    const requestedOffset = Number(args.offset ?? 0);
+    const requestedLimit = Number(args.limit ?? MAX_TOOL_RESULT_CHUNK);
+    const offset = Number.isFinite(requestedOffset) ? Math.max(0, Math.trunc(requestedOffset)) : 0;
+    const limit = Number.isFinite(requestedLimit)
+        ? Math.min(MAX_TOOL_RESULT_CHUNK, Math.max(1, Math.trunc(requestedLimit)))
+        : MAX_TOOL_RESULT_CHUNK;
+    let chunk = content.slice(offset, offset + limit);
+    const buildPage = (contentChunk: string) =>
+        JSON.stringify({
+            toolName: ref.toolName,
+            totalCharacters: content.length,
+            offset,
+            nextOffset:
+                offset + contentChunk.length < content.length ? offset + contentChunk.length : null,
+            content: contentChunk,
+        });
+    let output = buildPage(chunk);
+    while (Buffer.byteLength(output, "utf8") > 15 * 1024 && chunk.length > 1) {
+        let nextLength = Math.max(1, Math.floor(chunk.length * 0.75));
+        while (
+            nextLength > 1 &&
+            chunk.charCodeAt(nextLength - 1) >= 0xd800 &&
+            chunk.charCodeAt(nextLength - 1) <= 0xdbff
+        ) {
+            nextLength -= 1;
+        }
+        chunk = chunk.slice(0, nextLength);
+        output = buildPage(chunk);
+    }
+    return {
+        ok: true,
+        output,
+    };
+}
+
 async function dispatchToolCall(
     ctx: ToolExecutionContext,
     name: string,
@@ -421,6 +509,8 @@ async function dispatchToolCall(
             return handleFsDeleteFile(ctx, args);
         case "sandbox_exec":
             return handleSandboxExec(ctx, args);
+        case "tool_result_read":
+            return handleToolResultRead(ctx, args);
         case "request_clarification":
             return handleRequestClarification(ctx, args);
         case "finish_plan":
@@ -444,6 +534,42 @@ export async function executeToolCall(
 ): Promise<ToolExecutionResult> {
     const args = call.parsedArguments ?? call.arguments ?? {};
     const startedAt = Date.now();
+    if (ctx.db && ctx.operationId && ctx.taskId && ctx.executionId) {
+        const id = await beginTrackedToolCall(ctx.db, {
+            operationId: ctx.operationId,
+            taskId: ctx.taskId,
+            executionId: ctx.executionId,
+            modelToolCallId: call.id,
+            toolName: call.name,
+            args,
+        });
+        const tracked = await dispatchToolCall(ctx, call.name, args).catch(async (error) => {
+            await settleTrackedToolCall(ctx.db!, id, "unknown", Date.now() - startedAt, {
+                preview: redactSensitiveToolText(
+                    error instanceof Error ? error.message : String(error),
+                ).slice(0, 600),
+            });
+            throw error;
+        });
+        const preview = redactSensitiveToolText(tracked.output);
+        let resultObjectKey: string | undefined;
+        if (Buffer.byteLength(preview, "utf8") > TOOL_OUTPUT_LIMIT_BYTES && ctx.objectStore) {
+            resultObjectKey = await ctx.objectStore
+                .put(Buffer.from(preview), `tool-results/${ctx.operationId ?? "unknown"}`)
+                .catch(() => undefined);
+        }
+        await settleTrackedToolCall(
+            ctx.db,
+            id,
+            tracked.ok ? "succeeded" : "failed",
+            Date.now() - startedAt,
+            {
+                preview: tracked.ok ? preview.slice(0, 240) : preview.slice(-600),
+                resultObjectKey,
+            },
+        );
+        return { ...tracked, output: boundedToolOutput(preview, resultObjectKey) };
+    }
     const result = await dispatchToolCall(ctx, call.name, args);
     await recordAgentToolCallBestEffort({
         db: ctx.db,

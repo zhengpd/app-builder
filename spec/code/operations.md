@@ -21,6 +21,7 @@
 | config_snapshot / budget_snapshot | jsonb | 不含密钥的配置与预算快照，无模型预算时后者可空 |
 | next_event_sequence | bigint | 初始 1，与事件插入同事务递增 |
 | started_at / cancellation_requested_at / finished_at / detail_purged_at | timestamptz | 初始为空，分别在首次开始、请求停止、进入终态及终态 30 天内部明细清理完成时写入 |
+| worker_id / worker_lease_expires_at | text / timestamptz | 可空，当前 Worker 对 Operation 的 claim 与到期时间；仅 owner 且 lease 有效时可推进 Worker 状态转换，恢复、完成或释放时清空 |
 | error_code | text | 可空，稳定错误分类，不存原始异常 |
 | created_at / updated_at | timestamptz | 创建时默认 now()，后者随业务变更更新 |
 

@@ -91,6 +91,24 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
             additionalProperties: false,
         },
     },
+    tool_result_read: {
+        name: "tool_result_read",
+        description:
+            "Read a paginated chunk of a large tool result externalized for the current operation.",
+        parameters: {
+            type: "object",
+            properties: {
+                resultObjectKey: {
+                    type: "string",
+                    description: "The result_object_key from the shortened tool output.",
+                },
+                offset: { type: "integer", minimum: 0 },
+                limit: { type: "integer", minimum: 1, maximum: 6000 },
+            },
+            required: ["resultObjectKey"],
+            additionalProperties: false,
+        },
+    },
     request_clarification: {
         name: "request_clarification",
         description:

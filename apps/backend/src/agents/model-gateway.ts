@@ -1,3 +1,4 @@
+import { estimateOpenAiInputTokens } from "./model-adapters.js";
 import type { OperationErrorCode } from "@app-builder/contracts";
 import { AppError } from "../domains/errors.js";
 
@@ -68,6 +69,7 @@ export type UnifiedMessagePart =
 
 export interface UnifiedMessage {
     readonly role: "system" | "user" | "assistant" | "tool";
+    readonly preserveInContext?: boolean;
     readonly content: readonly UnifiedMessagePart[];
 }
 
@@ -85,6 +87,10 @@ export interface ModelCompletionRequest {
     readonly temperature?: number;
     readonly allowFallback?: boolean;
     readonly onTextDelta?: (delta: string) => void;
+    readonly trackAttempt?: (
+        endpoint: ModelEndpointConfig,
+        budget: { estimatedTokens: number; outputReserve: number },
+    ) => Promise<(result: ModelCompletionResult | null, error?: unknown) => Promise<void>>;
 }
 
 export interface RawDeepSeekUsage {
@@ -157,6 +163,7 @@ export class ProviderRequestError extends Error {
     readonly statusCode?: number;
     readonly retryable: boolean;
     readonly retryAfterMs?: number;
+    readonly contextOverflow: boolean;
     readonly operationErrorCode?: OperationErrorCode;
     endpointId?: string;
     modelName?: string;
@@ -166,6 +173,7 @@ export class ProviderRequestError extends Error {
         statusCode?: number;
         retryable: boolean;
         retryAfterMs?: number;
+        contextOverflow?: boolean;
         operationErrorCode?: OperationErrorCode;
         endpointId?: string;
         modelName?: string;
@@ -175,6 +183,7 @@ export class ProviderRequestError extends Error {
         this.statusCode = options.statusCode;
         this.retryable = options.retryable;
         this.retryAfterMs = options.retryAfterMs;
+        this.contextOverflow = options.contextOverflow ?? false;
         this.operationErrorCode = options.operationErrorCode;
         this.endpointId = options.endpointId;
         this.modelName = options.modelName;
@@ -401,6 +410,22 @@ async function consumeModelStream(
     };
 }
 
+function measureRequest(endpoint: ModelEndpointConfig, request: ModelCompletionRequest) {
+    const outputReserve = request.maxOutputTokens ?? endpoint.maxOutputTokens;
+    const toolReserve = request.tools?.length ? 2048 : 0;
+    return {
+        estimatedTokens: estimateOpenAiInputTokens(endpoint, request),
+        effectiveBudget:
+            endpoint.contextWindowTokens -
+            outputReserve -
+            toolReserve -
+            Math.floor(endpoint.contextWindowTokens * 0.1),
+        outputReserve,
+        toolReserve,
+        contextWindowTokens: endpoint.contextWindowTokens,
+    };
+}
+
 export class ModelGateway {
     private readonly profile: ModelProfile;
     private readonly adapter: ModelProviderAdapter;
@@ -420,6 +445,14 @@ export class ModelGateway {
         this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     }
 
+    endpoint(request: ModelCompletionRequest): ModelEndpointConfig {
+        return routeModelEndpoint(this.profile, request);
+    }
+
+    measure(request: ModelCompletionRequest) {
+        return measureRequest(routeModelEndpoint(this.profile, request), request);
+    }
+
     async complete(
         request: ModelCompletionRequest,
         signal?: AbortSignal,
@@ -433,6 +466,15 @@ export class ModelGateway {
 
         for (const endpoint of candidates) {
             try {
+                const budget = measureRequest(endpoint, request);
+                if (budget.estimatedTokens > budget.effectiveBudget) {
+                    lastError = new AppError({
+                        statusCode: 422,
+                        code: "BUDGET_EXCEEDED",
+                        message: "Model input exceeds the effective context budget.",
+                    });
+                    continue;
+                }
                 return await this.runWithRetry(endpoint, request, signal);
             } catch (error) {
                 lastError = error;
@@ -456,23 +498,39 @@ export class ModelGateway {
     ): Promise<ModelCompletionResult> {
         let attempt = 0;
         while (true) {
+            signal?.throwIfAborted();
             attempt += 1;
+            const settle = await request.trackAttempt?.(
+                endpoint,
+                measureRequest(endpoint, request),
+            );
+            let completion: ModelCompletionResult;
+            let streamed = false;
             try {
                 const stream = this.adapter.streamChat(endpoint, request, signal);
-                return await consumeModelStream(stream, endpoint, attempt, request.onTextDelta);
+                completion = await consumeModelStream(stream, endpoint, attempt, (delta) => {
+                    streamed = true;
+                    request.onTextDelta?.(delta);
+                });
             } catch (error) {
                 if (error instanceof ProviderRequestError) {
                     error.endpointId ??= endpoint.id;
                     error.modelName ??= endpoint.modelName;
                 }
+                await settle?.(null, error);
                 const canRetry =
                     error instanceof ProviderRequestError &&
                     error.retryable &&
+                    !streamed &&
+                    !signal?.aborted &&
                     attempt <= this.maxRetries;
                 if (!canRetry) throw error;
                 const delayMs = error.retryAfterMs ?? this.baseDelayMs * 2 ** (attempt - 1);
                 await this.sleep(delayMs);
+                continue;
             }
+            await settle?.(completion);
+            return completion;
         }
     }
 }

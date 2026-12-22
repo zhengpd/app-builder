@@ -8,6 +8,12 @@ import type { AppDatabase } from "../infrastructure/db/client.js";
 import { outboxEvents, projectOperations, projects } from "../infrastructure/db/schema/index.js";
 import { createOutboxDispatcher } from "../infrastructure/queue/outbox-dispatcher.js";
 import type { ReadinessProbe } from "../infrastructure/readiness.js";
+import { purgeExpiredOperationDetails } from "../domains/retention/retention-service.js";
+import {
+    recoverExpiredExecutions,
+    recoverOrphanedRunningOperations,
+} from "./expired-execution-recovery.js";
+import { startWorkerHeartbeat } from "../infrastructure/diagnostics.js";
 import { createBaseServer, type AppServer } from "../api/create-base-server.js";
 import type {
     ConversationSummaryJobPayload,
@@ -106,7 +112,22 @@ function createOperationWorker(
 ): Worker {
     const worker = new Worker(queueName, processor, { connection, concurrency });
     worker.on("failed", (job, err) => {
-        logger.error({ err, queue: queueName, jobId: job?.id }, "BullMQ job failed");
+        const data = job?.data as Partial<WorkerJobPayload> | undefined;
+        logger.error(
+            {
+                err,
+                queue: queueName,
+                job_id: job?.id,
+                job_name: job?.name,
+                attempts_made: job?.attemptsMade,
+                project_id: data?.projectPublicId,
+                operation_id: data?.operationPublicId,
+            },
+            "BullMQ job failed",
+        );
+    });
+    worker.on("stalled", (jobId) => {
+        logger.warn({ queue: queueName, job_id: jobId }, "BullMQ job stalled");
     });
     worker.on("error", (err) => {
         logger.error({ err, queue: queueName }, "BullMQ worker error");
@@ -145,7 +166,30 @@ async function recoverSingleOperation(
     if (pendingOutbox) {
         return;
     }
-    const jobId = `recover-${op.publicId}-${op.updatedAt.getTime()}`;
+    const dispatchAt = await db.transaction(async (tx) => {
+        const [row] = await tx
+            .select({
+                status: projectOperations.status,
+                updatedAt: projectOperations.updatedAt,
+                workerLeaseExpiresAt: projectOperations.workerLeaseExpiresAt,
+            })
+            .from(projectOperations)
+            .where(eq(projectOperations.id, op.id))
+            .for("update");
+        const cutoffMs = Date.now() - RECOVERY_STALE_MS;
+        if (!row || (row.status !== "queued" && row.status !== "preparing")) return null;
+        if (row.workerLeaseExpiresAt && row.workerLeaseExpiresAt.getTime() > Date.now()) {
+            return null;
+        }
+        if (row.updatedAt.getTime() >= cutoffMs) return null;
+        await tx
+            .update(projectOperations)
+            .set({ updatedAt: new Date() })
+            .where(eq(projectOperations.id, op.id));
+        return new Date();
+    });
+    if (!dispatchAt) return;
+    const jobId = `recover-${op.publicId}-${dispatchAt.getTime()}`;
     const payload: WorkerJobPayload = {
         projectPublicId: op.projectPublicId,
         operationPublicId: op.publicId,
@@ -162,6 +206,8 @@ async function scanAndRecoverOperations(
     backgroundQueue: Queue,
     logger: Logger,
 ): Promise<void> {
+    await recoverExpiredExecutions(db);
+    await recoverOrphanedRunningOperations(db);
     const cutoff = new Date(Date.now() - RECOVERY_STALE_MS);
     const staleOps = await db
         .select({
@@ -169,6 +215,7 @@ async function scanAndRecoverOperations(
             publicId: projectOperations.publicId,
             kind: projectOperations.kind,
             updatedAt: projectOperations.updatedAt,
+            workerLeaseExpiresAt: projectOperations.workerLeaseExpiresAt,
             projectPublicId: projects.publicId,
         })
         .from(projectOperations)
@@ -183,6 +230,7 @@ async function scanAndRecoverOperations(
         .limit(50);
 
     for (const op of staleOps) {
+        if (op.workerLeaseExpiresAt && op.workerLeaseExpiresAt.getTime() > Date.now()) continue;
         await recoverSingleOperation(db, agentQueue, backgroundQueue, logger, op);
     }
 }
@@ -280,7 +328,8 @@ export async function startWorkerRuntime(
 ): Promise<WorkerRuntimeHandle> {
     const { env, db, logger } = options;
     const ownerId = `worker-${process.pid}-${nanoid(8)}`;
-    const dispatcher = createOutboxDispatcher(db, env.REDIS_URL, ownerId);
+    const heartbeat = await startWorkerHeartbeat(env.REDIS_URL, ownerId);
+    const dispatcher = createOutboxDispatcher(db, env.REDIS_URL, ownerId, logger);
     const { agentConn, bgConn, agentWorker, bgWorker } = createRuntimeWorkers(options);
 
     const recoveryConn = createBullConnection(env.REDIS_URL, logger);
@@ -303,6 +352,21 @@ export async function startWorkerRuntime(
     );
     timers.push(recoveryLoop.timer);
 
+    timers.push(
+        createGuardedInterval(
+            "execution-detail-retention",
+            SANDBOX_RECONCILE_MS,
+            logger,
+            async () => {
+                await purgeExpiredOperationDetails(
+                    options.db,
+                    new Date(),
+                    options.env.AB_DATA_ROOT,
+                );
+            },
+        ).timer,
+    );
+
     if (options.onReconcileSandboxes) {
         const reconcile = options.onReconcileSandboxes;
         timers.push(
@@ -321,6 +385,7 @@ export async function startWorkerRuntime(
             await Promise.all([agentWorker.close(), bgWorker.close()]);
             await Promise.all([agentQueue.close(), backgroundQueue.close()]);
             await dispatcher.close();
+            await heartbeat.close();
             await Promise.all([agentConn.quit(), bgConn.quit(), recoveryConn.quit()]);
         },
     };

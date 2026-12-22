@@ -1,3 +1,4 @@
+import { AppError } from "../domains/errors.js";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
@@ -12,6 +13,7 @@ import {
     type ModelPurpose,
 } from "../agents/model-gateway.js";
 import type { BackendEnv } from "../config/env.js";
+import { scheduleConversationSummary } from "../domains/conversations/summary-scheduling.js";
 import { commitDeliveryCandidate } from "../domains/delivery/delivery-gate-service.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
@@ -110,11 +112,13 @@ export async function transitionOperationStatus(
         readonly errorCode?: string | null;
         readonly markStarted?: boolean;
         readonly markFinished?: boolean;
+        readonly expectedStatus?: OperationStatus;
+        readonly expectedWorkerId?: string;
     },
-): Promise<void> {
+): Promise<boolean> {
     const now = new Date();
-    await db.transaction(async (tx) => {
-        await tx
+    return db.transaction(async (tx) => {
+        const [updated] = await tx
             .update(projectOperations)
             .set({
                 status: input.status,
@@ -124,8 +128,22 @@ export async function transitionOperationStatus(
                 ...(input.markFinished ? { finishedAt: now } : {}),
                 updatedAt: now,
             })
-            .where(eq(projectOperations.id, input.operationId));
-
+            .where(
+                and(
+                    eq(projectOperations.id, input.operationId),
+                    input.expectedStatus
+                        ? eq(projectOperations.status, input.expectedStatus)
+                        : undefined,
+                    input.expectedWorkerId
+                        ? and(
+                              eq(projectOperations.workerId, input.expectedWorkerId),
+                              sql`${projectOperations.workerLeaseExpiresAt} > ${now}`,
+                          )
+                        : undefined,
+                ),
+            )
+            .returning({ id: projectOperations.id });
+        if (!updated) return false;
         await appendOperationEvent(tx, {
             projectId: input.projectId,
             projectPublicId: input.projectPublicId,
@@ -142,6 +160,7 @@ export async function transitionOperationStatus(
                 ...(input.markFinished ? { finishedAt: now.toISOString() } : {}),
             },
         });
+        return true;
     });
 }
 
@@ -186,6 +205,15 @@ export async function appendAssistantMessage(
             metadata: input.metadata ?? {},
             operationId: input.operationId,
         });
+        await scheduleConversationSummary(
+            tx,
+            {
+                id: input.conversationId,
+                publicId: input.conversationPublicId,
+            },
+            input.projectPublicId,
+            sequence,
+        );
         await appendOperationEvent(tx, {
             projectId: input.projectId,
             projectPublicId: input.projectPublicId,
@@ -285,6 +313,8 @@ export interface CommitVerifiedBuildInput {
     readonly summary: string;
     readonly buildDurationMs?: number;
     readonly verifyResult?: BuildVerifyResult;
+    readonly expectedWorkerId?: string;
+    readonly restoredFromVersionId?: bigint | null;
 }
 
 async function insertProjectBuildRecord(
@@ -429,6 +459,12 @@ export async function commitVerifiedBuildToVersion(
         summary: input.summary,
         runtimeManifest: buildDefaultRuntimeManifest(),
         deliveryVisibility: "keep_public",
+        ...(input.expectedWorkerId !== undefined
+            ? { expectedWorkerId: input.expectedWorkerId }
+            : {}),
+        ...(input.restoredFromVersionId !== undefined
+            ? { restoredFromVersionId: input.restoredFromVersionId }
+            : {}),
     });
 }
 
@@ -438,6 +474,9 @@ export function classifyOperationError(error: unknown): {
     detail?: string;
 } {
     const detail = error instanceof Error ? error.message.trim().slice(0, 1000) : undefined;
+    if (error instanceof AppError) {
+        return { errorCode: error.code, userMessage: error.message, detail };
+    }
     if (error instanceof ProviderRequestError) {
         return {
             errorCode: error.operationErrorCode ?? "MODEL_UNAVAILABLE",
@@ -473,6 +512,7 @@ export async function recordOperationFailure(
         readonly errorCode: string;
         readonly userMessage: string;
         readonly errorDetail?: string;
+        readonly expectedWorkerId?: string;
     },
 ): Promise<void> {
     const [cur] = await db
@@ -481,7 +521,15 @@ export async function recordOperationFailure(
         .where(eq(projectOperations.id, input.operationId))
         .limit(1);
     const phase = (cur?.phase as OperationPhase | null) ?? input.failedPhase ?? null;
-    await transitionOperationStatus(db, { ...input, status: "failed", phase, markFinished: true });
+    const transitioned = await transitionOperationStatus(db, {
+        ...input,
+        status: "failed",
+        phase,
+        markFinished: true,
+        expectedStatus: "running",
+        expectedWorkerId: input.expectedWorkerId,
+    });
+    if (!transitioned) return;
     await appendAssistantMessage(db, {
         ...input,
         type: "error_notice",

@@ -1,5 +1,3 @@
-import { shouldCompactContext, type CompactionAction } from "../agents/context-compactor.js";
-import type { UnifiedMessage } from "../agents/model-gateway.js";
 import type { SkillId } from "../agents/prompt-assembler.js";
 
 export interface LoopCompactionState {
@@ -42,98 +40,9 @@ export function detectNeededSkills(prompt: string, hasVisualEdit: boolean): Skil
     return [...matched].sort((a, b) => a.localeCompare(b));
 }
 
-export function estimateMessagesTokens(messagesList: readonly UnifiedMessage[]): number {
-    let chars = 0;
-    for (const msg of messagesList) {
-        for (const part of msg.content) {
-            if (part.type === "text") chars += part.text.length;
-            else if (part.type === "tool_call")
-                chars += part.name.length + part.argumentsJson.length;
-            else if (part.type === "tool_result") chars += part.name.length + part.content.length;
-            else if (part.type === "file") chars += part.path.length + part.content.length;
-            else if (part.type === "image") chars += 4000;
-            else chars += 64;
-        }
-    }
-    return Math.ceil(chars / 4);
-}
-
-function pruneOldToolResults(messagesList: readonly UnifiedMessage[]): UnifiedMessage[] {
-    const keepStart = Math.max(1, messagesList.length - 4);
-    return messagesList.map((msg, idx) => {
-        if (idx >= keepStart || msg.role !== "tool") return msg;
-        const nextParts = msg.content.map((part) => {
-            if (part.type === "tool_result" && part.content.length > 2000) {
-                return {
-                    ...part,
-                    content: `[pruned tool_result: ${part.name} (${part.content.length} chars)]`,
-                };
-            }
-            return part;
-        });
-        return { ...msg, content: nextParts };
-    });
-}
-
-function buildCheckpointMessages(messagesList: readonly UnifiedMessage[]): UnifiedMessage[] {
-    const systemMsgs = messagesList.filter((m) => m.role === "system");
-    const nonSystem = messagesList.filter((m) => m.role !== "system");
-    if (nonSystem.length <= 4) return [...messagesList];
-    let tailStart = nonSystem.length - 4;
-    while (tailStart > 0 && nonSystem[tailStart]?.role === "tool") {
-        tailStart -= 1;
-    }
-    const middle = nonSystem.slice(0, tailStart);
-    const tail = nonSystem.slice(tailStart);
-    const toolNames = new Set<string>();
-    const snippets: string[] = [];
-    for (const m of middle) {
-        for (const part of m.content) {
-            if (part.type === "tool_call") toolNames.add(part.name);
-            else if (part.type === "text" && snippets.length < 4 && part.text.trim()) {
-                snippets.push(`${m.role}: ${part.text.trim().slice(0, 140)}`);
-            }
-        }
-    }
-    const checkpointText = [
-        `[Context Checkpoint] Compacted ${middle.length} earlier messages to stay within context window.`,
-        toolNames.size > 0 ? `Tools used: ${[...toolNames].join(", ")}` : "",
-        snippets.length > 0 ? `Highlights:\n- ${snippets.join("\n- ")}` : "",
-    ]
-        .filter(Boolean)
-        .join("\n");
-    return [
-        ...systemMsgs,
-        { role: "user", content: [{ type: "text", text: checkpointText }] },
-        ...tail,
-    ];
-}
-
-export function maybeCompactLoopMessages(
-    messagesList: UnifiedMessage[],
-    contextWindowTokens: number,
-    breakerState?: LoopCompactionState,
-): { messages: UnifiedMessage[]; action: CompactionAction; estimatedTokens: number } {
-    const estimatedTokens = estimateMessagesTokens(messagesList);
-    const decision = shouldCompactContext({
-        currentTokens: estimatedTokens,
-        contextWindowTokens,
-        outputReserveTokens: 4096,
-        nextToolReserveTokens: 2048,
-    });
-    if (decision.action === "none") {
-        return { messages: messagesList, action: "none", estimatedTokens };
-    }
-    if (breakerState) {
-        breakerState.compactions = (breakerState.compactions ?? 0) + 1;
-    }
-    const compacted =
-        decision.action === "tier1_prune"
-            ? pruneOldToolResults(messagesList)
-            : buildCheckpointMessages(messagesList);
-    return {
-        messages: compacted,
-        action: decision.action,
-        estimatedTokens: estimateMessagesTokens(compacted),
-    };
+export function shouldCompactLoopContext(
+    budget: { readonly estimatedTokens: number; readonly effectiveBudget: number },
+    force = false,
+): boolean {
+    return force || budget.estimatedTokens / Math.max(1, budget.effectiveBudget) >= 0.85;
 }

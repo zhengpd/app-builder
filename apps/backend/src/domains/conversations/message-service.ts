@@ -15,6 +15,7 @@ import {
     projectVersions,
     projects,
 } from "../../infrastructure/db/schema/index.js";
+import { scheduleConversationSummary } from "./summary-scheduling.js";
 import { AppError } from "../errors.js";
 import { appendOperationEvent } from "../operations/operation-service.js";
 import {
@@ -336,6 +337,7 @@ export async function createFollowUpMessage(
         await assertNoActiveWriter(tx, project.id, input.body.mode);
         const baseVersionId = await resolveBaseVersionId(tx, project, input.body.baseVersionId);
         const message = await insertUserMessage(tx, project, conversation, input.body, now);
+        await scheduleConversationSummary(tx, conversation, project.publicId, message.sequence);
         const assetDtos = await bindMessageAssets(
             tx,
             input.workspaceId,

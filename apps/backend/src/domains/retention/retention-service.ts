@@ -1,9 +1,12 @@
 import { and, eq, inArray, isNotNull, isNull, lte, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
+import { deleteRefIfMatches } from "../../infrastructure/git/bare-repo-manager.js";
+import { repoDirExists, resolveRepoDir } from "../../infrastructure/git/repo-paths.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     agentMessages,
+    agentContextCheckpoints,
     agentToolCalls,
     applicationDataGenerations,
     applicationEnvironments,
@@ -14,6 +17,8 @@ import {
     messageAssets,
     messages,
     projectOperations,
+    operationCheckpoints,
+    projectRepositories,
     projectOrigins,
     projectVersionAssets,
     projects,
@@ -135,14 +140,30 @@ export async function purgeExpiredTrashedProjects(
     return purged;
 }
 
+async function removeExpiredCheckpointRefs(
+    db: AppDatabase, operationId: bigint, operationPublicId: string, repositoryKey: string | null, root: string,
+): Promise<void> {
+    if (!repositoryKey || !repoDirExists(root, repositoryKey)) return;
+    const repoDir = resolveRepoDir(root, repositoryKey);
+    const rows = await db.select({ ref: operationCheckpoints.tempGitRef, oid: operationCheckpoints.tempCommitOid })
+        .from(operationCheckpoints).where(and(eq(operationCheckpoints.operationId, operationId),
+            eq(operationCheckpoints.kind, "workspace")));
+    for (const row of rows) {
+        if (!row.ref?.startsWith(`refs/app-builder/checkpoints/${operationPublicId}/`) || !row.oid) continue;
+        await deleteRefIfMatches(repoDir, row.ref, row.oid);
+    }
+}
+
 export async function purgeExpiredOperationDetails(
     db: AppDatabase,
     now = new Date(),
+    dataRoot?: string,
 ): Promise<number> {
     const cutoff = new Date(now.getTime() - THIRTY_DAYS_MS);
     const expiredOps = await db
-        .select({ id: projectOperations.id })
+        .select({ id: projectOperations.id, publicId: projectOperations.publicId, repo: projectRepositories.repositoryKey })
         .from(projectOperations)
+        .leftJoin(projectRepositories, eq(projectRepositories.projectId, projectOperations.projectId))
         .where(
             and(
                 isNotNull(projectOperations.finishedAt),
@@ -153,14 +174,21 @@ export async function purgeExpiredOperationDetails(
         .limit(50);
 
     for (const op of expiredOps) {
+        if (dataRoot) await removeExpiredCheckpointRefs(db, op.id, op.publicId, op.repo, dataRoot);
         await db.transaction(async (tx) => {
+            if (dataRoot) {
+                await tx.delete(operationCheckpoints).where(and(eq(operationCheckpoints.operationId, op.id),
+                    eq(operationCheckpoints.kind, "workspace")));
+            }
             await tx.delete(agentMessages).where(eq(agentMessages.operationId, op.id));
+            await tx.delete(agentContextCheckpoints).where(eq(agentContextCheckpoints.operationId, op.id));
             await tx
                 .delete(agentToolCalls)
                 .where(
                     and(
                         eq(agentToolCalls.operationId, op.id),
                         ne(agentToolCalls.status, "unknown"),
+                        ne(agentToolCalls.status, "running"),
                     ),
                 );
             await tx
