@@ -1,0 +1,289 @@
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import type {
+    ImpactLevel,
+    VerificationExecutionStatus,
+    VerificationVerdict,
+} from "@app-builder/contracts";
+import type { AppDatabase } from "../../infrastructure/db/client.js";
+import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
+import {
+    applicationEnvironments,
+    deliveryCandidates,
+    operationInstructions,
+    projectOperations,
+    projectRemixGrants,
+    projectShares,
+    projectVersions,
+    projects,
+    verificationRuns,
+} from "../../infrastructure/db/schema/index.js";
+import { AppError } from "../errors.js";
+import { appendOperationEvent } from "../operations/operation-service.js";
+
+export interface VerificationItemOutcome {
+    severity: "blocking" | "warning";
+    outcome: "passed" | "failed" | "not_executed" | "inconclusive";
+}
+
+export interface CommitCandidateInput {
+    projectId: bigint;
+    operationId: bigint;
+    candidateId: bigint;
+    summary: string;
+    runtimeManifest: Record<string, unknown>;
+    deliveryVisibility: "keep_public" | "make_private";
+}
+
+export function evaluateVerificationVerdict(
+    executionStatus: VerificationExecutionStatus,
+    items: readonly VerificationItemOutcome[],
+): VerificationVerdict {
+    if (executionStatus !== "completed") {
+        return executionStatus === "queued" || executionStatus === "running"
+            ? "pending"
+            : "inconclusive";
+    }
+    const blocking = items.filter((item) => item.severity === "blocking");
+    if (blocking.some((item) => item.outcome === "failed")) {
+        return "failed";
+    }
+    return blocking.some((item) => item.outcome !== "passed") ? "inconclusive" : "passed";
+}
+
+export function evaluateMergeApprovalGate(input: {
+    impactLevel: ImpactLevel;
+    hasActivePublicShare: boolean;
+    hadPublicConfirmationGate: boolean;
+}): { requiresConfirmation: boolean; nextHadPublicGate: boolean; reason: string | null } {
+    if (input.impactLevel === "unassessed") {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "Impact assessment is required before merge evaluation",
+        });
+    }
+    const nextHadPublicGate = input.hadPublicConfirmationGate || input.hasActivePublicShare;
+    if (nextHadPublicGate) {
+        return {
+            requiresConfirmation: true,
+            nextHadPublicGate: true,
+            reason: "public_share_confirmation_required",
+        };
+    }
+    if (input.impactLevel === "high" || input.impactLevel === "unknown") {
+        return {
+            requiresConfirmation: true,
+            nextHadPublicGate: false,
+            reason: "high_impact_confirmation_required",
+        };
+    }
+    return { requiresConfirmation: false, nextHadPublicGate: false, reason: null };
+}
+
+async function assertNoPendingInstructions(tx: DatabaseTransaction, operationId: bigint) {
+    const unresolved = await tx
+        .select({ id: operationInstructions.id })
+        .from(operationInstructions)
+        .where(
+            and(
+                eq(operationInstructions.operationId, operationId),
+                inArray(operationInstructions.status, [
+                    "pending",
+                    "evaluating",
+                    "awaiting_confirmation",
+                ]),
+            ),
+        )
+        .limit(1);
+    if (unresolved.length > 0) {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "Unresolved follow-up instructions block version commit",
+        });
+    }
+}
+
+async function assertCandidateReady(
+    tx: DatabaseTransaction,
+    projectId: bigint,
+    operationId: bigint,
+    candidateId: bigint,
+) {
+    await assertNoPendingInstructions(tx, operationId);
+    const [cand] = await tx
+        .select()
+        .from(deliveryCandidates)
+        .where(
+            and(
+                eq(deliveryCandidates.projectId, projectId),
+                eq(deliveryCandidates.id, candidateId),
+            ),
+        )
+        .for("update");
+    if (!cand || cand.status !== "ready") {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "Delivery candidate is not ready to commit",
+        });
+    }
+    if (cand.latestVerificationRunId) {
+        const [vRun] = await tx
+            .select()
+            .from(verificationRuns)
+            .where(eq(verificationRuns.id, cand.latestVerificationRunId))
+            .limit(1);
+        if (!vRun || vRun.verdict !== "passed" || vRun.executionStatus !== "completed") {
+            throw new AppError({
+                statusCode: 409,
+                code: "VALIDATION_ERROR",
+                message: "Verification run has not passed",
+            });
+        }
+    }
+    return cand;
+}
+
+async function persistCommittedVersion(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+    cand: typeof deliveryCandidates.$inferSelect,
+    input: CommitCandidateInput,
+    now: Date,
+) {
+    const maxRows = await tx
+        .select({ maxVer: sql<string>`COALESCE(MAX(${projectVersions.versionNumber}), 0)` })
+        .from(projectVersions)
+        .where(eq(projectVersions.projectId, project.id));
+    const nextVersionNumber = BigInt(maxRows[0]?.maxVer ?? "0") + 1n;
+
+    const [version] = await tx
+        .insert(projectVersions)
+        .values({
+            publicId: nanoid(21),
+            projectId: project.id,
+            versionNumber: nextVersionNumber,
+            repositoryId: cand.repositoryId,
+            commitOid: cand.commitOid,
+            gitRef: `refs/versions/v${nextVersionNumber.toString()}`,
+            operationId: op.id,
+            candidateId: cand.id,
+            baseVersionId: cand.baseVersionId,
+            previousVersionId: project.currentVersionId,
+            acceptanceSetId: cand.acceptanceSetId,
+            runtimeManifest: input.runtimeManifest,
+            summary: input.summary,
+        })
+        .returning();
+
+    await tx
+        .update(projects)
+        .set({ currentVersionId: version!.id, lastActivityAt: now, updatedAt: now })
+        .where(eq(projects.id, project.id));
+    await tx
+        .update(deliveryCandidates)
+        .set({ status: "committed", committedVersionId: version!.id, updatedAt: now })
+        .where(eq(deliveryCandidates.id, cand.id));
+    return { version: version!, nextVersionNumber };
+}
+
+async function finalizeCommitSideEffects(
+    tx: DatabaseTransaction,
+    project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
+    version: typeof projectVersions.$inferSelect,
+    nextVersionNumber: bigint,
+    visibility: CommitCandidateInput["deliveryVisibility"],
+    now: Date,
+) {
+    await tx
+        .update(applicationEnvironments)
+        .set({
+            activeVersionId: version.id,
+            runtimeGeneration: sql`${applicationEnvironments.runtimeGeneration} + 1`,
+            updatedAt: now,
+        })
+        .where(
+            and(
+                eq(applicationEnvironments.projectId, project.id),
+                eq(applicationEnvironments.kind, "owner_preview"),
+            ),
+        );
+    if (visibility === "make_private") {
+        await tx
+            .update(projectShares)
+            .set({ revokedAt: now, revokedReason: "private_delivery", updatedAt: now })
+            .where(and(eq(projectShares.projectId, project.id), isNull(projectShares.revokedAt)));
+    }
+    await tx
+        .update(projectRemixGrants)
+        .set({ revokedAt: now, revokedReason: "version_changed" })
+        .where(
+            and(eq(projectRemixGrants.projectId, project.id), isNull(projectRemixGrants.revokedAt)),
+        );
+    await tx
+        .update(projectOperations)
+        .set({ status: "succeeded", finishedAt: now, updatedAt: now })
+        .where(eq(projectOperations.id, op.id));
+    await appendOperationEvent(tx, {
+        projectId: project.id,
+        projectPublicId: project.publicId,
+        operationId: op.id,
+        operationPublicId: op.publicId,
+        eventType: "version.committed",
+        visibility: "user",
+        payload: { versionId: version.publicId, versionNumber: Number(nextVersionNumber) },
+    });
+}
+
+export async function commitDeliveryCandidate(db: AppDatabase, input: CommitCandidateInput) {
+    const now = new Date();
+    return db.transaction(async (tx) => {
+        const [project] = await tx
+            .select()
+            .from(projects)
+            .where(eq(projects.id, input.projectId))
+            .for("update");
+        const [op] = await tx
+            .select()
+            .from(projectOperations)
+            .where(eq(projectOperations.id, input.operationId))
+            .for("update");
+        if (!project || !op || op.status !== "running") {
+            throw new AppError({
+                statusCode: 409,
+                code: "VALIDATION_ERROR",
+                message: "Operation not running",
+            });
+        }
+        if (op.expectedCurrentVersionId !== project.currentVersionId) {
+            throw new AppError({
+                statusCode: 409,
+                code: "BASE_VERSION_STALE",
+                message: "Project current version changed before commit",
+            });
+        }
+        const cand = await assertCandidateReady(tx, project.id, op.id, input.candidateId);
+        const { version, nextVersionNumber } = await persistCommittedVersion(
+            tx,
+            project,
+            op,
+            cand,
+            input,
+            now,
+        );
+        await finalizeCommitSideEffects(
+            tx,
+            project,
+            op,
+            version,
+            nextVersionNumber,
+            input.deliveryVisibility,
+            now,
+        );
+        return { versionId: version.publicId, versionNumber: Number(nextVersionNumber) };
+    });
+}

@@ -7,6 +7,7 @@ import { registerProjectRoutes } from "./routes/project-routes.js";
 import { registerAssetRoutes } from "./routes/asset-routes.js";
 import { registerOperationRoutes } from "./routes/operation-routes.js";
 import { registerSseRoutes } from "./routes/sse-routes.js";
+import { registerSharingRoutes } from "./routes/sharing-routes.js";
 
 export function createApiServer(options: {
     logger: Logger;
@@ -25,6 +26,7 @@ export function createApiServer(options: {
         registerAssetRoutes(app, options.deps);
         registerOperationRoutes(app, options.deps);
         registerSseRoutes(app, options.deps);
+        registerSharingRoutes(app, options.deps);
     }
 
     return app;

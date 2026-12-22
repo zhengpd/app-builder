@@ -1,6 +1,15 @@
-import { listProjectsQuerySchema, patchProjectRequestSchema } from "@app-builder/contracts";
+import {
+    createRestoreRequestSchema,
+    listProjectsQuerySchema,
+    patchProjectRequestSchema,
+} from "@app-builder/contracts";
 import type { AppServer } from "../create-base-server.js";
-import { assertCsrfOrigin, requireSession, type ApiDependencies } from "../http-helpers.js";
+import {
+    assertCsrfOrigin,
+    requireIdempotencyKey,
+    requireSession,
+    type ApiDependencies,
+} from "../http-helpers.js";
 import {
     getOwnedProject,
     listWorkspaceProjects,
@@ -8,6 +17,7 @@ import {
     restoreTrashedProject,
     trashOwnedProject,
 } from "../../domains/projects/project-service.js";
+import { createIndependentRestore } from "../../domains/versions/restore-service.js";
 
 function registerProjectReadRoutes(app: AppServer, deps: ApiDependencies): void {
     app.get("/api/v1/projects", async (request) => {
@@ -95,4 +105,21 @@ export function registerProjectRoutes(app: AppServer, deps: ApiDependencies): vo
         };
     });
     registerProjectTrashRoutes(app, deps);
+    app.post<{ Params: { projectId: string } }>(
+        "/api/v1/projects/:projectId/restores",
+        async (request, reply) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const ctx = await requireSession(request, deps);
+            requireIdempotencyKey(request);
+            const body = createRestoreRequestSchema.parse(request.body);
+            const restored = await createIndependentRestore(deps.db, {
+                workspaceId: ctx.workspaceId,
+                userId: ctx.userId,
+                projectPublicId: request.params.projectId,
+                sourceVersionPublicId: body.sourceVersionId,
+                expectedCurrentVersionPublicId: body.expectedCurrentVersionId,
+            });
+            return reply.code(201).send({ data: restored });
+        },
+    );
 }

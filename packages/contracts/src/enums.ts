@@ -184,6 +184,7 @@ export const interactionStatusSchema = z.enum(interactionStatuses);
 
 export const impactLevels = ["unassessed", "low", "high", "unknown"] as const;
 export const impactLevelSchema = z.enum(impactLevels);
+export type ImpactLevel = z.infer<typeof impactLevelSchema>;
 
 export const candidateStatuses = [
     "created",
@@ -209,9 +210,11 @@ export const verificationExecutionStatuses = [
     "cancelled",
 ] as const;
 export const verificationExecutionStatusSchema = z.enum(verificationExecutionStatuses);
+export type VerificationExecutionStatus = z.infer<typeof verificationExecutionStatusSchema>;
 
 export const verificationVerdicts = ["pending", "passed", "failed", "inconclusive"] as const;
 export const verificationVerdictSchema = z.enum(verificationVerdicts);
+export type VerificationVerdict = z.infer<typeof verificationVerdictSchema>;
 
 export const previewKinds = ["owner_current", "candidate", "historical", "share_demo"] as const;
 export const previewKindSchema = z.enum(previewKinds);
