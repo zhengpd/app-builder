@@ -5,6 +5,8 @@ import type { ApiDependencies } from "./http-helpers.js";
 import { registerSessionRoutes } from "./routes/session-routes.js";
 import { registerProjectRoutes } from "./routes/project-routes.js";
 import { registerAssetRoutes } from "./routes/asset-routes.js";
+import { registerOperationRoutes } from "./routes/operation-routes.js";
+import { registerSseRoutes } from "./routes/sse-routes.js";
 
 export function createApiServer(options: {
     logger: Logger;
@@ -21,6 +23,8 @@ export function createApiServer(options: {
         registerSessionRoutes(app, options.deps);
         registerProjectRoutes(app, options.deps);
         registerAssetRoutes(app, options.deps);
+        registerOperationRoutes(app, options.deps);
+        registerSseRoutes(app, options.deps);
     }
 
     return app;
