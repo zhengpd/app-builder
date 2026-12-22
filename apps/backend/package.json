@@ -4,9 +4,9 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "dev:api": "tsx watch src/entrypoints/api.ts",
-        "dev:preview-proxy": "tsx watch src/entrypoints/preview-proxy.ts",
-        "dev:worker": "tsx watch src/entrypoints/worker.ts",
+        "dev:api": "node --env-file-if-exists=../../.env ./node_modules/tsx/dist/cli.mjs watch src/entrypoints/api.ts",
+        "dev:preview-proxy": "node --env-file-if-exists=../../.env ./node_modules/tsx/dist/cli.mjs watch src/entrypoints/preview-proxy.ts",
+        "dev:worker": "node --env-file-if-exists=../../.env ./node_modules/tsx/dist/cli.mjs watch src/entrypoints/worker.ts",
         "typecheck": "tsc --noEmit",
         "build": "tsc -p tsconfig.json",
         "db:generate": "tsc -p tsconfig.json && drizzle-kit generate",

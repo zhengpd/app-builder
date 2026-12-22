@@ -3,6 +3,7 @@
     "private": true,
     "type": "module",
     "scripts": {
+        "dev": "node scripts/dev-all.mjs",
         "dev:web": "pnpm --filter @app-builder/app-web dev",
         "dev:api": "pnpm --filter @app-builder/backend dev:api",
         "dev:preview-proxy": "pnpm --filter @app-builder/backend dev:preview-proxy",
