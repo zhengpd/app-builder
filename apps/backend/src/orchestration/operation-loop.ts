@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, OperationStatus, SubmitMode } from "@app-builder/contracts";
@@ -9,7 +8,12 @@ import {
     type UnifiedMessage,
 } from "../agents/model-gateway.js";
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
-import type { CircuitBreakerTracker } from "../agents/runtime-engine.js";
+import {
+    canonicalToolArgsHash,
+    isVerificationCommandText,
+    type CircuitBreakerTracker,
+} from "../agents/runtime-engine.js";
+
 import type { BackendEnv } from "../config/env.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
@@ -48,6 +52,7 @@ import {
 } from "./context-epoch.js";
 import { activeTimeUsed, currentRunBudget } from "./run-budget.js";
 import { isOperationControlInterrupt } from "./operation-control-channel.js";
+import { classifyToolSideEffect } from "./tool-persistence.js";
 import { closeInterruptedToolsBeforeCheckpoint } from "./workspace-checkpoint.js";
 import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
 import {
@@ -284,9 +289,13 @@ function toolFileInvalidation(call: AssembledToolCall): string | undefined {
     ) {
         return `[file_modified: ${JSON.stringify(path)}] Verify the current file before using earlier reads.`;
     }
-    if (call.name === "sandbox_exec")
-        return "[workspace_command] Re-read files before relying on old content.";
     return undefined;
+}
+
+function isVerificationCommand(call: AssembledToolCall, ok: boolean): boolean {
+    if (!ok || call.name !== "sandbox_exec") return false;
+    const command = call.parsedArguments.command;
+    return typeof command === "string" && isVerificationCommandText(command);
 }
 
 function appendSkippedToolResults(
@@ -326,6 +335,23 @@ function formatLoopAbortReason(
     return `${reason} (command: ${JSON.stringify(redactSensitiveToolText(command).slice(0, 80))})`;
 }
 
+function recordToolBreaker(
+    input: SingleTurnInput,
+    call: AssembledToolCall,
+    res: { ok: boolean; effectiveProgress?: boolean },
+) {
+    return input.breaker.recordToolCall({
+        toolName: call.name,
+        canonicalArgsHash: canonicalToolArgsHash(call.parsedArguments ?? {}),
+        succeeded: res.ok,
+        hadEffectiveProgress: res.ok && res.effectiveProgress === true,
+        isReadOnly: classifyToolSideEffect(call.name) === "read_only",
+        verificationPassed: isVerificationCommand(call, res.ok),
+        targetLabel:
+            typeof call.parsedArguments.path === "string" ? call.parsedArguments.path : undefined,
+    });
+}
+
 async function runToolBatch(
     calls: readonly AssembledToolCall[],
     input: SingleTurnInput,
@@ -339,15 +365,10 @@ async function runToolBatch(
         }
         const call = calls[idx]!;
         const res = await executeTrackedTool(call, input, idx);
-        const invalidation = res.ok ? toolFileInvalidation(call) : undefined;
+        const invalidation =
+            res.ok && res.effectiveProgress ? toolFileInvalidation(call) : undefined;
         if (invalidation) warnings.push(invalidation);
-        const argsHash = createHash("sha256").update(call.argumentsJson).digest("hex");
-        const decision = input.breaker.recordToolCall({
-            toolName: call.name,
-            canonicalArgsHash: argsHash,
-            succeeded: res.ok,
-            hadEffectiveProgress: res.ok && res.effectiveProgress === true,
-        });
+        const decision = recordToolBreaker(input, call, res);
         input.messagesList.push({
             role: "tool",
             content: [
@@ -659,11 +680,9 @@ export async function runModelToolLoop(input: {
         throw error;
     } finally {
         if (journal) {
-            try {
-                await closeContextEpoch(journal.scope, journal.state);
-            } catch (closeError) {
+            await closeContextEpoch(journal.scope, journal.state).catch((closeError: unknown) => {
                 if (!input.ctx.runSignal?.aborted) throw closeError;
-            }
+            });
         }
     }
 }

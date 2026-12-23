@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { AppError } from "../domains/errors.js";
 import {
+    canonicalToolArgsHash,
+    isVerificationCommandText,
     CircuitBreakerTracker,
     DEFAULT_TOOL_REGISTRY,
     assertExecutionAuthority,
@@ -104,90 +106,155 @@ describe("runtime-engine", () => {
         ).toMatchObject({ action: "require_reconciliation", canAutoReplay: false });
     });
 
-    it("resets loop repeat counts only on hadEffectiveProgress and keeps anti-bypass thresholds", () => {
-        const tracker = new CircuitBreakerTracker();
-        const runBuild = () =>
-            tracker.recordToolCall({
-                toolName: "sandbox_exec",
-                canonicalArgsHash: "build-cmd",
-                succeeded: true,
-            });
-
-        runBuild();
-        runBuild();
-        expect(runBuild()).toMatchObject({ decision: "warn", code: "LOOP_DETECTED" });
-
-        expect(
-            tracker.recordToolCall({
-                toolName: "fs_write_file",
-                canonicalArgsHash: "identical-write",
-                succeeded: true,
-                hadEffectiveProgress: false,
-            }).decision,
-        ).toBe("continue");
-        expect(runBuild()).toMatchObject({ decision: "abort", code: "LOOP_DETECTED" });
-
-        const progressTracker = new CircuitBreakerTracker();
-        const runCheck = () =>
-            progressTracker.recordToolCall({
-                toolName: "sandbox_exec",
-                canonicalArgsHash: "typecheck-cmd",
-                succeeded: true,
-            });
-        runCheck();
-        runCheck();
-        runCheck();
-        progressTracker.recordToolCall({
-            toolName: "fs_patch_file",
-            canonicalArgsHash: "real-change-1",
-            succeeded: true,
-            hadEffectiveProgress: true,
-        });
-        for (let i = 0; i < 3; i += 1) {
-            expect(runCheck()).toMatchObject({
-                decision: i === 2 ? "warn" : "continue",
-            });
-        }
-        progressTracker.recordToolCall({
-            toolName: "fs_write_file",
-            canonicalArgsHash: "real-change-2",
-            succeeded: true,
-            hadEffectiveProgress: true,
-        });
-        expect(runCheck().decision).toBe("continue");
+    it("hashes canonical tool arguments independent of key order", () => {
+        const left = { path: "a.ts", opts: { x: 1, y: 2 }, list: [1, 2] };
+        const right = { list: [1, 2], opts: { y: 2, x: 1 }, path: "a.ts" };
+        expect(canonicalToolArgsHash(left)).toBe(canonicalToolArgsHash(right));
+        expect(canonicalToolArgsHash({ ...right, path: "b.ts" })).not.toBe(
+            canonicalToolArgsHash(left),
+        );
     });
 
-    it("triggers LOOP_DETECTED, CONSECUTIVE_TOOL_ERRORS, REPAIR_STALLED, and REPAIR_BUDGET_EXHAUSTED", () => {
-        const loopTracker = new CircuitBreakerTracker();
-        expect(
-            loopTracker.recordToolCall({
-                toolName: "repo_search",
-                canonicalArgsHash: "h1",
+    it("uses a consecutive write-retry window with warn at 3 and abort at 5 while ignoring reads", () => {
+        const tracker = new CircuitBreakerTracker();
+        const patch = () =>
+            tracker.recordToolCall({
+                toolName: "fs_patch_file",
+                canonicalArgsHash: "same-patch",
+                succeeded: false,
+                isReadOnly: false,
+                targetLabel: "src/web/api.ts",
+            });
+        const read = () =>
+            tracker.recordToolCall({
+                toolName: "repo_read_file",
+                canonicalArgsHash: "read-api",
                 succeeded: true,
-            }).decision,
-        ).toBe("continue");
-        expect(
-            loopTracker.recordToolCall({
-                toolName: "repo_search",
-                canonicalArgsHash: "h1",
-                succeeded: true,
-            }).decision,
-        ).toBe("continue");
-        expect(
-            loopTracker.recordToolCall({
-                toolName: "repo_search",
-                canonicalArgsHash: "h1",
-                succeeded: true,
-            }),
-        ).toMatchObject({ decision: "warn", code: "LOOP_DETECTED" });
-        expect(
-            loopTracker.recordToolCall({
-                toolName: "repo_search",
-                canonicalArgsHash: "h1",
-                succeeded: true,
-            }),
-        ).toMatchObject({ decision: "abort", code: "LOOP_DETECTED" });
+                isReadOnly: true,
+                targetLabel: "src/web/api.ts",
+            });
 
+        for (let i = 0; i < 15; i += 1) {
+            expect(
+                tracker.recordToolCall({
+                    toolName: "repo_read_file",
+                    canonicalArgsHash: "read-same-file",
+                    succeeded: true,
+                    isReadOnly: true,
+                }).decision,
+            ).toBe("continue");
+        }
+
+        expect(patch().decision).toBe("continue");
+        read();
+        expect(patch().decision).toBe("continue");
+        read();
+        const warn = patch();
+        expect(warn.decision).toBe("warn");
+        expect(warn.code).toBe("LOOP_DETECTED");
+        expect(warn.reason).toContain("repo_read_file");
+        expect(warn.reason).toContain("src/web/api.ts");
+        expect(patch().decision).toBe("continue");
+        expect(patch().decision).toBe("abort");
+    });
+
+    it("resets retry streak on effective change or verification pass and switches strategy", () => {
+        for (const progress of [{ hadEffectiveProgress: true }, { verificationPassed: true }]) {
+            const tracker = new CircuitBreakerTracker();
+            const check = () =>
+                tracker.recordToolCall({
+                    toolName: "sandbox_exec",
+                    canonicalArgsHash: "typecheck-cmd",
+                    succeeded: true,
+                    isReadOnly: false,
+                });
+            check();
+            check();
+            expect(check().decision).toBe("warn");
+            tracker.recordToolCall({
+                toolName: progress.hadEffectiveProgress ? "fs_write_file" : "sandbox_exec",
+                canonicalArgsHash: "progress",
+                succeeded: true,
+                ...progress,
+            });
+            expect(check().decision).toBe("continue");
+        }
+
+        const switcher = new CircuitBreakerTracker();
+        const call = (key: string, extra = {}) =>
+            switcher.recordToolCall({
+                toolName: "fs_write_file",
+                canonicalArgsHash: key,
+                succeeded: true,
+                hadEffectiveProgress: false,
+                isReadOnly: false,
+                ...extra,
+            });
+        expect(call("a").decision).toBe("continue");
+        expect(call("a").decision).toBe("continue");
+        expect(call("b").decision).toBe("continue");
+        expect(call("a").decision).toBe("continue");
+        expect(call("noop", { hadEffectiveProgress: false }).decision).toBe("continue");
+        expect(call("noop").decision).toBe("continue");
+        expect(call("noop").decision).toBe("warn");
+        expect(call("noop").decision).toBe("continue");
+        expect(call("noop").decision).toBe("abort");
+    });
+
+    it("keeps CONSECUTIVE_TOOL_ERRORS independent from repeat warn and read-only exemption", () => {
+        const readTracker = new CircuitBreakerTracker();
+        for (let i = 1; i < 5; i += 1) {
+            expect(
+                readTracker.recordToolCall({
+                    toolName: "repo_read_file",
+                    canonicalArgsHash: `missing-${i}`,
+                    succeeded: false,
+                    isReadOnly: true,
+                }).decision,
+            ).toBe("continue");
+        }
+        expect(
+            readTracker.recordToolCall({
+                toolName: "repo_read_file",
+                canonicalArgsHash: "missing-5",
+                succeeded: false,
+                isReadOnly: true,
+            }),
+        ).toMatchObject({ decision: "abort", code: "CONSECUTIVE_TOOL_ERRORS" });
+
+        const altTracker = new CircuitBreakerTracker();
+        const keys = ["a", "b", "a", "b"];
+        for (const key of keys) {
+            expect(
+                altTracker.recordToolCall({
+                    toolName: "fs_patch_file",
+                    canonicalArgsHash: key,
+                    succeeded: false,
+                    isReadOnly: false,
+                }).decision,
+            ).toBe("continue");
+        }
+        expect(
+            altTracker.recordToolCall({
+                toolName: "fs_patch_file",
+                canonicalArgsHash: "a",
+                succeeded: false,
+                isReadOnly: false,
+            }),
+        ).toMatchObject({ decision: "abort", code: "CONSECUTIVE_TOOL_ERRORS" });
+    });
+
+    it("matches only real verification command invocations", () => {
+        expect(isVerificationCommandText("npm run typecheck")).toBe(true);
+        expect(isVerificationCommandText("pnpm run build")).toBe(true);
+        expect(isVerificationCommandText("npx tsc --noEmit")).toBe(true);
+        expect(isVerificationCommandText("vitest run")).toBe(true);
+        expect(isVerificationCommandText("cat test.ts")).toBe(false);
+        expect(isVerificationCommandText("ls build")).toBe(false);
+        expect(isVerificationCommandText("npm install")).toBe(false);
+    });
+
+    it("triggers CONSECUTIVE_TOOL_ERRORS, REPAIR_STALLED, and REPAIR_BUDGET_EXHAUSTED", () => {
         const errTracker = new CircuitBreakerTracker();
         for (let i = 1; i <= 4; i += 1) {
             expect(

@@ -17,7 +17,7 @@
     "BUDGET_EXCEEDED": "本次任务已达到执行预算上限。",
     "INSUFFICIENT_DISK_SPACE": "服务器可用存储空间不足，已暂停写入以保护现有项目。",
     "INTERNAL_ERROR": "服务发生内部错误，请稍后重试。",
-    "LOOP_DETECTED": "检测到重复无效操作，已自动中止任务。",
+    "LOOP_DETECTED": "编码过程中连续多次重复相同修改仍无进展，已停止以避免继续消耗预算。",
     "CONSECUTIVE_TOOL_ERRORS": "连续工具调用失败，已停止本次执行。",
     "REPAIR_STALLED": "自动修复未见进展，已提前停止。",
     "PLATFORM_INSTRUMENTATION_FAILED": "平台预览构建失败，请查看诊断详情后重试。",

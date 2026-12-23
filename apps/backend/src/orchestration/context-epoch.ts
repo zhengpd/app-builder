@@ -197,34 +197,31 @@ function redactSummaryText(text: string): string {
 function summarizePart(part: UnifiedMessagePart) {
     switch (part.type) {
         case "text":
-            return {
-                type: part.type,
-                text: truncateSummaryText(redactSummaryText(part.text), 1200),
-            };
+            return { type: part.type, text: truncateSummaryText(part.text, 1200) };
         case "tool_call":
             return {
                 type: part.type,
                 callId: part.callId,
                 name: part.name,
-                argumentsJson: truncateSummaryText(redactSummaryText(part.argumentsJson), 600),
+                argumentsJson: truncateSummaryText(part.argumentsJson, 600),
             };
         case "tool_result":
             return {
                 type: part.type,
                 callId: part.callId,
                 name: part.name,
-                content: truncateSummaryText(redactSummaryText(part.content), 800),
+                content: truncateSummaryText(part.content, 800),
             };
         case "file":
             return {
                 type: part.type,
                 path: part.path,
-                content: truncateSummaryText(redactSummaryText(part.content), 400),
+                content: truncateSummaryText(part.content, 400),
             };
         case "artifact_ref":
             return part;
         case "image":
-            return { type: part.type, assetId: part.assetId };
+            return { type: "image" as const, assetId: part.assetId };
     }
 }
 
@@ -901,7 +898,37 @@ export async function loadRecoveredContextMessages(
     return [];
 }
 
-function buildRecoveredMessages(
+function reviveModelReplayBlock(raw: unknown): UnifiedMessagePart | null {
+    const part = reviveJournalBlock(raw);
+    if (!part) return null;
+    if (part.type === "tool_result") {
+        return {
+            ...part,
+            content:
+                "[Historical tool output omitted on resume because stored logs are redacted. Re-read current workspace files with repo_read_file before editing.]",
+        };
+    }
+    if (part.type === "tool_call") {
+        const safeArgs: Record<string, string> = {};
+        try {
+            const parsed = JSON.parse(part.argumentsJson) as Record<string, unknown>;
+            for (const key of ["path", "dir_path", "subpath"]) {
+                const value = parsed[key];
+                if (typeof value === "string" && value.length <= 200) safeArgs[key] = value;
+            }
+        } catch {
+            return { ...part, argumentsJson: "{}" };
+        }
+        return { ...part, argumentsJson: JSON.stringify(safeArgs) };
+    }
+    if (part.type === "text")
+        return { ...part, text: part.text.replaceAll("[redacted]", "[value omitted]") };
+    if (part.type === "file")
+        return { ...part, content: "[file body omitted on resume; read current file]" };
+    return part;
+}
+
+export function buildRecoveredMessages(
     rows: { role: string; contentBlocks: unknown }[],
 ): UnifiedMessage[] {
     const messages: UnifiedMessage[] = [];
@@ -911,7 +938,7 @@ function buildRecoveredMessages(
         }
         const blocks = Array.isArray(row.contentBlocks) ? row.contentBlocks : [];
         const content = blocks
-            .map(reviveJournalBlock)
+            .map(reviveModelReplayBlock)
             .filter((part): part is UnifiedMessagePart => part !== null);
         if (content.length > 0) {
             messages.push({ role: row.role, content });

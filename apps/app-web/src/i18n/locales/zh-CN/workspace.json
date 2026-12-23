@@ -179,5 +179,6 @@
     "roleQaEngineer": "质量工程师",
     "modelServiceUnavailable": "模型服务暂不可用，请检查模型配置或稍后重试。",
     "errorDetailToggle": "查看诊断详情",
-    "tabChat": "会话"
+    "tabChat": "会话",
+    "failureCardNoProgressTitle": "编码无进展已中止"
 }

@@ -310,7 +310,7 @@ it("merges cross-execution facts and repairs fenced long notes into a non-assist
     }
 });
 
-it("externalizes real tracked tool output redacted and pages multibyte content losslessly", async () => {
+it("externalizes raw tracked tool output verbatim, keeps DB preview redacted, and pages losslessly", async () => {
     const env = await setupGuardOp("w-externalize", "Large tool externalization", "build");
     const { db, ctx, op, insertRunning } = env;
     const provider = new InMemorySandboxProvider();
@@ -349,7 +349,8 @@ it("externalizes real tracked tool output redacted and pages multibyte content l
         });
         expect(read.ok).toBe(true);
         expect(Buffer.byteLength(read.output, "utf8")).toBeLessThanOrEqual(16 * 1024);
-        expect(read.output).not.toContain("sk-live-secret");
+        expect(read.output).toContain("api_key=sk-live-secret");
+        expect(read.output).not.toContain("[redacted]");
         const [callRow] = await db
             .select()
             .from(agentToolCalls)
@@ -360,8 +361,9 @@ it("externalizes real tracked tool output redacted and pages multibyte content l
                 ),
             );
         expect(callRow?.resultObjectKey).toBeTruthy();
-        const fullRedacted = (await objectStore.get(callRow!.resultObjectKey!))!.toString("utf8");
-        expect(fullRedacted).not.toContain("sk-live-secret");
+        expect(JSON.stringify(callRow?.resultSummary ?? {})).not.toContain("sk-live-secret");
+        const fullRaw = (await objectStore.get(callRow!.resultObjectKey!))!.toString("utf8");
+        expect(fullRaw).toBe(body);
 
         let offset = 0;
         let rebuilt = "";
@@ -378,7 +380,7 @@ it("externalizes real tracked tool output redacted and pages multibyte content l
             expect(parsed.nextOffset).toBe(offset + parsed.content.length);
             offset = parsed.nextOffset;
         }
-        expect(rebuilt).toBe(fullRedacted);
+        expect(rebuilt).toBe(body);
 
         const fallbackStore = {
             ...objectStore,
@@ -397,7 +399,7 @@ it("externalizes real tracked tool output redacted and pages multibyte content l
         );
         expect(fallback.ok).toBe(true);
         expect(Buffer.byteLength(fallback.output, "utf8")).toBeLessThanOrEqual(16 * 1024);
-        expect(fallback.output).not.toContain("sk-live-secret");
+        expect(fallback.output).toContain("api_key=sk-live-secret");
     } finally {
         await env.cleanup();
         await provider.terminate(sandbox.id);

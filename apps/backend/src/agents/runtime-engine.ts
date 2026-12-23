@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
     agentRoles,
     type AgentRole,
@@ -267,6 +268,39 @@ export function assertExecutionAuthority(
     }
 }
 
+function stableSerializeArgs(value: unknown): string {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.map(stableSerializeArgs).join(",")}]`;
+    const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => `${JSON.stringify(key)}:${stableSerializeArgs(entry)}`);
+    return `{${entries.join(",")}}`;
+}
+
+export function canonicalToolArgsHash(value: unknown): string {
+    return createHash("sha256").update(stableSerializeArgs(value)).digest("hex");
+}
+
+export function isVerificationCommandText(command: string): boolean {
+    return (
+        /(?:^|[\s;&|])(?:npm\s+run\s+|pnpm\s+(?:run\s+)?|yarn\s+(?:run\s+)?)(?:typecheck|lint|test|build)\b/.test(
+            command,
+        ) || /(?:^|[\s;&|])(?:npx\s+)?(?:tsc|vitest|eslint)(?:\s|$)/.test(command)
+    );
+}
+
+function repeatCorrectionHint(toolName: string, count: number, targetLabel?: string): string {
+    const target = targetLabel ? ` on ${targetLabel}` : "";
+    if (toolName === "fs_patch_file") {
+        return `Attempt ${count} of identical fs_patch_file arguments${target} produced no change. Stop retrying the same target. Read the latest file with repo_read_file to copy exact text including indentation and newlines, or switch to fs_write_file to rewrite the file.`;
+    }
+    if (toolName === "fs_write_file") {
+        return `Attempt ${count} of identical fs_write_file content${target} produced no change. Stop rewriting unchanged content; make a concrete edit based on current files or run verification.`;
+    }
+    return `Attempt ${count} with identical ${toolName} arguments${target} made no progress. Change approach based on the latest tool results instead of repeating the same call.`;
+}
+
 export class CircuitBreakerTracker {
     private readonly loopWarnThreshold: number;
     private readonly loopAbortThreshold: number;
@@ -274,14 +308,15 @@ export class CircuitBreakerTracker {
     private readonly maxStalledRepairRounds: number;
     private readonly maxRepairRounds: number;
 
-    private readonly callCounts = new Map<string, number>();
+    private repeatKey: string | undefined;
+    private repeatCount = 0;
     private consecutiveErrors = 0;
     private repairRounds = 0;
     private readonly signatureStreak = new Map<string, number>();
 
     constructor(config?: CircuitBreakerConfig) {
         this.loopWarnThreshold = config?.loopWarnThreshold ?? 3;
-        this.loopAbortThreshold = config?.loopAbortThreshold ?? 4;
+        this.loopAbortThreshold = config?.loopAbortThreshold ?? 5;
         this.maxConsecutiveToolErrors = config?.maxConsecutiveToolErrors ?? 5;
         this.maxStalledRepairRounds = config?.maxStalledRepairRounds ?? 2;
         this.maxRepairRounds = config?.maxRepairRounds ?? 3;
@@ -292,44 +327,63 @@ export class CircuitBreakerTracker {
         readonly canonicalArgsHash: string;
         readonly succeeded: boolean;
         readonly hadEffectiveProgress?: boolean;
+        readonly isReadOnly?: boolean;
+        readonly verificationPassed?: boolean;
+        readonly targetLabel?: string;
     }): CircuitBreakerDecision {
-        // Identical rewrites must pass hadEffectiveProgress=false so they cannot reset repeat history.
-        if (input.hadEffectiveProgress) {
-            this.callCounts.clear();
-        }
-        const key = `${input.toolName}:${input.canonicalArgsHash}`;
-        const repeatCount = (this.callCounts.get(key) ?? 0) + 1;
-        this.callCounts.set(key, repeatCount);
+        this.consecutiveErrors =
+            input.succeeded || input.hadEffectiveProgress ? 0 : this.consecutiveErrors + 1;
+        const repeatDecision = this.trackRepeatWindow(input);
+        if (repeatDecision?.decision === "abort") return repeatDecision;
+        const errorDecision = this.checkConsecutiveErrors();
+        return errorDecision.decision === "abort"
+            ? errorDecision
+            : (repeatDecision ?? errorDecision);
+    }
 
-        if (repeatCount >= this.loopAbortThreshold) {
+    private trackRepeatWindow(input: {
+        readonly toolName: string;
+        readonly canonicalArgsHash: string;
+        readonly hadEffectiveProgress?: boolean;
+        readonly isReadOnly?: boolean;
+        readonly verificationPassed?: boolean;
+        readonly targetLabel?: string;
+    }): CircuitBreakerDecision | null {
+        if (input.hadEffectiveProgress || input.verificationPassed) {
+            this.repeatKey = undefined;
+            this.repeatCount = 0;
+            return { decision: "continue" };
+        }
+        if (input.isReadOnly) return { decision: "continue" };
+        const key = `${input.toolName}:${input.canonicalArgsHash}`;
+        this.repeatCount = key === this.repeatKey ? this.repeatCount + 1 : 1;
+        this.repeatKey = key;
+        if (this.repeatCount >= this.loopAbortThreshold) {
+            const target = input.targetLabel ? ` on ${input.targetLabel}` : "";
             return {
                 decision: "abort",
                 code: "LOOP_DETECTED",
-                reason: `Tool '${input.toolName}' repeated ${repeatCount} times with identical arguments.`,
+                reason: `${input.toolName} repeated ${this.repeatCount} times without file changes or passing verification${target}.`,
             };
         }
-
-        if (!input.succeeded && !input.hadEffectiveProgress) {
-            this.consecutiveErrors += 1;
-            if (this.consecutiveErrors >= this.maxConsecutiveToolErrors) {
-                return {
-                    decision: "abort",
-                    code: "CONSECUTIVE_TOOL_ERRORS",
-                    reason: `Reached ${this.consecutiveErrors} consecutive tool errors without progress.`,
-                };
-            }
-        } else {
-            this.consecutiveErrors = 0;
-        }
-
-        if (repeatCount === this.loopWarnThreshold) {
+        if (this.repeatCount === this.loopWarnThreshold) {
             return {
                 decision: "warn",
                 code: "LOOP_DETECTED",
-                reason: `Tool '${input.toolName}' repeated ${repeatCount} times; inject corrective hint.`,
+                reason: repeatCorrectionHint(input.toolName, this.repeatCount, input.targetLabel),
             };
         }
+        return null;
+    }
 
+    private checkConsecutiveErrors(): CircuitBreakerDecision {
+        if (this.consecutiveErrors >= this.maxConsecutiveToolErrors) {
+            return {
+                decision: "abort",
+                code: "CONSECUTIVE_TOOL_ERRORS",
+                reason: `Reached ${this.consecutiveErrors} consecutive tool errors without progress.`,
+            };
+        }
         return { decision: "continue" };
     }
 

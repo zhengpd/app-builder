@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
 import { deleteRefIfMatches } from "../../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../../infrastructure/git/repo-paths.js";
+import { createLocalObjectStore } from "../../infrastructure/storage/local-object-store.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     agentMessages,
@@ -141,16 +142,86 @@ export async function purgeExpiredTrashedProjects(
 }
 
 async function removeExpiredCheckpointRefs(
-    db: AppDatabase, operationId: bigint, operationPublicId: string, repositoryKey: string | null, root: string,
+    db: AppDatabase,
+    operationId: bigint,
+    operationPublicId: string,
+    repositoryKey: string | null,
+    root: string,
 ): Promise<void> {
     if (!repositoryKey || !repoDirExists(root, repositoryKey)) return;
     const repoDir = resolveRepoDir(root, repositoryKey);
-    const rows = await db.select({ ref: operationCheckpoints.tempGitRef, oid: operationCheckpoints.tempCommitOid })
-        .from(operationCheckpoints).where(and(eq(operationCheckpoints.operationId, operationId),
-            eq(operationCheckpoints.kind, "workspace")));
+    const rows = await db
+        .select({ ref: operationCheckpoints.tempGitRef, oid: operationCheckpoints.tempCommitOid })
+        .from(operationCheckpoints)
+        .where(
+            and(
+                eq(operationCheckpoints.operationId, operationId),
+                eq(operationCheckpoints.kind, "workspace"),
+            ),
+        );
     for (const row of rows) {
-        if (!row.ref?.startsWith(`refs/app-builder/checkpoints/${operationPublicId}/`) || !row.oid) continue;
+        if (!row.ref?.startsWith(`refs/app-builder/checkpoints/${operationPublicId}/`) || !row.oid)
+            continue;
         await deleteRefIfMatches(repoDir, row.ref, row.oid);
+    }
+}
+
+async function findPurgeableToolObjectKeys(db: AppDatabase, operationId: bigint): Promise<string[]> {
+    const rows = await db
+        .select({ resultObjectKey: agentToolCalls.resultObjectKey })
+        .from(agentToolCalls)
+        .where(
+            and(
+                eq(agentToolCalls.operationId, operationId),
+                ne(agentToolCalls.status, "unknown"),
+                ne(agentToolCalls.status, "running"),
+                isNotNull(agentToolCalls.resultObjectKey),
+            ),
+        );
+    return rows.flatMap((row) => (row.resultObjectKey ? [row.resultObjectKey] : []));
+}
+
+async function purgeSingleOperationDetails(
+    db: AppDatabase,
+    op: { id: bigint; publicId: string; repo: string | null },
+    now: Date,
+    dataRoot: string | undefined,
+    objectKeys: readonly string[],
+): Promise<void> {
+    if (dataRoot) await removeExpiredCheckpointRefs(db, op.id, op.publicId, op.repo, dataRoot);
+    await db.transaction(async (tx) => {
+        if (dataRoot) {
+            await tx
+                .delete(operationCheckpoints)
+                .where(
+                    and(
+                        eq(operationCheckpoints.operationId, op.id),
+                        eq(operationCheckpoints.kind, "workspace"),
+                    ),
+                );
+        }
+        await tx.delete(agentMessages).where(eq(agentMessages.operationId, op.id));
+        await tx
+            .delete(agentContextCheckpoints)
+            .where(eq(agentContextCheckpoints.operationId, op.id));
+        await tx
+            .delete(agentToolCalls)
+            .where(
+                and(
+                    eq(agentToolCalls.operationId, op.id),
+                    ne(agentToolCalls.status, "unknown"),
+                    ne(agentToolCalls.status, "running"),
+                ),
+            );
+        await tx
+            .update(projectOperations)
+            .set({ detailPurgedAt: now, updatedAt: now })
+            .where(eq(projectOperations.id, op.id));
+    });
+    const objectStore = dataRoot ? createLocalObjectStore(dataRoot) : undefined;
+    if (!objectStore) return;
+    for (const key of objectKeys) {
+        await objectStore.remove(key).catch(() => {});
     }
 }
 
@@ -161,9 +232,16 @@ export async function purgeExpiredOperationDetails(
 ): Promise<number> {
     const cutoff = new Date(now.getTime() - THIRTY_DAYS_MS);
     const expiredOps = await db
-        .select({ id: projectOperations.id, publicId: projectOperations.publicId, repo: projectRepositories.repositoryKey })
+        .select({
+            id: projectOperations.id,
+            publicId: projectOperations.publicId,
+            repo: projectRepositories.repositoryKey,
+        })
         .from(projectOperations)
-        .leftJoin(projectRepositories, eq(projectRepositories.projectId, projectOperations.projectId))
+        .leftJoin(
+            projectRepositories,
+            eq(projectRepositories.projectId, projectOperations.projectId),
+        )
         .where(
             and(
                 isNotNull(projectOperations.finishedAt),
@@ -174,28 +252,8 @@ export async function purgeExpiredOperationDetails(
         .limit(50);
 
     for (const op of expiredOps) {
-        if (dataRoot) await removeExpiredCheckpointRefs(db, op.id, op.publicId, op.repo, dataRoot);
-        await db.transaction(async (tx) => {
-            if (dataRoot) {
-                await tx.delete(operationCheckpoints).where(and(eq(operationCheckpoints.operationId, op.id),
-                    eq(operationCheckpoints.kind, "workspace")));
-            }
-            await tx.delete(agentMessages).where(eq(agentMessages.operationId, op.id));
-            await tx.delete(agentContextCheckpoints).where(eq(agentContextCheckpoints.operationId, op.id));
-            await tx
-                .delete(agentToolCalls)
-                .where(
-                    and(
-                        eq(agentToolCalls.operationId, op.id),
-                        ne(agentToolCalls.status, "unknown"),
-                        ne(agentToolCalls.status, "running"),
-                    ),
-                );
-            await tx
-                .update(projectOperations)
-                .set({ detailPurgedAt: now, updatedAt: now })
-                .where(eq(projectOperations.id, op.id));
-        });
+        const objectKeys = dataRoot ? await findPurgeableToolObjectKeys(db, op.id) : [];
+        await purgeSingleOperationDetails(db, op, now, dataRoot, objectKeys);
     }
     return expiredOps.length;
 }

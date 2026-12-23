@@ -149,7 +149,7 @@ export async function persistClarificationInteraction(
     return { interactionId: interactionPublicId };
 }
 
-function classifyToolSideEffect(
+export function classifyToolSideEffect(
     toolName: string,
 ): "read_only" | "sandbox_write" | "stateful_external" {
     const registered = DEFAULT_TOOL_REGISTRY.find((tool) => tool.name === toolName);

@@ -19,6 +19,7 @@ import {
     type ModelProfile,
 } from "./model-gateway.js";
 import { DeepSeekOpenAiCompatibleAdapter } from "./model-adapters.js";
+import { buildRecoveredMessages } from "../orchestration/context-epoch.js";
 import { assembleAgentPrompt } from "./prompt-assembler.js";
 
 const DEEPSEEK_PRICING: ModelPricingSnapshot = {
@@ -515,5 +516,51 @@ describe("provider context limits", () => {
             contextOverflow: true,
             message: "Upstream provider HTTP 400",
         });
+    });
+});
+
+describe("recovered context replay from redacted journal", () => {
+    it("does not feed redacted file bodies or snippets back to the model as code", () => {
+        const rows = [
+            {
+                role: "assistant",
+                contentBlocks: [
+                    { type: "text", text: "Field password: [redacted]; noted." },
+                    {
+                        type: "tool_call",
+                        callId: "c1",
+                        name: "fs_patch_file",
+                        argumentsJson: JSON.stringify({
+                            path: "src/web/api.ts",
+                            target: "password: [redacted];",
+                            replacement: "password: [redacted];",
+                        }),
+                    },
+                ],
+            },
+            {
+                role: "tool",
+                contentBlocks: [
+                    {
+                        type: "tool_result",
+                        callId: "c1",
+                        name: "fs_patch_file",
+                        content: "password: [redacted];",
+                    },
+                ],
+            },
+        ];
+        const messages = buildRecoveredMessages(rows);
+        const callPart = messages[0]?.content.find((part) => part.type === "tool_call");
+        const resultPart = messages[1]?.content.find((part) => part.type === "tool_result");
+        expect(
+            callPart && callPart.type === "tool_call" ? JSON.parse(callPart.argumentsJson) : {},
+        ).toEqual({
+            path: "src/web/api.ts",
+        });
+        expect(resultPart && resultPart.type === "tool_result" ? resultPart.content : "").toContain(
+            "Historical tool output omitted",
+        );
+        expect(JSON.stringify(messages)).not.toContain("[redacted]");
     });
 });

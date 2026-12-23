@@ -35,13 +35,14 @@ export const DEFAULT_LOCKED_PATHS: ReadonlySet<string> = new Set([
 const TOOL_OUTPUT_LIMIT_BYTES = 16 * 1024;
 
 export function boundedToolOutput(output: string, resultObjectKey?: string): string {
-    const safeOutput = redactSensitiveToolText(output);
-    const bytes = Buffer.from(safeOutput);
-    if (bytes.length <= TOOL_OUTPUT_LIMIT_BYTES) return safeOutput;
+    const bytes = Buffer.from(output, "utf8");
+    if (bytes.length <= TOOL_OUTPUT_LIMIT_BYTES) return output;
     const head = bytes.subarray(0, 7800).toString("utf8");
     const tail = bytes.subarray(-7800).toString("utf8");
-    const reference = resultObjectKey ? ` Full output: ${resultObjectKey}.` : "";
-    return `${head}\n[Tool output shortened. Use a narrower read or search.${reference}]\n${tail}`;
+    const reference = resultObjectKey
+        ? ` Full raw output is available via tool_result_read with key ${resultObjectKey}.`
+        : "";
+    return `${head}\n[Tool output shortened for size; source code above is verbatim.${reference}]\n${tail}`;
 }
 
 export interface ToolExecutionContext {
@@ -318,7 +319,10 @@ async function handleFsPatchFile(
     try {
         const current = await readWorkspaceFile(ctx, resolved.absPath);
         if (!current.includes(target)) {
-            return { ok: false, output: `Target snippet not found in ${resolved.relPath}.` };
+            return {
+                ok: false,
+                output: `Target snippet not found in ${resolved.relPath}. Re-read the latest file with repo_read_file and copy exact text including indentation and newlines, or use fs_write_file to rewrite the full file.`,
+            };
         }
         const next = current.replace(target, replacement);
         await writeWorkspaceFile(ctx, resolved.absPath, next);
@@ -563,43 +567,10 @@ export async function executeToolCall(
     call: ToolCallRequest,
 ): Promise<ToolExecutionResult> {
     const args = call.parsedArguments ?? call.arguments ?? {};
-    const startedAt = Date.now();
     if (ctx.db && ctx.operationId && ctx.taskId && ctx.executionId) {
-        const id = await beginTrackedToolCall(ctx.db, {
-            operationId: ctx.operationId,
-            taskId: ctx.taskId,
-            executionId: ctx.executionId,
-            modelToolCallId: call.id,
-            toolName: call.name,
-            args,
-        });
-        const tracked = await dispatchToolCall(ctx, call.name, args).catch(async (error) => {
-            await settleTrackedToolCall(ctx.db!, id, "unknown", Date.now() - startedAt, {
-                preview: redactSensitiveToolText(
-                    error instanceof Error ? error.message : String(error),
-                ).slice(0, 600),
-            });
-            throw error;
-        });
-        const preview = redactSensitiveToolText(tracked.output);
-        let resultObjectKey: string | undefined;
-        if (Buffer.byteLength(preview, "utf8") > TOOL_OUTPUT_LIMIT_BYTES && ctx.objectStore) {
-            resultObjectKey = await ctx.objectStore
-                .put(Buffer.from(preview), `tool-results/${ctx.operationId ?? "unknown"}`)
-                .catch(() => undefined);
-        }
-        await settleTrackedToolCall(
-            ctx.db,
-            id,
-            tracked.ok ? "succeeded" : "failed",
-            Date.now() - startedAt,
-            {
-                preview: tracked.ok ? preview.slice(0, 240) : preview.slice(-600),
-                resultObjectKey,
-            },
-        );
-        return { ...tracked, output: boundedToolOutput(preview, resultObjectKey) };
+        return executeTrackedToolCall(ctx, call, args);
     }
+    const startedAt = Date.now();
     const result = await dispatchToolCall(ctx, call.name, args);
     await recordAgentToolCallBestEffort({
         db: ctx.db,
@@ -611,8 +582,54 @@ export async function executeToolCall(
         modelToolCallId: call.id,
         args,
         ok: result.ok,
-        outputPreview: result.output,
+        outputPreview: redactSensitiveToolText(result.output),
         durationMs: Date.now() - startedAt,
     });
-    return result;
+    return { ...result, output: boundedToolOutput(result.output) };
+}
+
+async function executeTrackedToolCall(
+    ctx: ToolExecutionContext,
+    call: ToolCallRequest,
+    args: Record<string, unknown>,
+): Promise<ToolExecutionResult> {
+    const startedAt = Date.now();
+    const db = ctx.db!;
+    const id = await beginTrackedToolCall(db, {
+        operationId: ctx.operationId!,
+        taskId: ctx.taskId!,
+        executionId: ctx.executionId!,
+        modelToolCallId: call.id,
+        toolName: call.name,
+        args,
+    });
+    const tracked = await dispatchToolCall(ctx, call.name, args).catch(async (error: unknown) => {
+        await settleTrackedToolCall(db, id, "unknown", Date.now() - startedAt, {
+            preview: redactSensitiveToolText(
+                error instanceof Error ? error.message : String(error),
+            ).slice(0, 600),
+        });
+        throw error;
+    });
+    const redactedPreview = redactSensitiveToolText(tracked.output);
+    const resultObjectKey =
+        Buffer.byteLength(tracked.output, "utf8") > TOOL_OUTPUT_LIMIT_BYTES && ctx.objectStore
+            ? await ctx.objectStore
+                  .put(
+                      Buffer.from(tracked.output, "utf8"),
+                      `tool-results/${ctx.operationId ?? "unknown"}/${id.toString()}`,
+                  )
+                  .catch(() => undefined)
+            : undefined;
+    await settleTrackedToolCall(
+        db,
+        id,
+        tracked.ok ? "succeeded" : "failed",
+        Date.now() - startedAt,
+        {
+            preview: tracked.ok ? redactedPreview.slice(0, 240) : redactedPreview.slice(-600),
+            resultObjectKey,
+        },
+    );
+    return { ...tracked, output: boundedToolOutput(tracked.output, resultObjectKey) };
 }

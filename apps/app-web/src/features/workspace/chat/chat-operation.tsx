@@ -293,7 +293,11 @@ function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRet
         <Card className="space-y-2 border-red-200/80 p-3">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
                 <AlertCircle className="h-4 w-4 text-[var(--danger)]" />
-                <h3>{t.workspace.failureCardTitle}</h3>
+                <h3>
+                    {operation.errorCode === "LOOP_DETECTED"
+                        ? t.workspace.failureCardNoProgressTitle
+                        : t.workspace.failureCardTitle}
+                </h3>
             </div>
             <div className="space-y-1 text-xs leading-relaxed text-[var(--text-secondary)]">
                 {operation.phase ? (

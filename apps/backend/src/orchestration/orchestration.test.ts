@@ -119,13 +119,17 @@ describe("tool-executor", () => {
         });
     });
 
-    it("bounds large tool results, retains the reference, and redacts secrets", () => {
+    it("bounds model tool output verbatim while keeping redaction for DB/UI previews", () => {
         const output = `api_key=sk-test ${"x".repeat(20_000)}`;
         const bounded = boundedToolOutput(output, "tool-results/123/abc");
         expect(Buffer.byteLength(bounded, "utf8")).toBeLessThanOrEqual(16 * 1024);
         expect(bounded).toContain("tool-results/123/abc");
-        expect(bounded).not.toContain("sk-test");
+        expect(boundedToolOutput("export type P = { password: string; secret?: string }\n")).toBe(
+            "export type P = { password: string; secret?: string }\n",
+        );
+        expect(boundedToolOutput("password: string;")).toBe("password: string;");
         expect(redactSensitiveToolText(output)).not.toContain("sk-test");
+        expect(redactSensitiveToolText("password: string;")).toContain("[redacted]");
     });
 
     it("builds effective tool schemas per mode and role", () => {

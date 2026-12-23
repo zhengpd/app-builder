@@ -17,7 +17,7 @@
     "BUDGET_EXCEEDED": "Execution budget limit reached for this operation.",
     "INSUFFICIENT_DISK_SPACE": "Insufficient storage space; write blocked to protect existing projects.",
     "INTERNAL_ERROR": "An unexpected internal error occurred.",
-    "LOOP_DETECTED": "Repeated no-progress actions detected; execution stopped.",
+    "LOOP_DETECTED": "Repeated identical edits made no progress, so execution was stopped to avoid wasting budget.",
     "CONSECUTIVE_TOOL_ERRORS": "Consecutive tool failures stopped this execution.",
     "REPAIR_STALLED": "Automated repair stalled without progress.",
     "PLATFORM_INSTRUMENTATION_FAILED": "Platform preview compilation failed. Review the diagnostic details before retrying.",

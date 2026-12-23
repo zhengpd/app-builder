@@ -132,17 +132,16 @@ it.skipIf(!optedIn)(
         const boot = await fx.app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });
         state.cookie = extractCookie(boot.headers["set-cookie"], "ab_session");
         createdUserPublicIds.push(boot.json().data.user.id);
-        const submit = await post("/api/v1/projects/submit", {
-            mode: "build",
-            prompt: [
-                "Build a synthetic inventory and reorder dashboard for a fictional stationery shop.",
-                "Include an overview, searchable inventory, suppliers, and reorder views.",
-                "Use browser local storage for edits, with sample products and suppliers.",
-                "Allow editing stock, set reorder thresholds, and flag low-stock products.",
-                "Use typed React state and a compact SVG stock chart. Keep the existing platform server and build configuration.",
-                "Use only the supplied template dependencies and no external services.",
-            ].join(" "),
-        });
+        const defaultPrompt = [
+            "Build a synthetic inventory and reorder dashboard for a fictional stationery shop.",
+            "Include an overview, searchable inventory, suppliers, and reorder views.",
+            "Use browser local storage for edits, with sample products and suppliers.",
+            "Allow editing stock, set reorder thresholds, and flag low-stock products.",
+            "Use typed React state and a compact SVG stock chart. Keep the existing platform server and build configuration.",
+            "Use only the supplied template dependencies and no external services.",
+        ].join(" ");
+        const prompt = process.env.AB_TEST_LIVE_PROMPT ?? defaultPrompt;
+        const submit = await post("/api/v1/projects/submit", { mode: "build", prompt });
         expect(submit.statusCode).toBe(201);
         const { projectId, operationId } = submit.json().data;
         const db = fx.dbClient.db;

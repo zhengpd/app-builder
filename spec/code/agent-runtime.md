@@ -74,7 +74,10 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | `browser_capture_verify_screenshot` | `read_only` | QA、Designer（Build） | `route`、`viewport` | 仅截取隔离验证环境页面，自动入 `verification_evidence` |
 | `migration_check_compat` | `read_only` | QA / 编排器（Build） | `candidate_commit_oid`、`target_schema_version` | 在临时副本核验旧版读写兼容性，无法证明即阻塞 |
 
-单条工具结果直接回注上下文的上限为 **16 KB**；超大输出保留首尾摘要并将完整内容外置至对象存储（`agent_tool_calls.result_object_key`），通过 `tool_result_read` 按 Operation 归属分页读取。所有落库参数、摘要与事件先经统一脱敏管道，移除凭据、令牌、恢复码、分享原文与宿主机绝对路径。
+单条工具结果直接回注模型上下文的上限为 **16 KB**；超大输出保留首尾摘要并将**原始完整输出**外置至对象存储（每个工具行独立 `result_object_key`，避免同 Operation 内互相覆盖），通过 `tool_result_read` 按 Operation 归属分页无损读取原文。模型侧回注只控制大小，**不对源码做凭据正则脱敏**——防止把 `password: string` 等合法 TypeScript 声明改成 `[redacted]` 导致模型拿失真片段构造补丁。
+
+- **脱敏与源码保真边界**：所有**落库**参数、`resultSummary` 预览、UI 明细、日志、事件及 30 天保留的 `agent_messages` journal 继续经统一脱敏管道移除凭据、令牌、恢复码、分享原文与宿主机绝对路径（安全边界不变）。外置对象保存的是供 `tool_result_read` 无损读取的原文，属于同一内部信任边界，并在 30 天明细到期清理时随数据库明细行一并删除。压缩摘要模型输入只做长度截断不做源码脱敏（摘要模型与主模型同为处理该源码的供应商）。从脱敏 journal 恢复模型上下文时，历史 `tool_result` 替换为明确的“历史输出已省略、请用 `repo_read_file` 查看当前工作区文件”提示，历史 `tool_call.argumentsJson` 仅保留 `path`/`dir_path`/`subpath` 结构字段，保持 `callId` 配对，`text` 中残留的 `[redacted]` 字面量改写为 `[value omitted]`，不把 `[redacted]` 伪装成源码回放给模型。
+- **读取与缓存提示**：仅在实际文件字节发生变更时注入 `[file_modified]` 旧读取失效提示；不对只读或验证型 `sandbox_exec`（如 `typecheck`/`ls`/`cat`）注入“必须重读文件”的警告，避免诱导模型重读后又触发重复检测。`fs_patch_file` 未匹配到 `target` 时返回明确指引（用 `repo_read_file` 重读最新文件并逐字复制缩进换行，或改用 `fs_write_file` 重写整个文件）。
 
 ## 4. 无进展检测与默认技术预算
 
@@ -82,8 +85,8 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 
 | 控制项 | 推荐默认值 | 触发动作 |
 |---|---|---|
-| 相同 `(tool_name, canonical_args_hash)` 重复（自上次有效文件内容变更以来） | 3 次警告 / 4 次中止 | 有效文件变更后清零重复计数（重复写相同内容不算有效变更，不重置计数）；第 3 次注入纠偏提示；第 4 次终止 Execution（`LOOP_DETECTED`） |
-| 连续工具错误（无有效文件改动或方案切换） | 5 次 | 终止当前 Execution（`CONSECUTIVE_TOOL_ERRORS`） |
+| 非只读工具连续同参数无进展重复（规范化参数哈希） | 第 3 次针对性纠偏提示 / 连续第 5 次中止 | 规范化 JSON（对象键递归排序、忽略 `undefined`）计算哈希，不用原始字符串哈希。只读工具（`read_only`）不计入也不重置该连续窗口（反复读取文件本身不会触发熔断），切换到不同非只读写工具重新计数。文件有效变更或验证类命令（按命令调用前缀识别 `npm/pnpm/yarn` 的 `typecheck`/`lint`/`test`/`build` 脚本或 `tsc`/`vitest`/`eslint`）成功执行即清零窗口。连续第 3 次注入具体纠偏指令（重读最新文件核对缩进换行或改用 `fs_write_file`），第 4 次不重复告警，第 5 次仍无进展才终止 Execution（`LOOP_DETECTED`）；工作台标题与文案明确“编码无进展已中止”，不混淆为交付验收失败 |
+| 连续工具错误（任意工具连续失败、无有效文件改动或验证通过） | 5 次 | 终止当前 Execution（`CONSECUTIVE_TOOL_ERRORS`），与上方非只读同参数重复窗口独立判定且不被只读 `continue` 或重复 warn 提示抢占 |
 | 同一 `blocking` 验收条件连续相同错误签名 | 连续 2 轮修复无改善 | 提前停止修复（`REPAIR_STALLED`） |
 | 单次 Build 最大自动修复轮次 | 3 轮 | 耗尽后 Operation 置 `failed`（`REPAIR_BUDGET_EXHAUSTED`），保留旧版，用户可按手动重试新建 Run |
 | Run 模型预算 | `AB_DEFAULT_RUN_MAX_COST_USD` | 每个 Run 单独计费。各角色、阶段、压缩和供应商重试共享同一预算，预留与结算遵守[模型预算契约](model-context.md) |
