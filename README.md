@@ -22,6 +22,7 @@
 | [开发协作约定](AGENTS.md) | 如何修改仓库、验证变化和同步文档？ |
 | [运行与运维手册](docs/operations-runbook.md) | 如何启动本地开发、执行迁移、运行分层测试与单机 Linux 部署？ |
 | [本地实测与 LIVE 交接](docs/live-verification-handoff.md) | 本地已验项与目标服务器必须复验的 LIVE 项有哪些？ |
+| [项目简要说明](docs/project-brief.md) | 实现思路与关键取舍、当前完成程度、后续扩展优先级是什么？ |
 
 ## 预期部署方式
 
