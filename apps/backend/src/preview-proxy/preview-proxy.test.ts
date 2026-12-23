@@ -93,12 +93,17 @@ function makePreviewRecord(overrides?: Partial<ResolvedPreviewRecord>): Resolved
     };
 }
 
-function createTestProxy(record: ResolvedPreviewRecord | null, upstreamBaseUrl: string) {
+function createTestProxy(
+    record: ResolvedPreviewRecord | null,
+    upstreamBaseUrl: string,
+    envOverrides: Record<string, string> = {},
+) {
     const env = loadBackendEnv({
         NODE_ENV: "test",
         AB_PREVIEW_BASE_DOMAIN: "localhost",
         AB_PREVIEW_COOKIE_SECRET: TEST_SECRET,
         AB_APP_ORIGIN: "http://localhost:5173",
+        ...envOverrides,
     });
     const runtimeManager: PreviewRuntimeResolver = {
         resolvePreviewBySubdomain: async (label) =>
@@ -452,4 +457,42 @@ describe("preview proxy /__ab/exchange and reverse proxy", () => {
             await revokedDemoApp.close();
         }
     });
+});
+
+it("uses non-Secure SameSite=Lax preview cookies for non-local plain HTTP app origins", async () => {
+    const upstream = await startMockUpstream();
+    const app = createTestProxy(makePreviewRecord(), upstream.baseUrl, {
+        NODE_ENV: "production",
+        AB_SESSION_SECRET: "test-session-secret-000000000000000001",
+        AB_RECOVERY_KDF_SECRET: "test-recovery-secret-00000000000000002",
+        AB_SHARE_CREDENTIAL_KEY_V1: "test-share-key-0000000000000000000003",
+        AB_APP_ORIGIN: "http://app.120.79.205.214.sslip.io",
+        AB_PREVIEW_BASE_DOMAIN: "120.79.205.214.sslip.io",
+    });
+    try {
+        const ticket = signPreviewTicket(TEST_SECRET, {
+            previewId: "prv_test_1",
+            subdomainLabel: "pabc123",
+            exp: Date.now() + 60_000,
+        });
+        const exchangeRes = await app.inject({
+            method: "GET",
+            url: `/__ab/exchange?ticket=${encodeURIComponent(ticket)}`,
+            headers: { host: "pabc123.120.79.205.214.sslip.io" },
+        });
+        expect(exchangeRes.statusCode).toBe(302);
+        const setCookie = String(exchangeRes.headers["set-cookie"]);
+        expect(setCookie).toContain("SameSite=Lax");
+        expect(setCookie).not.toContain("Secure");
+        expect(setCookie).not.toContain("Partitioned");
+
+        const headers = {
+            host: "pabc123.120.79.205.214.sslip.io",
+            cookie: setCookie.split(";")[0]!,
+        };
+        const proxied = await app.inject({ method: "GET", url: "/", headers });
+        expect(proxied.statusCode).toBe(200);
+    } finally {
+        await app.close();
+    }
 });

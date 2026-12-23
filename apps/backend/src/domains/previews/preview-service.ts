@@ -22,7 +22,7 @@ const PREVIEW_TICKET_TTL_MS = 5 * 60 * 1000;
 
 export function buildPreviewOriginUrl(env: BackendEnv, subdomainLabel: string): string {
     const port = env.NODE_ENV === "production" ? "" : `:${env.AB_PREVIEW_PROXY_PORT}`;
-    const scheme = env.NODE_ENV === "production" ? "https" : "http";
+    const scheme = new URL(env.AB_APP_ORIGIN).protocol === "http:" ? "http" : "https";
     return `${scheme}://${subdomainLabel}.${env.AB_PREVIEW_BASE_DOMAIN}${port}`;
 }
 

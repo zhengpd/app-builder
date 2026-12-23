@@ -23,9 +23,10 @@ export function previewExchangeTarget(
 ) {
     const origin = new URL(originUrl);
     const exchange = new URL(exchangeUrl);
+    const platformHttp = new URL(platformOrigin).protocol === "http:";
     const secure =
         origin.protocol === "https:" ||
-        (origin.protocol === "http:" && origin.hostname.endsWith(".localhost"));
+        (origin.protocol === "http:" && (platformHttp || origin.hostname.endsWith(".localhost")));
     if (
         !secure ||
         origin.origin === platformOrigin ||

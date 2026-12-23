@@ -7,10 +7,10 @@
 采用「单条 Caddy 泛域名规则 + 平台内置 Preview Proxy」结构，新增或销毁预览无需重载 Caddy 配置：
 
 - **主站入口**：`https://app.<domain>` 路由至 `app-web` 与 Platform API。
-- **预览入口**：`https://<subdomain_label>.preview.<domain>`（本地开发 `http://<subdomain_label>.localhost:<port>`）由 Caddy 统一反代至平台内部 Preview Proxy，并透传 `Host` 与 `X-Forwarded-*`。
+- **预览入口**：`https://<subdomain_label>.preview.<domain>`（本地开发 `http://<subdomain_label>.localhost:<port>`）由 Caddy 统一反代至平台内部 Preview Proxy，并透传 `Host` 与 `X-Forwarded-*`。预览地址 scheme 跟随 `AB_APP_ORIGIN` 协议：仅当 `AB_APP_ORIGIN` 为 `http:` 时预览生成 `http://` 地址（其余情况为 `https://`，非生产仍附带本地代理端口）。当 `AB_APP_ORIGIN` 为非 `localhost` 的 `http:` 源（无域名显式 HTTP 测试模式）时，主站入口须与预览入口处于同一站点（同 `http` 协议且同一可注册域，如 `http://app.<ip>.sslip.io` 与 `*.<ip>.sslip.io`）以保证 `SameSite=Lax` Cookie 在 iframe 内可发送，且 Caddy 须以纯 `http://` 站点块（主站域与 `*.` 预览泛域）监听 80 端口转发。
 - **请求校验链**：
   1. 解析 `Host` 中的 `subdomain_label` 并查询 `project_previews`（极短内存缓存，如 5s，订阅 Redis Pub/Sub 在版本切换、分享撤销或项目删除时即时失效）。
-  2. 校验作用域仅限该精确子域的短期预览 Cookie（`HttpOnly; SameSite=Lax; Secure`），首次打开通过平台签发的一次性短期换发票据建立该 Cookie；严禁传递平台主站会话或控制令牌。
+  2. 校验作用域仅限该精确子域的短期预览 Cookie，首次打开通过平台签发的一次性短期换发票据建立该 Cookie；严禁传递平台主站会话或控制令牌。Cookie 属性按 `AB_APP_ORIGIN` 区分：非 `localhost` 的 `http:` 源使用 `HttpOnly; SameSite=Lax`（不含 `Secure`/`Partitioned`，适配纯 HTTP 测试）；其余情况保持原规则（生产或非本地 HTTPS 源为 `SameSite=None; Secure; Partitioned`，本地 localhost 既有规则不变）。
   3. 核对访问权限、分享未撤销且未到期，以及 `preview.runtime_generation = env.runtime_generation`、`preview.version_id = env.active_version_id`（适用于 `owner_current` 与 `share_demo`）。
   4. 若预览处于 `sleeping`，触发按需唤醒并展示加载状态，待目标实例 `/__ab/health` 通过后放行。
   5. 若检测到 `runtime_generation` 已过期，写请求直接返回 `409 Conflict`（错误码 `PREVIEW_VERSION_STALE` 及最新版本号），客户端阻断提交、保留安全表单草稿并提示重载，禁止自动重放。

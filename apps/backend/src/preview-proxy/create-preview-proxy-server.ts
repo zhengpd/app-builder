@@ -144,6 +144,20 @@ function serializeRequestBody(request: FastifyRequest): string | Uint8Array | un
     return JSON.stringify(request.body);
 }
 
+function previewCookieAttrs(env: PreviewProxyDeps["env"]): string {
+    const appUrl = new URL(env.AB_APP_ORIGIN);
+    const nonLocalHttpOrigin =
+        appUrl.protocol === "http:" &&
+        appUrl.hostname !== "localhost" &&
+        !appUrl.hostname.endsWith(".localhost");
+    const usePartitionedCrossSite =
+        !nonLocalHttpOrigin &&
+        (env.NODE_ENV === "production" || env.AB_PREVIEW_BASE_DOMAIN.toLowerCase() === "localhost");
+    return usePartitionedCrossSite
+        ? "Path=/; HttpOnly; SameSite=None; Secure; Partitioned"
+        : "Path=/; HttpOnly; SameSite=Lax";
+}
+
 async function handleExchangeRoute(
     deps: PreviewProxyDeps,
     request: FastifyRequest,
@@ -183,12 +197,7 @@ async function handleExchangeRoute(
         runtimeGeneration: record.previewRuntimeGeneration,
         exp: Date.now() + PREVIEW_COOKIE_TTL_MS,
     });
-    const usePartitionedCrossSite =
-        deps.env.NODE_ENV === "production" ||
-        deps.env.AB_PREVIEW_BASE_DOMAIN.toLowerCase() === "localhost";
-    const cookieAttrs = usePartitionedCrossSite
-        ? "Path=/; HttpOnly; SameSite=None; Secure; Partitioned"
-        : "Path=/; HttpOnly; SameSite=Lax";
+    const cookieAttrs = previewCookieAttrs(deps.env);
     reply.header("Set-Cookie", `${PREVIEW_COOKIE_NAME}=${signedCookie}; ${cookieAttrs}`);
     reply.redirect("/", 302);
 }
