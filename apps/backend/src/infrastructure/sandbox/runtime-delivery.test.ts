@@ -69,7 +69,7 @@ describe("SandboxProvider adapters", () => {
         expect(args).toContain("--security-opt=no-new-privileges:true");
         expect(args).toContain("-v");
         expect(args).toContain("/var/ab/data/gen-1:/data:rw");
-        expect(args).toContain("512m");
+        expect(args[args.indexOf("--memory") + 1]).toBe("1024m");
     });
 
     it("rejects forbidden docker socket mounts", () => {

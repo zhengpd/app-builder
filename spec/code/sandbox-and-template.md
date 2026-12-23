@@ -54,6 +54,6 @@ Step 5 之前失败直接废弃新副本并恢复旧版；Step 5 结果不明或
 | 维度 | 生产 Linux（`OpenSandboxProvider`） | 本地开发与测试（`LocalDockerSandboxProvider` / `MockSandboxProvider`） |
 |---|---|---|
 | 隔离与权限 | 非特权 UID、`no-new-privileges`、`--cap-drop=ALL`、目标 Linux 验证 gVisor 组合 | 本地 Docker 沿用非特权与能力剥离参数；缺 gVisor 时列入服务器待验清单；Mock 仅用于单测 |
-| 默认资源配额 | 构建/开发：2 vCPU、2 GB RAM、256 PIDs、2 GB 临时盘；预览：0.5 vCPU、512 MB RAM、128 PIDs | 可配置覆盖 |
+| 默认资源配额 | 构建/开发：2 vCPU、2 GB RAM、256 PIDs、2 GB 临时盘；预览：0.5 vCPU、1024 MB RAM、128 PIDs（预览冷启动带 `AB_PREVIEW_INSTRUMENT=1` 的 `vite build && tsc` 与该运行实例共享 1024 MB 上限） | 可配置覆盖 |
 | 网络与挂载 | 预览/验证容器默认阻断公网出站与平台内网，仅允许预览代理单向入站固定端口；仅挂载本次获准的一个 `/data` 代次目录 | 同等禁止传入正式 Git 裸仓库、Docker Socket、模型 Key 或 PostgreSQL 连接串 |
 | 孤儿对账 | 每 5 分钟比对 `listLiveInstances()` 与 `sandboxes` 表，销毁已终态或无主实例 | 同等对账逻辑 |

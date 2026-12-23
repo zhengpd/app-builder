@@ -84,4 +84,15 @@ describe("backend env loader", () => {
     it("rejects malformed model JSON configuration", () => {
         expect(() => loadBackendEnv({ AB_MODEL_ENDPOINTS_JSON: "{bad json" })).toThrow();
     });
+
+    it("validates preview cold-start build concurrency limit", () => {
+        expect(loadBackendEnv({}).AB_PREVIEW_MAX_CONCURRENT_BUILDS).toBe(1);
+        expect(
+            loadBackendEnv({ AB_PREVIEW_MAX_CONCURRENT_BUILDS: "2" })
+                .AB_PREVIEW_MAX_CONCURRENT_BUILDS,
+        ).toBe(2);
+        for (const bad of ["0", "-1", "1.5", "abc"]) {
+            expect(() => loadBackendEnv({ AB_PREVIEW_MAX_CONCURRENT_BUILDS: bad })).toThrow();
+        }
+    });
 });

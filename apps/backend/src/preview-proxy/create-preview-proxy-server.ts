@@ -11,7 +11,11 @@ import {
     type PreviewSecurityHeaderOptions,
 } from "./preview-guard.js";
 import { signPreviewCookie, verifyPreviewCookie, verifyPreviewTicket } from "./preview-ticket.js";
-import type { PreviewRuntimeResolver, ResolvedPreviewRecord } from "./preview-runtime-manager.js";
+import {
+    isPreviewUnavailable,
+    type PreviewRuntimeResolver,
+    type ResolvedPreviewRecord,
+} from "./preview-runtime-manager.js";
 import { buildVisualEditBridgeScript } from "./visual-edit-bridge.js";
 
 export {
@@ -89,28 +93,6 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
         }
     }
     return null;
-}
-
-function isPreviewUnavailable(record: ResolvedPreviewRecord): boolean {
-    if (record.status === "revoked" || record.status === "expired") {
-        return true;
-    }
-    const now = Date.now();
-    if (record.accessExpiresAt && record.accessExpiresAt.getTime() < now) {
-        return true;
-    }
-    if (record.kind === "share_demo") {
-        if (record.shareRevokedAt) {
-            return true;
-        }
-        if (record.shareExpiresAt && record.shareExpiresAt.getTime() <= now) {
-            return true;
-        }
-        if (record.demoSessionStatus && record.demoSessionStatus !== "active") {
-            return true;
-        }
-    }
-    return false;
 }
 
 function buildUpstreamHeaders(request: FastifyRequest): Record<string, string> {

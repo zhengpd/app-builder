@@ -101,7 +101,7 @@ export const DEFAULT_SANDBOX_QUOTAS: Readonly<Record<SandboxKind, SandboxResourc
     build: { cpuCores: 2, memoryMb: 2048, pidsLimit: 256, tmpfsMb: 2048 },
     verification: { cpuCores: 2, memoryMb: 2048, pidsLimit: 256, tmpfsMb: 2048 },
     migration: { cpuCores: 2, memoryMb: 2048, pidsLimit: 256, tmpfsMb: 2048 },
-    preview: { cpuCores: 0.5, memoryMb: 512, pidsLimit: 128 },
+    preview: { cpuCores: 0.5, memoryMb: 1024, pidsLimit: 128 },
 };
 
 const FORBIDDEN_MOUNT_PATHS = ["/var/run/docker.sock", "/run/docker.sock"];

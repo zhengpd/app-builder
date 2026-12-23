@@ -52,6 +52,16 @@
    ```
 4. 分享凭据密钥轮换（D7）：新增 `AB_SHARE_CREDENTIAL_KEY_V2` 并切换 `AB_SHARE_CREDENTIAL_ACTIVE_VERSION=v2`，保留旧密钥直至历史链接撤销或重加密完成。
 
+### 3.1 小内存主机（如 2 vCPU / 2 GB RAM）构建并发与内存配置
+
+- 预览沙箱默认配额为 `0.5 vCPU / 1024 MB RAM / 128 PIDs`（上限封顶而非预分配：冷启动构建 `vite build && tsc` 实测峰值约 370–450 MB，构建完成后运行态常驻内存仅几十到一百多 MB），构建命令显式带 `NODE_OPTIONS=--max-old-space-size=512`，避免 Node 在 cgroup 限额下默认堆上限过低导致 `tsc` OOM。
+- 并发闸门与 Agent Build 并发相互独立：预览冷启动受 `AB_PREVIEW_MAX_CONCURRENT_BUILDS`（默认 `1`）在单个 `preview-proxy` 进程内 FIFO 排队，复用健康沙箱不占名额；Agent Build 受 `AB_MAX_CONCURRENT_BUILDS`（代码默认 `4`，每个 Build 沙箱上限 2048 MB）约束。2 vCPU / 2 GB 主机生产 `.env` 必须显式设置：
+  ```dotenv
+  AB_MAX_CONCURRENT_BUILDS=1
+  AB_PREVIEW_MAX_CONCURRENT_BUILDS=1
+  ```
+- 该主机不要扩多 `preview-proxy` 副本（信号量是进程内的，多副本会成倍放大同时构建数）；建议配置至少 2 GB Swap 兜底瞬时峰值，防止内核 OOM Killer 杀掉 PostgreSQL 或 Worker。预览排队期间 `/__ab/exchange` 立即 302 换票，后续页面请求在代理内等待唤醒完成（若极端多预览排队接近 Node 默认 300s 请求超时，客户端可能先超时，但已在运行的构建不会被中途取消）。若出现容器退出码 137（cgroup/宿主 OOM Kill，区别于 V8 堆上限的退出码 134），优先降低并发或升级宿主机内存。
+
 ## 4. Agent Context Runtime 迁移、恢复与回滚
 
 ### 4.1 增量迁移 `0002_agent_context_checkpoints`

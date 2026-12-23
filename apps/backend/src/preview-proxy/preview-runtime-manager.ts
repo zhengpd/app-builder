@@ -15,6 +15,7 @@ import {
     projects,
     sandboxes,
 } from "../infrastructure/db/schema/index.js";
+import { BuildSemaphore } from "./build-semaphore.js";
 import { resolvePreviewTemplateConfig } from "../infrastructure/sandbox/preview-template.js";
 import { readProjectTree } from "../infrastructure/git/bare-repo-manager.js";
 import { resolveRepoDir } from "../infrastructure/git/repo-paths.js";
@@ -64,6 +65,23 @@ export interface PreviewRuntimeManagerOptions {
     readonly fetchImpl?: typeof fetch;
     readonly healthPollTimeoutMs?: number;
     readonly healthPollIntervalMs?: number;
+    readonly maxConcurrentBuilds?: number;
+}
+
+export function isPreviewUnavailable(record: ResolvedPreviewRecord): boolean {
+    if (record.status === "revoked" || record.status === "expired") {
+        return true;
+    }
+    const now = Date.now();
+    if (record.accessExpiresAt && record.accessExpiresAt.getTime() < now) {
+        return true;
+    }
+    if (record.kind === "share_demo") {
+        if (record.shareRevokedAt) return true;
+        if (record.shareExpiresAt && record.shareExpiresAt.getTime() <= now) return true;
+        if (record.demoSessionStatus && record.demoSessionStatus !== "active") return true;
+    }
+    return false;
 }
 
 export interface PreviewRuntimeResolver {
@@ -80,6 +98,20 @@ interface CacheEntry {
 
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolvePreviewWorkspaceFiles(files: Readonly<Record<string, string>>): {
+    entries: SandboxFileEntry[];
+    unrecognized: string[];
+} {
+    const unrecognized: string[] = [];
+    const entries: SandboxFileEntry[] = [];
+    for (const [relPath, content] of Object.entries(files)) {
+        const resolved = resolvePreviewTemplateConfig(relPath, content);
+        if (resolved.status === "unrecognized_legacy") unrecognized.push(relPath);
+        entries.push({ path: `/workspace/${relPath}`, content: resolved.content });
+    }
+    return { entries, unrecognized };
 }
 
 async function resolveActiveVersionPublicId(
@@ -112,6 +144,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
     private readonly healthPollIntervalMs: number;
     private readonly cache = new Map<string, CacheEntry>();
     private readonly inFlightWakeups = new Map<string, Promise<string>>();
+    private readonly buildSemaphore: BuildSemaphore;
 
     constructor(options: PreviewRuntimeManagerOptions) {
         this.env = options.env;
@@ -121,6 +154,9 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         this.fetchImpl = options.fetchImpl ?? fetch;
         this.healthPollTimeoutMs = options.healthPollTimeoutMs ?? DEFAULT_HEALTH_POLL_TIMEOUT_MS;
         this.healthPollIntervalMs = options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
+        this.buildSemaphore = new BuildSemaphore(
+            options.maxConcurrentBuilds ?? options.env.AB_PREVIEW_MAX_CONCURRENT_BUILDS,
+        );
     }
 
     invalidateSubdomain(subdomainLabel: string): void {
@@ -239,7 +275,14 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
 
     private async wakeupOrReuse(record: ResolvedPreviewRecord): Promise<string> {
         const reused = await this.tryReuseActiveSandbox(record);
-        if (!reused) return this.provisionAndStartSandbox(record);
+        if (reused) return this.markReusedReady(record, reused);
+        return this.provisionWithBuildPermit(record);
+    }
+
+    private async markReusedReady(
+        record: ResolvedPreviewRecord,
+        endpoint: string,
+    ): Promise<string> {
         if (record.status !== "ready") {
             const now = new Date();
             await this.db
@@ -253,7 +296,22 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
                 .where(eq(projectPreviews.id, record.previewRowId));
             this.cache.delete(record.subdomainLabel.toLowerCase());
         }
-        return reused;
+        return endpoint;
+    }
+
+    private async provisionWithBuildPermit(record: ResolvedPreviewRecord): Promise<string> {
+        const release = await this.buildSemaphore.acquire();
+        try {
+            const fresh = await this.queryPreviewBySubdomain(record.subdomainLabel);
+            if (!fresh || isPreviewUnavailable(fresh)) {
+                throw new Error("Preview is no longer available.");
+            }
+            const reused = await this.tryReuseActiveSandbox(fresh);
+            if (reused) return await this.markReusedReady(fresh, reused);
+            return await this.provisionAndStartSandbox(fresh);
+        } finally {
+            release();
+        }
     }
 
     private async tryReuseActiveSandbox(record: ResolvedPreviewRecord): Promise<string | null> {
@@ -373,12 +431,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         files: Readonly<Record<string, string>>,
         appMode: "preview_owner" | "preview_share_demo",
     ): Promise<void> {
-        const unrecognized: string[] = [];
-        const resolvedFiles = Object.entries(files).map(([relPath, content]) => {
-            const resolved = resolvePreviewTemplateConfig(relPath, content);
-            if (resolved.status === "unrecognized_legacy") unrecognized.push(relPath);
-            return { relPath, content: resolved.content };
-        });
+        const { entries, unrecognized } = resolvePreviewWorkspaceFiles(files);
         if (unrecognized.length > 0) {
             this.logger.warn(
                 { instanceId, paths: unrecognized },
@@ -386,10 +439,6 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             );
         }
         if (this.sandboxProvider.writeFiles) {
-            const entries: SandboxFileEntry[] = resolvedFiles.map(({ relPath, content }) => ({
-                path: `/workspace/${relPath}`,
-                content,
-            }));
             await this.sandboxProvider.writeFiles(instanceId, entries);
         }
         const linkRes = await this.sandboxProvider.exec(
@@ -402,7 +451,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         }
         const buildRes = await this.sandboxProvider.exec(instanceId, ["npm", "run", "build"], {
             cwd: "/workspace",
-            env: { AB_PREVIEW_INSTRUMENT: "1" },
+            env: { AB_PREVIEW_INSTRUMENT: "1", NODE_OPTIONS: "--max-old-space-size=512" },
             timeoutMs: BUILD_TIMEOUT_MS,
         });
         if (buildRes.exitCode !== 0) {
@@ -414,6 +463,13 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
                 `Preview build failed:${diagnostic} ${buildRes.stderr || buildRes.stdout}`,
             );
         }
+        await this.launchPreviewServer(instanceId, appMode);
+    }
+
+    private async launchPreviewServer(
+        instanceId: string,
+        appMode: "preview_owner" | "preview_share_demo",
+    ): Promise<void> {
         await this.sandboxProvider.exec(
             instanceId,
             ["sh", "-c", "node dist/server/runtime/server.js >/tmp/ab-preview-server.log 2>&1"],

@@ -76,6 +76,7 @@ const backendEnvSchema = z.object({
     AB_RATE_LIMIT_SUBMIT_PER_MIN: z.coerce.number().int().min(1).default(10),
     AB_RATE_LIMIT_IP_PER_HOUR: z.coerce.number().int().min(1).default(60),
     AB_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).default(4),
+    AB_PREVIEW_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).max(32).default(1),
     AB_DEFAULT_RUN_MAX_COST_USD: z.coerce.number().finite().positive().default(2.0),
     AB_DEFAULT_RUN_MAX_DURATION_SECONDS: z.coerce.number().int().min(1).max(86_400).default(3600),
     AB_MAX_REPAIR_ROUNDS: z.coerce.number().int().min(1).max(10).default(3),
