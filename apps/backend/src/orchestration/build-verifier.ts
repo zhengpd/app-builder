@@ -4,12 +4,16 @@ import type {
     SandboxFileEntry,
     SandboxProvider,
 } from "../infrastructure/sandbox/sandbox-provider.js";
+import { summarizeModelErrorLogs } from "./failure-log-summary.js";
+
+export type BuildVerifyFailureStage = "migration" | "build" | "health";
 
 export interface BuildVerifyResult {
     readonly ok: boolean;
     readonly buildLogs: string;
     readonly healthOk: boolean;
     readonly errorSummary?: string;
+    readonly failedStage?: BuildVerifyFailureStage;
     readonly migrationChecked?: boolean;
     readonly migrationCompatible?: boolean;
 }
@@ -228,7 +232,11 @@ async function verifyMigrationsInSandbox(
             healthOk: false,
             migrationChecked: true,
             migrationCompatible: false,
-            errorSummary: migLogs.slice(-2000) || `Migration failed with exit code ${res.exitCode}`,
+            failedStage: "migration",
+            errorSummary: summarizeModelErrorLogs(
+                migLogs,
+                `Migration failed with exit code ${res.exitCode}`,
+            ),
         };
     }
     return null;
@@ -254,9 +262,11 @@ async function verifyServerHealthAndRoot(
             healthOk: false,
             migrationChecked: hasMigrations,
             migrationCompatible: hasMigrations ? true : undefined,
-            errorSummary:
-                healthLogs.slice(-2000) ||
+            failedStage: "health",
+            errorSummary: summarizeModelErrorLogs(
+                healthLogs,
                 "Server failed /__ab/health JSON status=ok or GET / 200 HTML verification",
+            ),
         };
     }
     return {
@@ -287,6 +297,7 @@ export async function runBuildAndVerify(
                 healthOk: false,
                 migrationChecked: true,
                 migrationCompatible: false,
+                failedStage: "migration",
                 errorSummary: `Incompatible SQL migration detected: ${compat.violations.join("; ")}`,
             };
         }
@@ -305,7 +316,8 @@ export async function runBuildAndVerify(
             healthOk: false,
             migrationChecked: hasMigrations,
             migrationCompatible: hasMigrations ? true : undefined,
-            errorSummary: buildLogs.slice(-2000) || `Build exited with code ${buildRes.exitCode}`,
+            failedStage: "build",
+            errorSummary: summarizeModelErrorLogs(buildLogs, `Build failed (${buildRes.exitCode})`),
         };
     }
 

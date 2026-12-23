@@ -13,6 +13,7 @@ import {
 import type { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import { FULLSTACK_TEMPLATE_ID } from "../infrastructure/sandbox/template-scaffold.js";
 import type { BuildVerifyResult } from "./build-verifier.js";
+import { headTailSummary, summarizeReportDetail } from "./failure-log-summary.js";
 import { ensureDefaultAcceptanceSet } from "./orchestration-helpers.js";
 import type { LoadedOpContext } from "./operation-loop.js";
 
@@ -79,7 +80,7 @@ async function ensureDefaultBuildCriteria(
     return ids;
 }
 
-interface CriterionOutcome {
+export interface CriterionOutcome {
     readonly key: DefaultCriterionSpec["logicalKey"];
     readonly outcome: "passed" | "failed" | "not_executed";
     readonly summary: string;
@@ -103,8 +104,27 @@ function buildPassedOutcomes(verifyResult?: BuildVerifyResult): CriterionOutcome
     ];
 }
 
+function skippedOrPassedMigration(
+    verifyResult: BuildVerifyResult,
+    migrationPassed: boolean,
+    isHealthFail: boolean,
+): Pick<CriterionOutcome, "outcome" | "summary"> {
+    if (migrationPassed) {
+        return { outcome: "passed", summary: "SQLite migrations verified cleanly." };
+    }
+    const summary =
+        isHealthFail && !verifyResult.migrationChecked
+            ? "No SQL migration files in project."
+            : "Skipped after build failure.";
+    return { outcome: "not_executed", summary };
+}
+
 function buildFailedOutcomes(verifyResult: BuildVerifyResult, detail: string): CriterionOutcome[] {
-    if (verifyResult.migrationChecked && verifyResult.migrationCompatible === false) {
+    const isMigrationFail =
+        verifyResult.failedStage !== undefined
+            ? verifyResult.failedStage === "migration"
+            : Boolean(verifyResult.migrationChecked && verifyResult.migrationCompatible === false);
+    if (isMigrationFail) {
         return [
             {
                 key: "sys:build",
@@ -121,7 +141,14 @@ function buildFailedOutcomes(verifyResult: BuildVerifyResult, detail: string): C
             },
         ];
     }
-    const isHealthFail = /__ab\/health|GET \/|ab-verify-server/i.test(detail);
+    const isHealthFail =
+        verifyResult.failedStage !== undefined
+            ? verifyResult.failedStage === "health"
+            : /__ab\/health|GET \/|ab-verify-server/i.test(detail);
+    const migrationPassed =
+        verifyResult.failedStage !== "build" &&
+        verifyResult.migrationChecked === true &&
+        verifyResult.migrationCompatible !== false;
     return [
         {
             key: "sys:build",
@@ -130,10 +157,7 @@ function buildFailedOutcomes(verifyResult: BuildVerifyResult, detail: string): C
         },
         {
             key: "sys:migration",
-            outcome: verifyResult.migrationChecked ? "passed" : "not_executed",
-            summary: verifyResult.migrationChecked
-                ? "SQLite migrations verified cleanly."
-                : "No SQL migration files in project.",
+            ...skippedOrPassedMigration(verifyResult, migrationPassed, isHealthFail),
         },
         {
             key: "sys:runtime_health",
@@ -143,12 +167,15 @@ function buildFailedOutcomes(verifyResult: BuildVerifyResult, detail: string): C
     ];
 }
 
-function deriveCriterionOutcomes(
+export function deriveCriterionOutcomes(
     verifyResult: BuildVerifyResult | undefined,
     fallbackSummary: string,
 ): CriterionOutcome[] {
     if (!verifyResult || verifyResult.ok) return buildPassedOutcomes(verifyResult);
-    const detail = (verifyResult.errorSummary ?? fallbackSummary).trim().slice(-800);
+    const detail = summarizeReportDetail(
+        verifyResult.errorSummary ?? fallbackSummary,
+        fallbackSummary,
+    );
     return buildFailedOutcomes(verifyResult, detail);
 }
 
@@ -289,7 +316,10 @@ async function insertFailedVerificationRun(
                 buildOk: false,
                 healthOk: input.verifyResult?.healthOk ?? false,
                 errorCode: input.errorCode,
-                errorSummary: input.errorSummary.slice(-1000),
+                errorSummary: headTailSummary(input.errorSummary, 1_200, 200, input.errorSummary),
+                ...(input.verifyResult?.buildLogs
+                    ? { buildLogsHead: input.verifyResult.buildLogs.slice(0, 6_000) }
+                    : {}),
             },
             startedAt: now,
             finishedAt: now,
