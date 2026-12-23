@@ -15,7 +15,7 @@ export interface MessageCardActions {
     activePlanMode?: "build" | "plan";
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
-    onOpenQuality?: () => void;
+    onOpenQuality?: (target?: { candidateId?: string | null }) => void;
     onOpenVersions?: () => void;
 }
 
@@ -231,7 +231,7 @@ export function DeliveryActionLinks({ actions }: { actions: MessageCardActions }
                 </Button>
             ) : null}
             {actions.onOpenQuality ? (
-                <Button variant="ghost" size="xs" onClick={actions.onOpenQuality}>
+                <Button variant="ghost" size="xs" onClick={() => actions.onOpenQuality?.()}>
                     {t.workspace.successCardViewQuality}
                 </Button>
             ) : null}
@@ -305,6 +305,27 @@ export function InstructionFollowupCard({ message }: { message: DisplayMessage }
     );
 }
 
+function budgetNotice(
+    value: unknown,
+    workspace: ReturnType<typeof useI18n>["t"]["workspace"],
+): string | undefined {
+    if (typeof value !== "object" || value === null || !("reason" in value)) return undefined;
+    switch (value.reason) {
+        case "RUN_COST_LIMIT":
+            return workspace.modelCostLimitReached;
+        case "RUN_DURATION_LIMIT":
+            return workspace.runDurationLimitReached;
+        case "RUN_REQUEST_SAFETY_LIMIT":
+            return workspace.modelRequestSafetyLimitReached;
+        case "MODEL_CONTEXT_LIMIT":
+            return workspace.modelContextLimitReached;
+        case "TASK_ATTEMPT_LIMIT":
+            return workspace.taskAttemptLimitReached;
+        default:
+            return undefined;
+    }
+}
+
 export function ErrorNoticeCard({
     message,
     footer,
@@ -319,7 +340,8 @@ export function ErrorNoticeCard({
     const fallback = /^Model service (is temporarily )?unavailable/i.test(message.content)
         ? t.workspace.modelServiceUnavailable
         : message.content;
-    const text = localized ?? fallback;
+    const text =
+        budgetNotice(message.metadata.budgetDiagnostic, t.workspace) ?? localized ?? fallback;
     const showDetail = Boolean(detail && detail !== text);
     return (
         <Card

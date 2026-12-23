@@ -6,6 +6,7 @@ import type { DisplayMessage } from "./chat-data.js";
 import { ChatInteractionCard } from "./chat-interaction.js";
 import type { ChatMutation } from "./chat-mutations.js";
 import { MessageList } from "./message-list.js";
+import { ErrorNoticeCard } from "./message-cards.js";
 
 let activeRoot: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -23,11 +24,11 @@ afterEach(() => {
     container = null;
 });
 
-function renderNode(node: React.ReactNode) {
+function renderNode(node: React.ReactNode, locale: "en-US" | "zh-CN" = "en-US") {
     container = document.createElement("div");
     document.body.appendChild(container);
     activeRoot = createRoot(container);
-    act(() => activeRoot?.render(<I18nProvider initialLocale="en-US">{node}</I18nProvider>));
+    act(() => activeRoot?.render(<I18nProvider initialLocale={locale}>{node}</I18nProvider>));
     return container;
 }
 
@@ -112,6 +113,34 @@ describe("Chat structured cards & 7-kind HITL (Browser Mode)", () => {
         );
         act(() => qualityBtn?.click());
         expect(onOpenQuality).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["en-US", "This operation reached the active execution time limit."],
+        ["zh-CN", "本次任务已达到有效执行时间上限。"],
+    ] as const)("renders the budget termination reason in %s", (locale, expected) => {
+        const root = renderNode(
+            <ErrorNoticeCard
+                message={{
+                    id: "budget",
+                    sequence: 1,
+                    role: "assistant",
+                    type: "error_notice",
+                    status: "completed",
+                    content: "The operation failed.",
+                    metadata: {
+                        errorCode: "BUDGET_EXCEEDED",
+                        budgetDiagnostic: { reason: "RUN_DURATION_LIMIT" },
+                    },
+                    createdAt: "2026-12-22T12:00:00.000Z",
+                    operationId: "op_budget",
+                    assets: [],
+                    streaming: false,
+                }}
+            />,
+            locale,
+        );
+        expect(root.textContent).toContain(expected);
     });
 
     it("renders clarification options, base_version choices, and screenshot guidance", () => {

@@ -111,6 +111,7 @@ export const sseEventSchema = z.discriminatedUnion("type", [
         sequence: z.number().int().positive(),
         content: z.string(),
         status: messageStatusSchema,
+        metadata: z.record(z.unknown()).optional(),
     }),
     z.object({
         ...baseEventFields,

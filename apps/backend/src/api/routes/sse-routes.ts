@@ -154,7 +154,7 @@ function createStreamFlusher(
 function attachSseLifecycle(request: FastifyRequest, reply: FastifyReply, redisUrl: string) {
     let closed = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-    const subscriber = new Redis(redisUrl, { maxRetriesPerRequest: null });
+    const subscriber = new Redis(redisUrl, { maxRetriesPerRequest: null, enableReadyCheck: false });
     subscriber.on("error", (err) => {
         request.log.warn({ err }, "sse_redis_subscriber_error");
     });

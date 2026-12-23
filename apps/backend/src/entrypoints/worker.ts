@@ -25,6 +25,20 @@ import { runServer } from "./run-server.js";
 
 const env = loadBackendEnv();
 const logger = createLogger("worker");
+const legacyBudgetOverrides = [
+    "AB_PLAN_MAX_MODEL_TURNS",
+    "AB_BUILD_MAX_MODEL_TURNS",
+    "AB_REPAIR_MAX_MODEL_TURNS",
+    "AB_RUN_MAX_MODEL_REQUESTS_BUILD",
+    "AB_RUN_MAX_MODEL_REQUESTS_PLAN",
+].filter((key) => process.env[key] !== undefined);
+if (legacyBudgetOverrides.length) {
+    logger.warn(
+        { legacy_budget_keys: legacyBudgetOverrides },
+        "Legacy model budget overrides apply only to runs with an old budget snapshot",
+    );
+}
+
 const dbClient = createDatabaseClient(env.DATABASE_URL);
 const sandboxProvider = createSandboxProvider(env);
 const objectStore = createLocalObjectStore(env.AB_DATA_ROOT);

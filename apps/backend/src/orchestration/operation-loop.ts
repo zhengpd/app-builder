@@ -23,11 +23,15 @@ import {
     projectVersions,
     projects,
 } from "../infrastructure/db/schema/index.js";
-import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
+import { readProjectTree } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import type { SandboxFileEntry } from "../infrastructure/sandbox/sandbox-provider.js";
 import { generateFullstackTemplateFiles } from "../infrastructure/sandbox/template-scaffold.js";
-import { shouldCompactLoopContext, type LoopCompactionState } from "./context-assembly.js";
+import {
+    appendDynamicTailHints,
+    shouldCompactLoopContext,
+    type LoopCompactionState,
+} from "./context-assembly.js";
 import {
     createThrottledDeltaEmitter,
     describeToolAction,
@@ -42,8 +46,15 @@ import {
     type ContextEpochScope,
     type ContextEpochState,
 } from "./context-epoch.js";
+import { activeTimeUsed, currentRunBudget } from "./run-budget.js";
+import { isOperationControlInterrupt } from "./operation-control-channel.js";
+import { closeInterruptedToolsBeforeCheckpoint } from "./workspace-checkpoint.js";
 import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
-import { trackModelAttempt, type ModelRequestCeilings } from "./model-attempt-ledger.js";
+import {
+    readRunUsage,
+    trackModelAttempt,
+    type ModelRequestCeilings,
+} from "./model-attempt-ledger.js";
 import {
     boundedToolOutput,
     buildToolSchemas,
@@ -61,6 +72,7 @@ export interface LoadedOpContext {
     readonly repo: typeof projectRepositories.$inferSelect;
     readonly userPrompt: string;
     readonly workerId?: string;
+    readonly runSignal?: AbortSignal;
 }
 
 export interface LoopRunResult {
@@ -148,8 +160,8 @@ export async function loadWorkspaceSeedFiles(
             )
             .limit(1);
         if (ver) {
-            const exported = await exportCleanProject({ repoDir, ref: ver.commitOid });
-            return Object.entries(exported.files).map(([filePath, content]) => ({
+            const tree = await readProjectTree(repoDir, ver.commitOid);
+            return Object.entries(tree.files).map(([filePath, content]) => ({
                 path: filePath,
                 content,
             }));
@@ -250,6 +262,7 @@ async function executeTrackedTool(call: AssembledToolCall, input: SingleTurnInpu
     const title = describeToolAction(call, input.ctx.userPrompt);
     const startedAt = Date.now();
     await emitToolStepEvent(input.db, input.ctx, input.role, stepId, title, "running");
+    input.ctx.runSignal?.throwIfAborted();
     const res = await executeToolCall(input.toolCtx, call);
     await emitToolStepEvent(
         input.db,
@@ -320,6 +333,10 @@ async function runToolBatch(
 ): Promise<LoopRunResult | null> {
     const warnings: string[] = [];
     for (let idx = 0; idx < calls.length; idx += 1) {
+        if (input.ctx.runSignal?.aborted) {
+            appendSkippedToolResults(input.messagesList, calls.slice(idx));
+            throw input.ctx.runSignal.reason;
+        }
         const call = calls[idx]!;
         const res = await executeTrackedTool(call, input, idx);
         const invalidation = res.ok ? toolFileInvalidation(call) : undefined;
@@ -408,22 +425,54 @@ function measureTurn(input: SingleTurnInput) {
     });
 }
 
-function completeTrackedTurn(input: SingleTurnInput, onTextDelta?: (delta: string) => void) {
-    return input.gateway.complete({
+async function budgetAwareMessages(input: SingleTurnInput): Promise<readonly UnifiedMessage[]> {
+    const budget = currentRunBudget(input.ctx.operation.budgetSnapshot);
+    if (!budget) return input.messagesList;
+    const { cost } = await readRunUsage(input.db, input.ctx.operation.id);
+    const elapsed = activeTimeUsed(budget);
+    const ratio = Math.max(cost / budget.max_cost, elapsed / budget.duration_limit_ms);
+    if (ratio < 0.7) return input.messagesList;
+
+    const seconds = Math.max(0, Math.floor((budget.duration_limit_ms - elapsed) / 1000));
+    const remainingCost = Math.max(0, budget.max_cost - cost).toFixed(4);
+    const priority =
+        ratio >= 0.95
+            ? "Finish completed work now or report blocking issues."
+            : ratio >= 0.85
+              ? "Prioritize completing and verifying the current work."
+              : "Check the remaining work against the available budget.";
+    const messages = appendDynamicTailHints(input.messagesList, [
+        `[Run budget] Approximately USD ${remainingCost} and ${seconds}s of active execution time remain.`,
+        priority + " Preserve all approved requirements and verification gates.",
+    ]);
+    const measured = input.gateway.measure({
         purpose: input.purpose,
-        messages: input.messagesList,
+        messages,
         tools: input.tools,
-        onTextDelta,
-        trackAttempt: trackModelAttempt({
-            db: input.db,
-            ctx: input.ctx,
-            purpose: input.purpose,
-            taskId: input.toolCtx.taskId,
-            executionId: input.toolCtx.executionId,
-            epochId: input.journal?.state.id,
-            requestCeilings: input.requestCeilings,
-        }),
     });
+    return measured.estimatedTokens <= measured.effectiveBudget ? messages : input.messagesList;
+}
+
+async function completeTrackedTurn(input: SingleTurnInput, onTextDelta?: (delta: string) => void) {
+    const messages = await budgetAwareMessages(input);
+    return input.gateway.complete(
+        {
+            purpose: input.purpose,
+            messages,
+            tools: input.tools,
+            onTextDelta,
+            trackAttempt: trackModelAttempt({
+                db: input.db,
+                ctx: input.ctx,
+                purpose: input.purpose,
+                taskId: input.toolCtx.taskId,
+                executionId: input.toolCtx.executionId,
+                epochId: input.journal?.state.id,
+                requestCeilings: input.requestCeilings,
+            }),
+        },
+        input.ctx.runSignal,
+    );
 }
 
 async function prepareTurnContext(input: SingleTurnInput, force = false): Promise<boolean> {
@@ -506,7 +555,7 @@ export async function runModelToolLoop(input: {
     readonly toolCtx: ToolExecutionContext;
     readonly mode: SubmitMode;
     readonly role: AgentRole;
-    readonly maxTurns: number;
+    readonly maxTurns?: number;
     readonly messagesList: UnifiedMessage[];
     readonly breaker: CircuitBreakerTracker;
     readonly contextWindowTokens?: number;
@@ -545,10 +594,11 @@ export async function runModelToolLoop(input: {
         scope && input.saveWorkspace ? () => input.saveWorkspace!(scope.executionId) : undefined;
 
     try {
-        for (let turn = 0; turn < input.maxTurns; turn += 1) {
+        for (let turn = 0; input.maxTurns === undefined || turn < input.maxTurns; turn += 1) {
             if (scope)
                 await assertExecutionFence(input.db, input.ctx.operation.id, scope.executionId);
             const control = await checkOperationControlState(input.db, input.ctx, saveWorkspace);
+            input.ctx.runSignal?.throwIfAborted();
             if (control.stopped) return { stopped: true, finalText };
             for (const steer of control.steerMessages) {
                 input.messagesList.push({
@@ -570,9 +620,20 @@ export async function runModelToolLoop(input: {
             if (!outcome.done && saveWorkspace && (turn + 1) % 4 === 0) {
                 await saveWorkspace();
             }
-            if (outcome.done) {
+            if (outcome.done && (outcome.result || input.mode !== "build")) {
                 await saveWorkspace?.();
                 return outcome.result ?? { stopped: false, finalText };
+            }
+            if (outcome.done) {
+                input.messagesList.push({
+                    role: "user",
+                    content: [
+                        {
+                            type: "text",
+                            text: "Continue the implementation. Call finish_build once all required work is done; do not stop with a plain-text reply.",
+                        },
+                    ],
+                });
             }
         }
         return {
@@ -581,8 +642,29 @@ export async function runModelToolLoop(input: {
             abortErrorCode: "BUDGET_EXCEEDED",
             abortReason: "The model turn limit was reached before the operation completed.",
         };
+    } catch (error) {
+        if (
+            isOperationControlInterrupt(error) &&
+            error.status === "pausing" &&
+            scope &&
+            input.saveWorkspace
+        ) {
+            await closeInterruptedToolsBeforeCheckpoint(input.db, input.ctx.operation.id).catch(
+                () => {},
+            );
+            await input.saveWorkspace(scope.executionId).catch((checkpointError: unknown) => {
+                console.warn("[operation-loop] pause checkpoint save skipped", checkpointError);
+            });
+        }
+        throw error;
     } finally {
-        if (journal) await closeContextEpoch(journal.scope, journal.state);
+        if (journal) {
+            try {
+                await closeContextEpoch(journal.scope, journal.state);
+            } catch (closeError) {
+                if (!input.ctx.runSignal?.aborted) throw closeError;
+            }
+        }
     }
 }
 

@@ -17,7 +17,9 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 
 ### 即时控制信号与安全点清单
 
-- **即时控制信号（Interrupt / Steer）**：API 写入控制状态并经 Redis Pub/Sub 推送中断事件，Worker 立即中止当前 `ModelRequest`（`AbortController`，丢弃半截未校验工具参数，绝不重放已完成工具）及可中断沙箱命令（`SIGTERM → SIGKILL`），递增 `lease_generation` 将当前 Execution 置 `interrupted`；处于 SQLite 正式交接或版本提交事务期间推迟响应，保障提交原子性。
+- **即时控制信号（Interrupt / Steer）**：用户暂停/取消请求在事务内将 `status` 写为 `pausing` / `cancelling` 并通过 `closeRunClock` 关闭预算时钟，同时写入 `pubsub:operation-control` outbox 行。发布器将其投递到 Redis `ab:operation:control` 频道，Worker 用 `enableReadyCheck: false` 的独立订阅连接接收并对当前活跃 `controller` 触发 abort。控制中止抛出专用 `OperationControlInterrupt`（区别于预算/失败），立即中止活跃 `ModelRequest` 和可中断沙箱命令，跳过当前工具批次剩余调用并补齐跳过 tool_result；被中止任务 Execution 在暂停时置 `interrupted`（递增 `lease_generation`）并在取消时置 `cancelled`，Task/Step 置 `cancelled` 且不消耗后续任务技术重试计数，最终 Run 落 `paused` 或 `cancelled`（不写 `BUDGET_EXCEEDED` / `INTERNAL_ERROR`）。处于 SQLite 正式交接或版本提交事务期间不撕毁事务，在提交前检查信号。
+- **控制消息漏收兜底**：DB 控制状态是权威来源。Worker 若漏收 Pub/Sub 消息，因预算时钟已在请求落库时关闭而不会多计时间；Worker 仍在 turn 边界读取 DB 控制状态完成 `pausing` / `cancelling` 到 `paused` / `cancelled` 的幂等收尾。暂停前先将未决的 `running`/`unknown` 工具行关闭为 `failed`（`EXECUTION_INTERRUPTED`，不自动重放，关闭后迟到结果不会覆盖状态），再用不带已中止 signal 的沙箱句柄保存当前文件检查点并落 `paused`；恢复时校验检查点覆盖最近一次沙箱写入，缺失或未覆盖时拒绝用旧基底/旧快照盲目覆盖（返回冲突提示）。终态 `failed`/`cancelled` 收口也在同一行锁事务关闭遗留 `running`/`unknown` 非只读工具为 `failed`，避免手动重试被永久阻塞。
+- **预算与终态时钟细节**：沙箱命令因 signal 拒绝时优先抛出规范化的 `signal.reason`（预算 `durationLimitError`）。验证记录对每个失败 Run 最多落一条终态失败或不确定记录；失败候选质量报告在工作台按候选 ID 展示，不复用上一正式版本报告。Plan 交接 `succeeded` 与 Build 提交 `succeeded` 均在同一 SQL 更新中关闭时钟，Worker 在落终态后崩溃时由恢复器兜底关闭残留 `active_since_ms`。
 - **4 个确定性安全点**：派发新任务尝试前、发起新模型请求前、执行有副作用工具前、进入候选构建或正式交付前。`append_at_safe_point` 指令与常规预算复核在这些安全点裁决，`steer` 指令在中止活跃流后立即在最近的模型/工具边界完成范围评估并继续执行。
 
 ### 动态 DAG 路由模板
@@ -84,9 +86,16 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | 连续工具错误（无有效文件改动或方案切换） | 5 次 | 终止当前 Execution（`CONSECUTIVE_TOOL_ERRORS`） |
 | 同一 `blocking` 验收条件连续相同错误签名 | 连续 2 轮修复无改善 | 提前停止修复（`REPAIR_STALLED`） |
 | 单次 Build 最大自动修复轮次 | 3 轮 | 耗尽后 Operation 置 `failed`（`REPAIR_BUDGET_EXHAUSTED`），保留旧版，用户可按手动重试新建 Run |
-| 单次 Run 最大模型请求数 | Build 60 次（`AB_RUN_MAX_MODEL_REQUESTS_BUILD`）/ Plan 15 次（`AB_RUN_MAX_MODEL_REQUESTS_PLAN`） | 超限优雅收口或置 `failed`（`BUDGET_EXCEEDED`）；调整角色循环轮次时需同步核对总请求上限与修复轮次开销 |
-| 单次角色循环护栏组成 | 由模型对话轮次、无进展循环检测与连续工具错误熔断共同约束（无独立固定 40 次工具调用硬顶） | 按对应护栏触发动作收口 |
-| 单次角色循环最大模型对话轮次 | Plan 8 轮（`AB_PLAN_MAX_MODEL_TURNS`）/ Build 30 轮（`AB_BUILD_MAX_MODEL_TURNS`）/ 修复 8 轮（`AB_REPAIR_MAX_MODEL_TURNS`），同时受单次 Run 模型请求数上限约束 | 超限未结束任务按预算耗尽收口（`BUDGET_EXCEEDED`） |
+| Run 模型预算 | `AB_DEFAULT_RUN_MAX_COST_USD` | 每个 Run 单独计费。各角色、阶段、压缩和供应商重试共享同一预算，预留与结算遵守[模型预算契约](model-context.md) |
+| Run 有效执行时间 | `AB_DEFAULT_RUN_MAX_DURATION_SECONDS`（`3600`） | 只计持有执行权的活动区间。排队、暂停和等待用户审批不计时；`pausing` / `cancelling` 请求落库时即关闭当前区间，之后收尾不再计时。恢复沿用已累计时长，失权区间最晚截至租约到期；终态 `succeeded` 落库同事务关钟 |
+| Run 异常请求保护 | Plan 1024 次 / Build 4096 次 | 上限由平台内部设置并随 Run 快照持久化，触发时区分请求保护、成本和时间诊断 |
+| 角色循环护栏 | 无进展循环检测与连续工具错误熔断 | 新版 Run 记录模型轮次用于观测和检查点。角色循环服从 Run 资源上限。已有旧版快照按原轮次及请求门禁收口 |
 | 单次 Execution 最大墙钟时间（不含用户等待） | 600,000 ms（10 分钟） | 技术超时中断，保留已落盘成果 |
 | Worker 租约 TTL / 心跳周期 | 60,000 ms / 15,000 ms | Operation claim（`worker_id` / `worker_lease_expires_at`）与 Execution 租约协同校验；到期且无活租约后恢复对账，技术重跑按任务签名累计并受 Task `max_attempts` 约束 |
 | 单次 Build 最大并行 Task 数 | 3 | 控制并发预算预留与单机沙箱负载 |
+
+Build 工具循环的完成与收尾约束：
+
+- 只有收到 `finish_build` 才算业务明确完成；模型返回无工具调用的纯文本不构成完成，平台注入续推提示并继续循环，仍受上述预算、无进展与错误熔断约束。
+- 澄清、暂停、取消、无进展熔断或资源预算终止可正常退出循环，但未明确完成的副本不得进入正式交付提交。
+- 预算使用达到 70% / 85% / 95% 时，通过动态尾部上下文提示剩余资源与收尾优先级。该提示不得授权删减已确认需求或跳过必要验收。

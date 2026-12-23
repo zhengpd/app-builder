@@ -247,7 +247,7 @@ export function mergeMessages(
             type: (saved?.type ?? message.type) as DisplayMessage["type"],
             status: (saved?.status ?? message.status) as DisplayMessage["status"],
             content: message.content,
-            metadata: saved?.metadata ?? {},
+            metadata: saved?.metadata ?? message.metadata ?? {},
             createdAt: saved?.createdAt ?? new Date().toISOString(),
             operationId: saved?.operationId ?? null,
             assets: saved?.assets ?? [],

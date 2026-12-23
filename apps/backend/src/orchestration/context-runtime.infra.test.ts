@@ -31,7 +31,13 @@ import {
 } from "../infrastructure/db/schema/index.js";
 import { InMemorySandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import { prepareSandboxWorkspace } from "./build-verifier.js";
-import { assertExecutionFence, ExecutionLeaseLost } from "./execution-fence.js";
+import {
+    assertExecutionFence,
+    claimOperationWorker,
+    ExecutionLeaseLost,
+    releaseOperationWorker,
+} from "./execution-fence.js";
+import { currentRunBudget, newRunBudget } from "./run-budget.js";
 import {
     compactContextEpoch,
     loadRecoveredContextMessages,
@@ -61,7 +67,7 @@ import { handleToolResultRead } from "./tool-executor.js";
 
 registerU0aLifecycle();
 
-it("publishes a compressed epoch and reserves each actual model attempt", async () => {
+it("publishes a compressed epoch and continues beyond legacy Plan limits", async () => {
     const boot = await fx.app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });
     state.cookie = extractCookie(boot.headers["set-cookie"], "ab_session");
     createdUserPublicIds.push(boot.json().data.user.id);
@@ -69,6 +75,7 @@ it("publishes a compressed epoch and reserves each actual model attempt", async 
     expect(submit.statusCode).toBe(201);
     const { projectId, operationId } = submit.json().data;
     const base = buildDefaultModelProfile(fx.env);
+    let planningTurns = 0;
     const endpoint = {
         ...base.endpoints[base.routing.planning]!,
         contextWindowTokens: 24_000,
@@ -91,7 +98,7 @@ it("publishes a compressed epoch and reserves each actual model attempt", async 
                     { type: "done", finishReason: "stop" },
                 ];
             }
-            if (request.purpose !== "planning" || attempt >= 7) {
+            if (request.purpose !== "planning" || ++planningTurns >= 17) {
                 return [
                     { type: "text_delta", text: "Implement a list." },
                     usage,
@@ -105,7 +112,7 @@ it("publishes a compressed epoch and reserves each actual model attempt", async 
                     index: 0,
                     id: `call-${attempt}`,
                     name: "repo_list_files",
-                    argumentsDelta: JSON.stringify({ max_depth: attempt }),
+                    argumentsDelta: JSON.stringify({ subpath: `src/probe-${attempt}` }),
                 },
                 usage,
                 { type: "done", finishReason: "tool_calls" },
@@ -129,6 +136,8 @@ it("publishes a compressed epoch and reserves each actual model attempt", async 
         .from(projectOperations)
         .where(eq(projectOperations.publicId, operationId));
     const op = operation!.id;
+    expect(planningTurns).toBe(17);
+    expect(operation?.errorCode).toBeNull();
     const checkpoints = await db
         .select()
         .from(agentContextCheckpoints)
@@ -548,6 +557,165 @@ it("merges steer instructions with HEAD semantics without bumping input revision
             .where(eq(projectOperations.id, op));
         expect(operation?.inputRevision).toBe(ctx.operation.inputRevision);
         expect(ctx.operation.inputRevision).toBe(operation?.inputRevision);
+    } finally {
+        await env.cleanup();
+    }
+});
+
+it("aborts an active model stream at the Run deadline and records a recoverable reservation", async () => {
+    const boot = await fx.app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });
+    state.cookie = extractCookie(boot.headers["set-cookie"], "ab_session");
+    createdUserPublicIds.push(boot.json().data.user.id);
+    const submit = await post("/api/v1/projects/submit", { prompt: "Plan a list", mode: "plan" });
+    expect(submit.statusCode).toBe(201);
+    const { projectId, operationId } = submit.json().data;
+    let calls = 0;
+    const adapter: ModelProviderAdapter = {
+        async *streamChat(_endpoint, _request, signal) {
+            calls += 1;
+            yield { type: "text_delta", text: "Working" };
+            await new Promise<void>((_resolve, reject) => {
+                if (!signal) return reject(new Error("Model stream did not receive a Run signal"));
+                if (signal.aborted) return reject(signal.reason);
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+        },
+    };
+    const db = fx.dbClient.db;
+    await executeAgentOperation(
+        {
+            db,
+            env: { ...fx.env, AB_DEFAULT_RUN_MAX_DURATION_SECONDS: 1 },
+            logger: fx.app.log,
+            sandboxProvider: new InMemorySandboxProvider(),
+            modelGateway: new ModelGateway(buildDefaultModelProfile(fx.env), adapter),
+        },
+        { projectPublicId: projectId, operationPublicId: operationId },
+    );
+    const [operation] = await db
+        .select()
+        .from(projectOperations)
+        .where(eq(projectOperations.publicId, operationId));
+    expect(calls).toBe(1);
+    expect(operation).toMatchObject({
+        status: "failed",
+        errorCode: "BUDGET_EXCEEDED",
+        workerId: null,
+    });
+    expect(currentRunBudget(operation?.budgetSnapshot)).toMatchObject({ duration_limit_ms: 1000 });
+    try {
+        const modelCalls = await db
+            .select()
+            .from(modelRequests)
+            .where(eq(modelRequests.operationId, operation!.id));
+        const reserves = await db
+            .select()
+            .from(usageReservations)
+            .where(eq(usageReservations.operationId, operation!.id));
+        expect(modelCalls).toEqual([
+            expect.objectContaining({ status: "timeout", usageSource: "unknown" }),
+        ]);
+        expect(reserves).toEqual([expect.objectContaining({ status: "pending_reconciliation" })]);
+    } finally {
+        await db
+            .delete(operationUsageSummaries)
+            .where(eq(operationUsageSummaries.operationId, operation!.id));
+    }
+});
+
+it("accumulates active time across fenced claims without charging queued or expired lease gaps", async () => {
+    const env = await setupClaimedOperation("plan", "clock-old", "Plan a list");
+    const { db, op } = env;
+    try {
+        const now = Date.now();
+        const budget = newRunBudget(fx.env, "plan");
+        await db
+            .update(projectOperations)
+            .set({
+                status: "preparing",
+                workerId: "clock-old",
+                workerLeaseExpiresAt: new Date(now - 10_000),
+                budgetSnapshot: { ...budget, elapsed_ms: 500, active_since_ms: now - 12_000 },
+            })
+            .where(eq(projectOperations.id, op));
+
+        expect(await claimOperationWorker(db, op, "clock-new", budget)).toBe(true);
+        await releaseOperationWorker(db, op, "clock-old");
+        const [claimed] = await db
+            .select()
+            .from(projectOperations)
+            .where(eq(projectOperations.id, op));
+        expect(claimed?.workerId).toBe("clock-new");
+        expect(currentRunBudget(claimed?.budgetSnapshot)).toMatchObject({ elapsed_ms: 2500 });
+
+        await releaseOperationWorker(db, op, "clock-new");
+        const [released] = await db
+            .select()
+            .from(projectOperations)
+            .where(eq(projectOperations.id, op));
+        const closed = currentRunBudget(released?.budgetSnapshot);
+        expect(closed?.active_since_ms).toBeUndefined();
+        expect(closed?.elapsed_ms).toBeGreaterThanOrEqual(2500);
+
+        expect(
+            await claimOperationWorker(db, op, "clock-resume", { ...budget, max_cost: 99 }),
+        ).toBe(true);
+        const [resumed] = await db
+            .select()
+            .from(projectOperations)
+            .where(eq(projectOperations.id, op));
+        expect(currentRunBudget(resumed?.budgetSnapshot)).toMatchObject({
+            elapsed_ms: closed?.elapsed_ms,
+            max_cost: budget.max_cost,
+        });
+    } finally {
+        await env.cleanup();
+    }
+});
+
+it("uses exact reservation comparisons and independent time and cost gates", async () => {
+    const env = await setupClaimedOperation("plan", "budget-v2", "Plan a list");
+    const { db, ctx, op } = env;
+    try {
+        const profile = buildDefaultModelProfile(fx.env);
+        const endpoint = {
+            ...profile.endpoints[profile.routing.planning]!,
+            pricingPerMillion: {
+                currency: "USD",
+                inputPerMillionUsd: 1_000_000,
+                outputPerMillionUsd: 0,
+                cacheReadPerMillionUsd: 0,
+            },
+        };
+        const budget = { ...newRunBudget(fx.env, "plan"), max_cost: 1 };
+        await db
+            .update(projectOperations)
+            .set({ budgetSnapshot: budget })
+            .where(eq(projectOperations.id, op));
+        const attempt = trackModelAttempt({
+            db,
+            ctx,
+            purpose: "planning",
+            requestCeilings: { plan: 1, build: 1 },
+        });
+        await attempt(endpoint, { estimatedTokens: 1, outputReserve: 0 });
+        await expect(
+            attempt(endpoint, { estimatedTokens: 1, outputReserve: 0 }),
+        ).rejects.toMatchObject({ details: { reason: "RUN_COST_LIMIT", requests: 1 } });
+        await db
+            .update(projectOperations)
+            .set({
+                budgetSnapshot: { ...budget, elapsed_ms: budget.duration_limit_ms },
+            })
+            .where(eq(projectOperations.id, op));
+        await expect(
+            attempt(endpoint, { estimatedTokens: 0, outputReserve: 0 }),
+        ).rejects.toMatchObject({ details: { reason: "RUN_DURATION_LIMIT" } });
+        const requests = await db
+            .select()
+            .from(modelRequests)
+            .where(eq(modelRequests.operationId, op));
+        expect(requests).toHaveLength(1);
     } finally {
         await env.cleanup();
     }

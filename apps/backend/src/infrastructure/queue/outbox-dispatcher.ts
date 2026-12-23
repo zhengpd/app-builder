@@ -4,6 +4,10 @@ import { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { AppDatabase } from "../db/client.js";
 import { outboxEvents } from "../db/schema/index.js";
+import {
+    OPERATION_CONTROL_CHANNEL,
+    OPERATION_CONTROL_TOPIC,
+} from "../../orchestration/operation-control-channel.js";
 
 export interface OutboxDispatcher {
     dispatchBatch(limit?: number): Promise<number>;
@@ -77,6 +81,8 @@ async function publishOutboxRow(
     if (row.topic === "pubsub:operation-events") {
         const channel = getProjectEventsChannel(String(payload.projectPublicId ?? ""));
         await publisher.publish(channel, JSON.stringify(payload));
+    } else if (row.topic === OPERATION_CONTROL_TOPIC) {
+        await publisher.publish(OPERATION_CONTROL_CHANNEL, JSON.stringify(payload));
     } else if (row.topic.startsWith("queue:")) {
         await getQueue(row.topic).add(row.eventType, payload, { jobId: row.eventId });
     }

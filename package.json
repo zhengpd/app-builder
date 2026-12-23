@@ -14,7 +14,7 @@
         "fmt:check": "vp fmt --check",
         "typecheck": "pnpm -r typecheck",
         "test": "node scripts/test-runner.mjs",
-        "test:e2e": "playwright test",
+        "test:e2e": "node scripts/test-e2e-isolated.mjs",
         "build": "pnpm --filter @app-builder/contracts build && pnpm --filter @app-builder/backend build && pnpm --filter @app-builder/app-web build"
     },
     "devDependencies": {

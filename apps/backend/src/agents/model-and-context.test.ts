@@ -138,6 +138,11 @@ describe("model-gateway", () => {
         expect(unknown.usage_source).toBe("unknown");
         expect(unknown.cost_usd).toBe(0);
         expect(unknown.reasoning_tokens).toBeNull();
+        expect(normalizeModelUsage({}, DEEPSEEK_PRICING).usage_source).toBe("unknown");
+        expect(
+            normalizeModelUsage({ prompt_tokens: 10, completion_tokens: -1 }, DEEPSEEK_PRICING)
+                .usage_source,
+        ).toBe("unknown");
     });
 
     it("retries transient 429 errors with exponential backoff and assembles streaming tool calls", async () => {
@@ -189,6 +194,68 @@ describe("model-gateway", () => {
         expect(result.attempts).toBe(3);
         expect(result.toolCalls).toHaveLength(1);
         expect(result.toolCalls[0]?.parsedArguments).toEqual({ path: "src/index.ts" });
+    });
+
+    it("releases an attempt when the deadline arrives after reservation and before dispatch", async () => {
+        const controller = new AbortController();
+        const deadline = new Error("deadline");
+        let dispatched = false;
+        let settlement: unknown[] | undefined;
+        const adapter = new MockModelProviderAdapter(() => {
+            dispatched = true;
+            return [];
+        });
+        const gateway = new ModelGateway(TEST_PROFILE, adapter);
+        await expect(
+            gateway.complete(
+                {
+                    purpose: "coding",
+                    messages: [{ role: "user", content: [{ type: "text", text: "Build" }] }],
+                    trackAttempt: async () => {
+                        controller.abort(deadline);
+                        return async (...args) => {
+                            settlement = args;
+                        };
+                    },
+                },
+                controller.signal,
+            ),
+        ).rejects.toBe(deadline);
+        expect(dispatched).toBe(false);
+        expect(settlement).toEqual([null, deadline, false]);
+    });
+
+    it("records an interrupted stream and never publishes its partial tool call", async () => {
+        const controller = new AbortController();
+        const deadline = new Error("deadline");
+        let settlement: unknown[] | undefined;
+        const adapter = new MockModelProviderAdapter(async function* () {
+            yield {
+                type: "tool_call_delta",
+                index: 0,
+                id: "partial",
+                name: "fs_write_file",
+                argumentsDelta: "{",
+            };
+            controller.abort(deadline);
+            throw deadline;
+        });
+        const gateway = new ModelGateway(TEST_PROFILE, adapter);
+        await expect(
+            gateway.complete(
+                {
+                    purpose: "coding",
+                    messages: [{ role: "user", content: [{ type: "text", text: "Build" }] }],
+                    trackAttempt:
+                        async () =>
+                        async (...args) => {
+                            settlement = args;
+                        },
+                },
+                controller.signal,
+            ),
+        ).rejects.toBe(deadline);
+        expect(settlement).toEqual([null, deadline, true]);
     });
 
     it("rejects incomplete stream without finish_reason as STREAM_INTERRUPTED", async () => {

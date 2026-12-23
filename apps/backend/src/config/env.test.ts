@@ -69,6 +69,18 @@ describe("backend env loader", () => {
         expect(loadBackendEnv(validProdSecrets).NODE_ENV).toBe("production");
     });
 
+    it("validates active duration and warns through a config error for missing model prices", () => {
+        expect(loadBackendEnv({}).AB_DEFAULT_RUN_MAX_DURATION_SECONDS).toBe(3600);
+        expect(() => loadBackendEnv({ AB_DEFAULT_RUN_MAX_DURATION_SECONDS: "0" })).toThrow();
+        expect(() =>
+            loadBackendEnv({
+                AB_MODEL_ENDPOINTS_JSON: JSON.stringify([
+                    { contextWindowTokens: 64000, maxOutputTokens: 4096 },
+                ]),
+            }),
+        ).toThrow("USD rates");
+    });
+
     it("rejects malformed model JSON configuration", () => {
         expect(() => loadBackendEnv({ AB_MODEL_ENDPOINTS_JSON: "{bad json" })).toThrow();
     });

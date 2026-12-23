@@ -14,6 +14,7 @@ import {
     recoverOrphanedRunningOperations,
 } from "./expired-execution-recovery.js";
 import { startWorkerHeartbeat } from "../infrastructure/diagnostics.js";
+import { startOperationControlListener } from "./operation-control-listener.js";
 import { createBaseServer, type AppServer } from "../api/create-base-server.js";
 import type {
     ConversationSummaryJobPayload,
@@ -330,6 +331,7 @@ export async function startWorkerRuntime(
     const ownerId = `worker-${process.pid}-${nanoid(8)}`;
     const heartbeat = await startWorkerHeartbeat(env.REDIS_URL, ownerId);
     const dispatcher = createOutboxDispatcher(db, env.REDIS_URL, ownerId, logger);
+    const stopControlListener = await startOperationControlListener(env.REDIS_URL, logger);
     const { agentConn, bgConn, agentWorker, bgWorker } = createRuntimeWorkers(options);
 
     const recoveryConn = createBullConnection(env.REDIS_URL, logger);
@@ -384,6 +386,7 @@ export async function startWorkerRuntime(
             }
             await Promise.all([agentWorker.close(), bgWorker.close()]);
             await Promise.all([agentQueue.close(), backgroundQueue.close()]);
+            await stopControlListener();
             await dispatcher.close();
             await heartbeat.close();
             await Promise.all([agentConn.quit(), bgConn.quit(), recoveryConn.quit()]);

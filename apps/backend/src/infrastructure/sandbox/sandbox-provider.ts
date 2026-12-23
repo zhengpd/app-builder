@@ -54,12 +54,12 @@ export interface SandboxInstance {
 }
 
 export interface SandboxExecOptions {
+    readonly signal?: AbortSignal;
     readonly cwd?: string;
     readonly env?: Readonly<Record<string, string>>;
     readonly timeoutMs?: number;
     readonly background?: boolean;
 }
-
 export interface SandboxFileEntry {
     readonly path: string;
     readonly content: string;
@@ -237,9 +237,8 @@ export class LocalDockerSandboxProvider implements SandboxProvider {
         }
         args.push(instanceId, ...command);
         try {
-            const { stdout, stderr } = await execFileAsync(this.dockerBin, args, {
-                timeout: options?.timeoutMs ?? 30_000,
-            });
+            const execOptions = { timeout: options?.timeoutMs ?? 30_000, signal: options?.signal };
+            const { stdout, stderr } = await execFileAsync(this.dockerBin, args, execOptions);
             return { exitCode: 0, stdout, stderr, durationMs: Date.now() - startedAt };
         } catch (error) {
             const err = error as { code?: number | string; stdout?: string; stderr?: string };
@@ -353,9 +352,11 @@ export class OpenSandboxProvider implements SandboxProvider {
         command: readonly string[],
         options?: SandboxExecOptions,
     ): Promise<SandboxExecResult> {
+        const { signal, ...remoteOptions } = options ?? {};
         return this.requestJson<SandboxExecResult>(`/v1/sandboxes/${instanceId}/exec`, {
             method: "POST",
-            body: JSON.stringify({ command, ...options }),
+            signal,
+            body: JSON.stringify({ command, ...remoteOptions }),
         });
     }
 

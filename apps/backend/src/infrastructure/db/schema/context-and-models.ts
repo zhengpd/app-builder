@@ -310,6 +310,7 @@ export const usageReservations = pgTable(
         index("idx_usage_reservations_open")
             .on(t.operationId, t.status)
             .where(sql`${t.status} IN ('reserved', 'pending_reconciliation')`),
+        index("idx_usage_reservations_model_request").on(t.modelRequestId),
     ],
 );
 

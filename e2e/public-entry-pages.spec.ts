@@ -137,6 +137,7 @@ test("an owner can explicitly rotate an existing recovery code", async ({ page }
         });
     });
     await page.goto("/");
+    await page.getByRole("button", { name: "Anonymous Space" }).click();
     await page.getByRole("button", { name: "Save a recovery code" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("invalidates the previous code");

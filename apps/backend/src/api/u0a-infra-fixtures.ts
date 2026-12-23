@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { nanoid } from "nanoid";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import { afterAll, beforeAll } from "vite-plus/test";
 import { loadBackendEnv, type BackendEnv } from "../config/env.js";
 import { createLogger } from "../infrastructure/logger.js";
@@ -10,15 +10,19 @@ import { createLocalObjectStore } from "../infrastructure/storage/local-object-s
 import {
     acceptanceCriteria,
     acceptanceSetItems,
+    applicationEnvironments,
+    applicationMigrations,
     acceptanceSets,
     deliveryCandidates,
     messageAssets,
     messages,
+    operationUsageSummaries,
     projectBuilds,
     projectOperations,
     projectRepositories,
     projectVersions,
     projects,
+    sandboxes,
     sessions,
     users,
     verificationResults,
@@ -256,6 +260,21 @@ export async function seedQualityChain(
     return candidate!;
 }
 
+async function cleanupSandboxRecords(projectIds: bigint[]) {
+    const envs = await fx.dbClient.db
+        .select({ id: applicationEnvironments.id })
+        .from(applicationEnvironments)
+        .where(inArray(applicationEnvironments.projectId, projectIds));
+    const envIds = envs.map((row) => row.id);
+    await fx.dbClient.db
+        .delete(applicationMigrations)
+        .where(inArray(applicationMigrations.projectId, projectIds));
+    const scope = envIds.length
+        ? or(inArray(sandboxes.projectId, projectIds), inArray(sandboxes.environmentId, envIds))
+        : inArray(sandboxes.projectId, projectIds);
+    await fx.dbClient.db.delete(sandboxes).where(scope);
+}
+
 async function cleanupWorkspaceProjects(wsId: bigint) {
     const wsProjects = await fx.dbClient.db
         .select({ id: projects.id })
@@ -263,6 +282,18 @@ async function cleanupWorkspaceProjects(wsId: bigint) {
         .where(eq(projects.workspaceId, wsId));
     const projectIds = wsProjects.map((p) => p.id);
     if (projectIds.length > 0) {
+        await cleanupSandboxRecords(projectIds);
+        await fx.dbClient.db
+            .update(projectVersions)
+            .set({ acceptanceSetId: null })
+            .where(inArray(projectVersions.projectId, projectIds));
+        await fx.dbClient.db
+            .update(deliveryCandidates)
+            .set({ acceptanceSetId: null, latestVerificationRunId: null })
+            .where(inArray(deliveryCandidates.projectId, projectIds));
+        await fx.dbClient.db
+            .delete(operationUsageSummaries)
+            .where(inArray(operationUsageSummaries.projectId, projectIds));
         await fx.dbClient.db
             .delete(verificationResults)
             .where(

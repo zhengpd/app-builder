@@ -16,6 +16,23 @@ function isValidJson(raw: string): boolean {
 const jsonStringSchema = (fallback: string) =>
     z.string().default(fallback).refine(isValidJson, "Must be valid JSON");
 
+const price = z.number().finite().nonnegative();
+const modelBudgetSettings = z.array(
+    z
+        .object({
+            contextWindowTokens: z.number().int().positive().safe(),
+            maxOutputTokens: z.number().int().positive().safe(),
+            pricingPerMillion: z.object({
+                currency: z.literal("USD"),
+                inputPerMillionUsd: price,
+                cacheReadPerMillionUsd: price,
+                cacheWritePerMillionUsd: price.optional(),
+                outputPerMillionUsd: price,
+            }),
+        })
+        .refine((endpoint) => endpoint.maxOutputTokens < endpoint.contextWindowTokens),
+);
+
 const backendEnvSchema = z.object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     AB_APP_ORIGIN: z.string().url().default("http://localhost:5173"),
@@ -44,7 +61,13 @@ const backendEnvSchema = z.object({
         .min(32)
         .default("dev-only-preview-cookie-secret-change-32b"),
     DEEPSEEK_API_KEY: z.string().default(""),
-    AB_MODEL_ENDPOINTS_JSON: jsonStringSchema("[]"),
+    AB_MODEL_ENDPOINTS_JSON: z
+        .string()
+        .default("[]")
+        .refine((raw) => {
+            if (!isValidJson(raw)) return false;
+            return modelBudgetSettings.safeParse(JSON.parse(raw)).success;
+        }, "Model endpoints require a valid context window, output limit and USD rates per million tokens"),
     AB_MODEL_ROUTING_JSON: jsonStringSchema("{}"),
     AB_SANDBOX_PROVIDER: z.enum(["opensandbox", "local-docker"]).default("local-docker"),
     AB_OPENSANDBOX_URL: z.string().url().default("http://127.0.0.1:8080"),
@@ -53,7 +76,8 @@ const backendEnvSchema = z.object({
     AB_RATE_LIMIT_SUBMIT_PER_MIN: z.coerce.number().int().min(1).default(10),
     AB_RATE_LIMIT_IP_PER_HOUR: z.coerce.number().int().min(1).default(60),
     AB_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).default(4),
-    AB_DEFAULT_RUN_MAX_COST_USD: z.coerce.number().positive().default(2.0),
+    AB_DEFAULT_RUN_MAX_COST_USD: z.coerce.number().finite().positive().default(2.0),
+    AB_DEFAULT_RUN_MAX_DURATION_SECONDS: z.coerce.number().int().min(1).max(86_400).default(3600),
     AB_MAX_REPAIR_ROUNDS: z.coerce.number().int().min(1).max(10).default(3),
     AB_PLAN_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(8),
     AB_BUILD_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(30),

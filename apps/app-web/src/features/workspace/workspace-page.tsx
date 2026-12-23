@@ -21,7 +21,7 @@ import { queryKeys } from "../../lib/query-keys.js";
 import { useOperation } from "./chat/chat-data.js";
 import { isTerminal } from "./chat/chat-operation.js";
 import { ChatWorkspacePanel } from "./chat/chat-workspace-panel.js";
-import { codeTreeCandidateId } from "./right-pane/version-queries.js";
+import { codeTreeCandidateId, type VersionRef } from "./right-pane/version-queries.js";
 import { WorkspaceRightPane, type RightTab } from "./right-pane/workspace-right-pane.js";
 import { WorkspaceTopBar } from "./top-bar/workspace-top-bar.js";
 import type { VisualEditLocator, WorkspaceState } from "./types/workspace-model.js";
@@ -156,7 +156,12 @@ function LiveWorkspaceRightColumn({
     setRightTab,
     mobilePane,
     setMobilePane,
-}: WorkspacePanelsProps) {
+    qualityTarget,
+    setQualityTarget,
+}: WorkspacePanelsProps & {
+    qualityTarget: VersionRef | null;
+    setQualityTarget: (target: VersionRef | null) => void;
+}) {
     const operation = useOperation(snapshot.id, snapshot.activeOperationId ?? "");
     const { stale, clearStale } = usePreviewStaleFlag(snapshot.currentVersionId, viewedVersionId);
     const operationActive = Boolean(operation.data && !isTerminal(operation.data.status));
@@ -172,12 +177,16 @@ function LiveWorkspaceRightColumn({
                 currentVersionId={snapshot.currentVersionId}
                 currentVersionNumber={snapshot.currentVersionNumber}
                 candidateId={codeTreeCandidateId(operation.data)}
+                qualityTarget={qualityTarget}
                 operationId={snapshot.activeOperationId}
                 operationActive={operationActive}
                 operationPhase={operation.data?.phase}
                 appAdminRequired={snapshot.appAdmin.authEnabled && !snapshot.appAdmin.hasAdmin}
                 viewedVersionId={viewedVersionId}
-                onViewVersion={setViewedVersionId}
+                onViewVersion={(next) => {
+                    setQualityTarget(null);
+                    setViewedVersionId(next);
+                }}
                 onSelectLocator={(next) => {
                     setLocator(next);
                     setMobilePane("chat");
@@ -193,6 +202,8 @@ function LiveWorkspaceRightColumn({
 
 function LiveWorkspacePanels(props: WorkspacePanelsProps) {
     const { snapshot, viewedVersionId, setViewedVersionId, locator, setLocator } = props;
+    const [qualityTarget, setQualityTarget] = useState<VersionRef | null>(null);
+    useEffect(() => setQualityTarget(null), [snapshot.activeOperationId]);
     const chatStyle = { "--chat-width": `${props.chatWidth}px` } as CSSProperties;
     return (
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -209,7 +220,10 @@ function LiveWorkspacePanels(props: WorkspacePanelsProps) {
                     viewingVersionId={viewedVersionId}
                     visualEditLocator={locator}
                     onClearLocator={() => setLocator(null)}
-                    onBackToLatest={() => setViewedVersionId(null)}
+                    onBackToLatest={() => {
+                        setQualityTarget(null);
+                        setViewedVersionId(null);
+                    }}
                     onOpenPreview={() => {
                         props.setRightTab("preview");
                         props.setMobilePane("preview");
@@ -218,7 +232,13 @@ function LiveWorkspacePanels(props: WorkspacePanelsProps) {
                         props.setRightTab("changes");
                         props.setMobilePane("preview");
                     }}
-                    onOpenQuality={() => {
+                    onOpenQuality={(target) => {
+                        setQualityTarget(
+                            target?.candidateId
+                                ? { kind: "candidate", id: target.candidateId }
+                                : null,
+                        );
+                        if (target?.candidateId) setViewedVersionId(null);
                         props.setRightTab("quality");
                         props.setMobilePane("preview");
                     }}
@@ -229,7 +249,11 @@ function LiveWorkspacePanels(props: WorkspacePanelsProps) {
                 />
             </div>
             <SplitHandle width={props.chatWidth} onResize={props.setChatWidth} />
-            <LiveWorkspaceRightColumn {...props} />
+            <LiveWorkspaceRightColumn
+                {...props}
+                qualityTarget={qualityTarget}
+                setQualityTarget={setQualityTarget}
+            />
         </div>
     );
 }

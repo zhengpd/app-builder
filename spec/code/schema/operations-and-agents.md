@@ -151,7 +151,7 @@
 ### 41. `usage_reservations`
 
 - 列：`id bigint PK`、`project_id bigint NOT NULL FK projects(id) ON DELETE CASCADE`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`execution_id bigint FK agent_executions(id) ON DELETE SET NULL`、`model_request_id bigint FK model_requests(id) ON DELETE SET NULL`、`reserved_tokens bigint NOT NULL CHECK (reserved_tokens >= 0)`、`reserved_cost numeric(18, 8) NOT NULL CHECK (reserved_cost >= 0)`、`cost_currency text NOT NULL DEFAULT 'USD'`、`status text NOT NULL DEFAULT 'reserved'`（`reserved`、`settled`、`released`、`pending_reconciliation`）、`settled_cost numeric(18, 8)`、`expires_at timestamptz NOT NULL`。
-- 索引：`INDEX (operation_id, status) WHERE status IN ('reserved', 'pending_reconciliation')`。
+- 索引：`INDEX (operation_id, status) WHERE status IN ('reserved', 'pending_reconciliation')`、`INDEX (model_request_id)`（覆盖预算准入与用量查询的 join）。
 
 ### 42. `operation_usage_summaries`
 

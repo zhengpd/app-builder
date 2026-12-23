@@ -151,12 +151,18 @@ export class OpenSandboxSdkProvider implements SandboxProvider {
         const startedAt = Date.now();
         const sbx = await this.connectSandbox(instanceId);
         const cmdStr = formatShellCommand(command);
-        const execution = await sbx.commands.run(cmdStr, {
-            workingDirectory: options?.cwd,
-            envs: options?.env ? { ...options.env } : undefined,
-            timeoutSeconds: options?.timeoutMs ? Math.ceil(options.timeoutMs / 1000) : 120,
-            background: options?.background,
-        });
+        options?.signal?.throwIfAborted();
+        const execution = await sbx.commands.run(
+            cmdStr,
+            {
+                workingDirectory: options?.cwd,
+                envs: options?.env ? { ...options.env } : undefined,
+                timeoutSeconds: options?.timeoutMs ? Math.ceil(options.timeoutMs / 1000) : 120,
+                background: options?.background,
+            },
+            undefined,
+            options?.signal,
+        );
         const stdout = execution.logs.stdout.map((m) => m.text).join("");
         const stderr = execution.logs.stderr.map((m) => m.text).join("");
         const exitCode = execution.error ? 1 : 0;

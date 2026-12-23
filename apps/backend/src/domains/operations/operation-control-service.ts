@@ -25,6 +25,8 @@ import { AppError } from "../errors.js";
 import { canTransitionOperation, isTerminalOperationStatus } from "./state-machine.js";
 import { publicVersionId } from "./operation-detail-service.js";
 import { appendOperationEvent } from "./operation-service.js";
+import { closeRunClock } from "../../orchestration/run-budget.js";
+import { OPERATION_CONTROL_TOPIC } from "../../orchestration/operation-control-channel.js";
 
 export interface ControlOperationInput {
     workspaceId: bigint;
@@ -191,6 +193,9 @@ async function updateOperationControl(
             status,
             ...(status === "cancelling" ? { cancellationRequestedAt: now } : {}),
             ...(status === "cancelled" ? { finishedAt: now } : {}),
+            ...(status === "pausing" || status === "cancelling" || status === "cancelled"
+                ? { budgetSnapshot: closeRunClock(now) }
+                : {}),
             updatedAt: now,
         })
         .where(eq(projectOperations.id, op.id));
@@ -203,6 +208,16 @@ async function updateOperationControl(
         visibility: "user",
         payload: { operationId: op.publicId, kind: op.kind, status, phase: op.phase },
     });
+    if (status === "pausing" || status === "cancelling") {
+        await tx.insert(outboxEvents).values({
+            eventId: nanoid(24),
+            aggregateType: "project_operation",
+            aggregateId: op.id,
+            topic: OPERATION_CONTROL_TOPIC,
+            eventType: "operation.control_requested",
+            payload: { operationPublicId: op.publicId, status },
+        });
+    }
     if (status === "preparing") {
         await enqueueOperationExecution(tx, project, op);
     }

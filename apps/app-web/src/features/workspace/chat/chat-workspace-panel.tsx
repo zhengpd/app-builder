@@ -31,7 +31,7 @@ interface ChatWorkspacePanelProps {
     onBackToLatest?: () => void;
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
-    onOpenQuality?: () => void;
+    onOpenQuality?: (target?: { candidateId?: string | null }) => void;
     onOpenVersions?: () => void;
 }
 

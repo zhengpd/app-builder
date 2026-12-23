@@ -94,6 +94,37 @@ export const TEMPLATE_VITE_CONFIG_SOURCE = `import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import ts from "typescript";
+
+const sourceAttribute = "data-ab-source";
+const bridgeUrl = "/__ab/visual-edit-bridge.js";
+
+function instrumentJsx(code: string, id: string, relativePath: string): string {
+    const source = ts.createSourceFile(id, code, ts.ScriptTarget.Latest, true);
+    const insertions: { position: number; value: string }[] = [];
+    function visit(node: ts.Node): void {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+            const alreadyMarked = node.attributes.properties.some(
+                (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === sourceAttribute,
+            );
+            if (!alreadyMarked) {
+                const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+                const location = relativePath + ":" + (line + 1) + ":" + (character + 1);
+                insertions.push({
+                    position: node.attributes.end,
+                    value: " " + sourceAttribute + "={" + JSON.stringify(location) + "}",
+                });
+            }
+        }
+        ts.forEachChild(node, visit);
+    }
+    visit(source);
+    insertions.sort((left, right) => right.position - left.position);
+    for (const { position, value } of insertions) {
+        code = code.slice(0, position) + value + code.slice(position);
+    }
+    return code;
+}
 
 function visualEditInstrumentPlugin(): Plugin {
     return {
@@ -104,24 +135,12 @@ function visualEditInstrumentPlugin(): Plugin {
                 return null;
             }
             const rel = path.relative(process.cwd(), id).replaceAll("\\\\", "/");
-            const lines = code.split("\\n");
-            const instrumented = lines.map((line, index) => {
-                const match = /<([A-Za-z][A-Za-z0-9._-]*)(\\s|>)/.exec(line);
-                if (!match || line.includes("data-ab-source=")) {
-                    return line;
-                }
-                const col = match.index + 1;
-                return line.replace(
-                    match[0],
-                    \`<\${match[1]} data-ab-source="\${rel}:\${index + 1}:\${col}"\${match[2]}\`,
-                );
-            });
-            return instrumented.join("\\n");
+            return instrumentJsx(code, id, rel);
         },
         transformIndexHtml(html) {
             return html.replace(
                 "</body>",
-                '    <script src="/__ab/visual-edit-bridge.js" defer></script>\\n</body>',
+                '    <script src="' + bridgeUrl + '" defer></script>\\n</body>',
             );
         },
     };

@@ -1,7 +1,9 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
+import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import { AppError } from "../domains/errors.js";
 import {
     agentToolCalls,
     operationCheckpoints,
@@ -10,7 +12,7 @@ import {
 import {
     commitFilesToRef,
     deleteRefIfMatches,
-    exportCleanProject,
+    readProjectTree,
     initBareRepo,
 } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
@@ -60,7 +62,13 @@ export async function saveWorkspaceCheckpoint(
         message: "Save operation workspace",
     });
     try {
-        const retired = await publishWorkspaceCheckpoint(deps.db, ctx, operation, saved, executionId);
+        const retired = await publishWorkspaceCheckpoint(
+            deps.db,
+            ctx,
+            operation,
+            saved,
+            executionId,
+        );
         for (const item of retired) {
             if (item.ref?.startsWith(referencePrefix(ctx)) && item.oid) {
                 await deleteRefIfMatches(repoDir, item.ref, item.oid).catch(() => {});
@@ -134,6 +142,30 @@ async function publishWorkspaceCheckpoint(
     });
 }
 
+export async function closeInterruptedToolsBeforeCheckpoint(
+    db: DatabaseExecutor,
+    operationId: bigint,
+): Promise<void> {
+    await db
+        .update(agentToolCalls)
+        .set({
+            status: "failed",
+            errorCode: "EXECUTION_INTERRUPTED",
+            resultSummary: {
+                ok: false,
+                summary:
+                    "Tool aborted by pause; outcome unconfirmed and closed without automatic replay.",
+            },
+            updatedAt: new Date(),
+        })
+        .where(
+            and(
+                eq(agentToolCalls.operationId, operationId),
+                inArray(agentToolCalls.status, ["running", "unknown"]),
+            ),
+        );
+}
+
 export async function loadWorkspaceCheckpoint(
     deps: WorkspaceCheckpointDeps,
     ctx: LoadedOpContext,
@@ -151,6 +183,29 @@ export async function loadWorkspaceCheckpoint(
         )
         .orderBy(desc(operationCheckpoints.createdAt), desc(operationCheckpoints.id))
         .limit(1);
+    const [lastWrite] = await deps.db
+        .select({ updatedAt: agentToolCalls.updatedAt })
+        .from(agentToolCalls)
+        .where(
+            and(
+                eq(agentToolCalls.operationId, ctx.operation.id),
+                eq(agentToolCalls.sideEffectLevel, "sandbox_write"),
+                inArray(agentToolCalls.status, ["succeeded", "failed", "unknown"]),
+            ),
+        )
+        .orderBy(desc(agentToolCalls.updatedAt))
+        .limit(1);
+    if (
+        lastWrite &&
+        (!checkpoint || checkpoint.createdAt.getTime() < lastWrite.updatedAt.getTime())
+    ) {
+        throw new AppError({
+            statusCode: 409,
+            code: "PROJECT_WRITE_LOCKED",
+            message:
+                "Workspace checkpoint does not cover the latest sandbox writes; refusing stale replay.",
+        });
+    }
     if (!checkpoint) return null;
     if (
         checkpoint.baseVersionId !== ctx.operation.baseVersionId ||
@@ -162,27 +217,45 @@ export async function loadWorkspaceCheckpoint(
         throw new Error("The workspace checkpoint does not match the operation.");
     }
     const repoDir = resolveRepoDir(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey);
-    const exported = await exportCleanProject({ repoDir, ref: checkpoint.tempCommitOid });
-    return { checkpointId: checkpoint.id, files: Object.entries(exported.files).map(([path, content]) => ({ path, content })) };
+    const tree = await readProjectTree(repoDir, checkpoint.tempCommitOid);
+    return {
+        checkpointId: checkpoint.id,
+        files: Object.entries(tree.files).map(([path, content]) => ({ path, content })),
+    };
 }
 
 export async function releaseFinishedWorkspaceCheckpoints(
-    deps: WorkspaceCheckpointDeps, ctx: LoadedOpContext,
+    deps: WorkspaceCheckpointDeps,
+    ctx: LoadedOpContext,
 ): Promise<void> {
-    const [op] = await deps.db.select({ finishedAt: projectOperations.finishedAt })
-        .from(projectOperations).where(eq(projectOperations.id, ctx.operation.id));
+    const [op] = await deps.db
+        .select({ finishedAt: projectOperations.finishedAt })
+        .from(projectOperations)
+        .where(eq(projectOperations.id, ctx.operation.id));
     if (!op?.finishedAt) return;
-    const refs = await deps.db.select({
-        id: operationCheckpoints.id, ref: operationCheckpoints.tempGitRef, oid: operationCheckpoints.tempCommitOid,
-    }).from(operationCheckpoints).where(and(eq(operationCheckpoints.operationId, ctx.operation.id),
-        eq(operationCheckpoints.kind, KIND), eq(operationCheckpoints.isActive, true)));
+    const refs = await deps.db
+        .select({
+            id: operationCheckpoints.id,
+            ref: operationCheckpoints.tempGitRef,
+            oid: operationCheckpoints.tempCommitOid,
+        })
+        .from(operationCheckpoints)
+        .where(
+            and(
+                eq(operationCheckpoints.operationId, ctx.operation.id),
+                eq(operationCheckpoints.kind, KIND),
+                eq(operationCheckpoints.isActive, true),
+            ),
+        );
     const repoDir = resolveRepoDir(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey);
     for (const item of refs) {
         if (!item.ref?.startsWith(referencePrefix(ctx)) || !item.oid) {
             throw new Error("Invalid persisted workspace checkpoint reference.");
         }
         await deleteRefIfMatches(repoDir, item.ref, item.oid);
-        await deps.db.update(operationCheckpoints).set({ isActive: false, releasedAt: new Date() })
+        await deps.db
+            .update(operationCheckpoints)
+            .set({ isActive: false, releasedAt: new Date() })
             .where(eq(operationCheckpoints.id, item.id));
     }
 }

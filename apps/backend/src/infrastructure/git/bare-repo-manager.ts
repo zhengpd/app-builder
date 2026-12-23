@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import ts from "typescript";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,8 +24,8 @@ const GIT_BIN = resolveGitBinary();
 
 const SQLITE_FILE_RE = /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3|db-wal|db-shm|db-journal)$/i;
 const ENV_SECRET_RE = /(?:^|\/)\.env(?:\.[^/]+)?$/i;
-const INSTRUMENTABLE_EXT_RE = /\.(?:tsx|jsx|ts|js|html|htm)$/i;
-const DATA_AB_SOURCE_ATTR_RE = /\s+data-ab-source=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g;
+const CODE_EXT_RE = /\.(?:tsx|jsx|ts|js|mts|cts|mjs|cjs)$/i;
+const HTML_EXT_RE = /\.html?$/i;
 const VISUAL_EDIT_BRIDGE_SCRIPT_RE =
     /\s*<script[^>]*src=["']\/__ab\/visual-edit-bridge\.js["'][^>]*><\/script>\r?\n?/gi;
 
@@ -100,11 +101,30 @@ export function isExcludedProjectPath(rawPath: string): boolean {
     return false;
 }
 
-export function stripPreviewInstrumentation(filePath: string, content: string): string {
-    if (!INSTRUMENTABLE_EXT_RE.test(filePath)) {
-        return content;
+function stripJsxSourceAttributes(content: string, filePath: string): string {
+    const scriptKind = /\.(?:tsx|jsx)$/.test(filePath) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const source = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, scriptKind);
+    const ranges: Array<{ start: number; end: number }> = [];
+    const visit = (node: ts.Node): void => {
+        if (ts.isJsxAttribute(node) && node.name.getText(source) === "data-ab-source") {
+            let start = node.getStart(source);
+            while (start > 0 && (content[start - 1] === " " || content[start - 1] === "\t"))
+                start -= 1;
+            ranges.push({ start, end: node.getEnd() });
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(source);
+    for (const range of ranges.reverse()) {
+        content = content.slice(0, range.start) + content.slice(range.end);
     }
-    return content.replace(DATA_AB_SOURCE_ATTR_RE, "").replace(VISUAL_EDIT_BRIDGE_SCRIPT_RE, "");
+    return content;
+}
+
+export function stripPreviewInstrumentation(filePath: string, content: string): string {
+    if (HTML_EXT_RE.test(filePath)) return content.replace(VISUAL_EDIT_BRIDGE_SCRIPT_RE, "");
+    if (CODE_EXT_RE.test(filePath)) return stripJsxSourceAttributes(content, filePath);
+    return content;
 }
 
 function buildIsolatedGitEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -227,26 +247,35 @@ export async function readFileContent(
     return runGit(repoDir, ["show", `${ref}:${relPath}`]);
 }
 
-export async function exportCleanProject(
-    options: ExportCleanProjectOptions,
-): Promise<ExportCleanProjectResult> {
-    const ref = options.ref ?? "refs/heads/main";
-    const paths = await listTree(options.repoDir, ref);
+export async function readProjectTree(
+    repoDir: string,
+    ref: string,
+): Promise<{ files: Record<string, string>; excludedPaths: string[] }> {
+    const paths = await listTree(repoDir, ref);
     const files: Record<string, string> = {};
-    const exportedPaths: string[] = [];
     const excludedPaths: string[] = [];
-    const strippedPaths: string[] = [];
-
     for (const relPath of paths) {
         if (isExcludedProjectPath(relPath)) {
             excludedPaths.push(relPath);
             continue;
         }
-        const raw = await readFileContent(options.repoDir, ref, relPath);
+        files[relPath] = await readFileContent(repoDir, ref, relPath);
+    }
+    return { files, excludedPaths };
+}
+
+export async function exportCleanProject(
+    options: ExportCleanProjectOptions,
+): Promise<ExportCleanProjectResult> {
+    const ref = options.ref ?? "refs/heads/main";
+    const tree = await readProjectTree(options.repoDir, ref);
+    const files: Record<string, string> = {};
+    const exportedPaths: string[] = [];
+    const strippedPaths: string[] = [];
+    for (const relPath of Object.keys(tree.files)) {
+        const raw = tree.files[relPath]!;
         const cleaned = stripPreviewInstrumentation(relPath, raw);
-        if (cleaned !== raw) {
-            strippedPaths.push(relPath);
-        }
+        if (cleaned !== raw) strippedPaths.push(relPath);
         files[relPath] = cleaned;
         exportedPaths.push(relPath);
         if (options.targetDir) {
@@ -255,8 +284,12 @@ export async function exportCleanProject(
             await writeFile(outputPath, cleaned, "utf8");
         }
     }
-
-    return { files, exportedPaths, excludedPaths, strippedPaths };
+    return {
+        files,
+        exportedPaths,
+        excludedPaths: tree.excludedPaths,
+        strippedPaths,
+    };
 }
 
 export interface TreeEntryWithSize {

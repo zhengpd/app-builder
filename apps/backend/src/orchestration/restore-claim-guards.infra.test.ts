@@ -159,6 +159,21 @@ it("guards commitDeliveryCandidate by expectedWorkerId and persists restoredFrom
         await expect(
             commitDeliveryCandidate(db, { ...commitInput, expectedWorkerId: "wrong-worker" }),
         ).rejects.toMatchObject({ code: "PROJECT_WRITE_LOCKED" });
+        const controller = new AbortController();
+        const timeout = new Error("Run deadline reached");
+        controller.abort(timeout);
+        await expect(
+            commitDeliveryCandidate(db, {
+                ...commitInput,
+                expectedWorkerId: workerId,
+                signal: controller.signal,
+            }),
+        ).rejects.toBe(timeout);
+        const [beforeCommit] = await db
+            .select()
+            .from(projectOperations)
+            .where(eq(projectOperations.id, restoreOp.id));
+        expect(beforeCommit?.status).toBe("running");
         const committed = await commitDeliveryCandidate(db, {
             ...commitInput,
             expectedWorkerId: workerId,

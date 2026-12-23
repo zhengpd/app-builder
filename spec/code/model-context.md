@@ -20,13 +20,18 @@
 
 ## 2. 原子预算预留与 DeepSeek 用量归一化
 
-1. **调用前短事务**：估算本次请求最大 token 与费用，校验 `SUM(settled_cost) + SUM(reserved_cost) <= budget_snapshot.max_cost`，插入 `usage_reservations(status = 'reserved')` 与 `model_requests(status = 'in_flight', pricing_snapshot = ...)`。
+1. **调用前短事务**：估算本次请求最大 token 与费用，按固定精度计算 `budget_used = settled_cost + active_reserved_cost + pending_reconciliation_cost`。仅当 `budget_used + next_request_reserved_cost <= budget_snapshot.max_cost` 时准入，原子插入 `usage_reservations(status = 'reserved')` 与 `model_requests(status = 'in_flight', pricing_snapshot = ...)`。新版 Run 在同一门禁检查有效执行时间和内部异常请求累计量，失败时持久化可区分的诊断原因（成本、时间、请求保护）。准入事务在持有 Operation 行锁的同时校验 `worker_id` 与有效租约（`execution_id` 存在时另校验 Execution fence）。
+   - 上下文压缩辅助调用仅对 Run 资源预算原因（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT`）向上终止；单次请求上下文窗口预检超限（`details.reason = "MODEL_CONTEXT_LIMIT"`）与技术任务尝试次数上限（`TASK_ATTEMPT_LIMIT`）不得当作压缩致命预算错误，压缩按原回退返回 `null` 并保留未压缩上下文。
+   - Architect/Designer 辅助 brief 对 `MODEL_CONTEXT_LIMIT` 回退为不附加 brief（不终止 Run），但对三种 Run 资源预算原因及 `TASK_ATTEMPT_LIMIT` 继续上抛。
 2. **事务外调用**：执行真实 DeepSeek HTTP Stream 请求。
 3. **调用后短事务**：
    - 返回真实用量：`model_requests` 置 `succeeded` 与 `usage_source = 'reported'`，`usage_reservations` 置 `settled`，原子累加 `operation_usage_summaries`。
-   - 调用前取消或明确未计费失败：`model_requests` 置 `cancelled`/`failed`，`usage_reservations` 置 `released`。
-   - 断流/超时且计费未知：`model_requests` 置 `timeout` 与 `usage_source = 'unknown'`，`usage_reservations` 置 `pending_reconciliation`，`operation_usage_summaries.has_pending_reconciliation = true`。
-   - Worker 恢复关闭 `in_flight` 请求时，必须在同一事务内完成请求状态迁移、预留转 `pending_reconciliation` 与 `operation_usage_summaries` 累加；只有实际完成 `in_flight` 状态迁移的请求才增加 `request_count` / `failed_request_count`。迟到到达的真实用量可以补记成本与 token 并将对应预留结清，但不得重复增加请求计数；`has_pending_reconciliation` 按是否仍存在未决预留重算。
+   - 调用前取消、明确未发出的请求或可证明连接前失败（如本地缺 API Key、`ENOTFOUND`/`EAI_AGAIN`/`ECONNREFUSED`）：`model_requests` 置 `cancelled`、`error_code = 'REQUEST_NOT_DISPATCHED'`，`usage_reservations` 置 `released`，不计入请求保护计数与 `request_count`。已收到上游 HTTP 响应的非 408 `4xx`（含 `429`）属于已发出请求：预留置 `released`、费用不计入，但请求计入请求保护计数与 `request_count`；无法证明未到达对端的连接复位等含糊网络错误按计费未知处理。
+   - 断流/超时且计费未知：`model_requests` 置 `timeout` 与 `usage_source = 'unknown'`，`usage_reservations` 置 `pending_reconciliation`，`operation_usage_summaries.has_pending_reconciliation = true`。若流解析失败前已收到合法 `usage` chunk，按该已上报真实用量结算（模型调用仍标记未完成失败），不将已知费用挂为未知。
+   - 供应商返回缺失、非非负安全整数或跨字段矛盾的 token 用量（如同时给出的 `hit` 与 `miss` 之和与 `prompt_tokens` 不等、超出 `prompt_tokens`），或出现非零 `cache_write_tokens` 但未配置 `cache_write_per_million_usd`：按 `usage_source = 'unknown'` 归一化，预留保持 `pending_reconciliation`，不得按已确认零费用结算。单边给出 `hit` 或 `miss` 时可推导补集，但必须保证 `cache_read + uncached = total_input`。
+   - 预留结清与幂等以 `usage_reservations.status` 为准（同事务 `FOR UPDATE` 锁定预留行）：`reserved` 或 `pending_reconciliation` 的预留可被真实 `reported` 用量结清为 `settled` 并补记真实成本与 token；已 `settled`/`released` 的预留再次收到 settle 直接幂等返回，不重复累加台账或汇总。从 `pending_reconciliation` 补记不重复增加请求计数，`has_pending_reconciliation` 按是否仍存在未决预留重算。
+   - Worker 退出或 Run 终态收口前，必须清扫该 Operation 仍为 `in_flight` 的残留请求，在同一事务内将其迁移到中断状态并将 `reserved` 预留转 `pending_reconciliation`、累加一次 `request_count`/`failed_request_count`（不依赖 `agent_executions` 仍处于 `running`），使其后续仍可被迟到真实用量结清。
+   - 网关对 settle 的数据库写入做有限次短退避重试（只重试 DB 事务，绝不重发模型 HTTP 请求）；若模型已成功后 settle 仍失败，不得进入 fallback 端点重发该模型请求。
 
 ### DeepSeek 字段映射（防重复累加）
 

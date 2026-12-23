@@ -26,6 +26,7 @@ export const operationErrorCodes = [
     "CONSECUTIVE_TOOL_ERRORS",
     "REPAIR_STALLED",
     "REPAIR_BUDGET_EXHAUSTED",
+    "PLATFORM_INSTRUMENTATION_FAILED",
     "STREAM_INTERRUPTED",
 ] as const;
 

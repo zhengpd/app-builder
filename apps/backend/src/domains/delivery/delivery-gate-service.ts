@@ -22,6 +22,7 @@ import {
 } from "../../infrastructure/db/schema/index.js";
 import { AppError } from "../errors.js";
 import { appendOperationEvent } from "../operations/operation-service.js";
+import { closeRunClock } from "../../orchestration/run-budget.js";
 
 export interface VerificationItemOutcome {
     severity: "blocking" | "warning";
@@ -36,6 +37,7 @@ export interface CommitCandidateInput {
     runtimeManifest: Record<string, unknown>;
     deliveryVisibility: "keep_public" | "make_private";
     expectedExecutionId?: bigint;
+    signal?: AbortSignal;
     expectedWorkerId?: string;
     restoredFromVersionId?: bigint | null;
 }
@@ -232,7 +234,12 @@ async function finalizeCommitSideEffects(
         );
     await tx
         .update(projectOperations)
-        .set({ status: "succeeded", finishedAt: now, updatedAt: now })
+        .set({
+            status: "succeeded",
+            finishedAt: now,
+            updatedAt: now,
+            budgetSnapshot: closeRunClock(now),
+        })
         .where(eq(projectOperations.id, op.id));
     await appendOperationEvent(tx, {
         projectId: project.id,
@@ -246,7 +253,6 @@ async function finalizeCommitSideEffects(
 }
 
 export async function commitDeliveryCandidate(db: AppDatabase, input: CommitCandidateInput) {
-    const now = new Date();
     return db.transaction(async (tx) => {
         const [project] = await tx
             .select()
@@ -258,6 +264,7 @@ export async function commitDeliveryCandidate(db: AppDatabase, input: CommitCand
             .from(projectOperations)
             .where(eq(projectOperations.id, input.operationId))
             .for("update");
+        const now = new Date();
         if (!project || !op || op.status !== "running") {
             throw new AppError({
                 statusCode: 409,
@@ -343,6 +350,7 @@ export async function commitDeliveryCandidate(db: AppDatabase, input: CommitCand
             });
         }
         const cand = await assertCandidateReady(tx, project.id, op.id, input.candidateId);
+        input.signal?.throwIfAborted();
         const { version, nextVersionNumber } = await persistCommittedVersion(
             tx,
             project,

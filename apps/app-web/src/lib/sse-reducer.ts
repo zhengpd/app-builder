@@ -15,6 +15,7 @@ export interface ChatMessage {
     status: string;
     content: string;
     clientMessageId: string | null;
+    metadata?: Record<string, unknown>;
     streaming: boolean;
 }
 
@@ -114,6 +115,9 @@ function reduceMessageEvent(
         status: event.status,
         content: event.content,
         clientMessageId: event.clientMessageId ?? null,
+        ...(event.type === "message.completed" && event.metadata
+            ? { metadata: event.metadata }
+            : {}),
         streaming: false,
     };
     return { ...state, messages: upsertMessage(state.messages, incoming) };

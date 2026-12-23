@@ -47,3 +47,37 @@
 - **其他未落地项**：Token 估算的供应商 usage 闭环校准、`verifiedAgainstRawAt` 定期原始记录校正、生产四段 Prompt 的完全独立分段（当前段 1 与段 2 合入首条 system 消息，动态提示以尾部 user 消息注入以保前缀稳定）、`context-epoch.ts` 等新模块的 500 行拆分重构均未在本轮完成。
 - **恢复边角残余盲区**：Worker 若在**任何 Task 创建之前**（或前序任务均已 succeeded 后的任务间隙）确定性崩溃且未留下未成功 Task，则建 Task 处的 `attempt_count` 尚不会增长；恢复循环兜底仍受 claim 与孤儿扫描约束。HITL 的 pending 交互行仍在状态转换前单独落库：本轮已保证状态转换失败时立即抛 `ExecutionLeaseLost` 中止 Worker（不假报暂停成功、不把 `pausing`/`cancelling` 覆盖为 `waiting_for_user`），但若极端竞态下留下一张孤儿 pending 交互卡，后续恢复重跑可能撞 `uq_interactions_pending_op` 唯一索引而需人工/后续事务合并处理（后续应将交互写入与状态转换并入同一短事务）。`pnpm check` 的行数类规则（单文件 500 行、函数 50 行）在 `context-epoch.ts` 等存量/本轮超限模块上仍未通过，本轮按约定不做大拆分。
 - **全栈与真实环境边界**：本轮未重跑浏览器组件测试、Playwright E2E 与真实 DeepSeek 长上下文质量/成本测试；历史交接中列出的既有 LIVE 项仍需在目标环境复验。
+
+## Run 预算与 Visual Edit 改造验证
+
+- 无网络的 `app-builder/sandbox-base:v1` 容器使用真实 Vite 6.3.5 编译合成 TSX。基线模板将定位属性插入 `useState<LoadState>` 并触发解析错误。新模板在启用定位和独立构建两种模式下均通过，独立构建产物不含定位属性和桥接脚本。旧提交原始配置和经过旧导出清理的配置均能识别为受控模板。
+- 隔离 PostgreSQL 和 Redis 验证了累计有效时间、租约接管、模型流到期后待对账和费用预留门禁。模型网关和沙箱执行有故障注入覆盖。正式版本事务在进入写入前检查取消，已经开始的事务遵守原有原子提交语义。
+- 历史预览端到端（`AB_TEST_HISTORICAL_PREVIEW=1` 跑 `run-budget-live.infra.test.ts`）：基于 `912fc8f` 原始 `vite.config.ts` 与含 `useState<LoadState>` 泛型的 `App.tsx` 构造 V1，预览冷启动返回 200 且页面含 `__ab/visual-edit-bridge.js`，随后增量 Build（Mock 模型）成功交付 V2，历史 Git 提交中的模板配置保持不变，测试数据清理完整通过（脚本退出码 0）。
+- 新增定向预算交付集成测试（`run-budget-limits.infra.test.ts`）：覆盖内部请求保护独立触发 `RUN_REQUEST_SAFETY_LIMIT`、未确认工作在成本/时间/请求上限处拒绝而已完成候选放行、构建纯文本早停续推后调用 `finish_build` 且费用超出上限时以零新增模型调用完成 QA 并交付正式版本（同时覆盖泛型 + SVG 的 QA 构建）、修复中费用耗尽时不再发出修复模型请求、保留首次 QA 失败证据（`errorDetail` 含首次失败摘要、失败 `verificationRuns`）且不创建正式版本。
+- 独立审查后追加修复的源码与边界问题：
+  - 内部 Build 种子、工作副本检查点恢复、预览冷启动与 Restore 新提交此前复用外部导出的正则 `stripPreviewInstrumentation`，会删掉用户字符串字面量里的 `data-ab-source`、截断带嵌套大括号的表达式属性，并删坏 `vite.config.ts` 模板字面量。现新增 `readProjectTree` 供内部路径读取原始过滤后的 Git 内容（仅在写入沙箱时做受控模板兼容），`exportCleanProject` 仅供外部 zip 导出并使用 TypeScript 语法树只删真实 JSX 属性及 HTML 桥接 `<script>` 标签；Restore 新提交保留源版本原始业务文件字节。见 `bare-repo-export.test.ts`。
+  - AST 定位属性插入位置改为 `node.attributes.end`（已有属性和 `{...spread}` 之后），防止外层透传 props 中的 `data-ab-source` 覆盖内层元素坐标（已有转译并执行 JSX 的运行时测试覆盖）。
+  - 受控历史模板兼容从 2 个摘要补齐为全部 4 个已知变体（含/不含 tailwindcss 两代 × 原始/旧导出剥离形态）。含 Visual Edit 特征但未命中已知摘要的配置保持原字节并标记 `unrecognized_legacy`，写入 Build 警告日志、失败摘要及预览构建失败诊断。
+  - 对照构建记录 `controlBuild`（退出码、耗时、日志摘要）到 `verificationRuns.summary.controlBuild`；对照也失败时不误判平台故障。非首轮触发平台故障或修复次数耗尽时，错误摘要前部保留首轮 QA 失败摘要，且总长受 1,000 字符 `errorDetail` 截断保护。
+  - 修复外层 `executeAgentOperation` catch 读取不到运行中止信号的问题：沙箱 SDK 等在截止时抛非 `AppError` 普通异常也会正确归类为 `BUDGET_EXCEEDED` / `RUN_DURATION_LIMIT`（有集成测试覆盖）。
+  - 上下文压缩不再把单次输入窗口预检错误 `MODEL_CONTEXT_LIMIT` 当作 Run 预算耗尽重抛，而是按原回退保留未压缩上下文；真正的 Run 成本/时间/请求门禁异常仍向上传播。
+  - Playwright E2E 原直接使用主开发库与主 Redis，本机常驻 dev Worker 会抢走 E2E 提交的 BullMQ 任务并触发真实 DeepSeek 调用。新增 `scripts/test-e2e-isolated.mjs` 并作为 `pnpm test:e2e` 默认入口：自动启动并销毁一次性临时 PostgreSQL（含迁移）与 Redis，不注入真实 API Key，支持透传 `--workers=1` 等参数。早期直接运行在主库残留的 5 个测试用户与项目已按精确 ID 清理，主库其余历史数据未改动。
+- 中间批次自动化门禁实测：`pnpm typecheck`、`pnpm test`（134/134）、`pnpm test -- --browser`（10/10）、`pnpm build`、`git diff --check`、12 个非 live 隔离集成测试文件串行执行（49/49）、历史预览用例（脚本退出码 0）以及隔离 Playwright E2E（`--workers=1`，6/6）均通过。所有本轮新增独立文件均 ≤500 行且无 lint 行数错误；存量超长文件与 `pnpm check` 历史格式/lint 告警保持既有状态，不做无关重构。
+- 真实模型实测（本地 macOS Docker 沙箱，DeepSeek，模型提示固定为库存与补货面板场景：概览、库存搜索、供应商、补货视图、本地持久化、typed React state 与 SVG 图表）：
+  - 连通性探针：`stop` + `reported` 用量（输入 15、输出 23 token），按平台价格快照估算 `0.00002935` USD，仅证明连通与用量解析。
+  - 180s / 0.25 USD 样本：66 次请求、台账费用 `0.10763` USD，在 `implementing` 阶段于 `180.276s` 触发时间门禁（`BUDGET_EXCEEDED`），无待对账残留。证明时间门禁独立生效，同时说明该多视图任务在约 180s 内尚未完成实现。
+  - 420s / 0.5 USD 样本一：81 次模型请求（全部 `reported`），台账 `0.15179` USD，活动区间约 `225.6s`，在实现阶段因跨文件复查多次重读相同文件触发既有无进展熔断 `LOOP_DETECTED`（spec §4 同一工具参数第 4 次重复中止规则）。未进入未授权交付，无待对账残留，说明取消轮次硬限制后长任务确实在持续推进直至真实无进展保护触发。
+  - 420s / 0.5 USD 样本二（`run-budget-live.infra.test.ts` 退出码 0）：**成功正式交付 V1**（`status = succeeded`、`currentVersionId` 非空，`finish_build` 明确完成，通过正常启用注入的 QA 验证）。共 **98 次模型请求**（跨过旧 60 次请求上限及旧角色轮次上限），全部 `reported` 用量，台账费用 **`0.17656` USD**（上限 0.5），有效执行时间 **`320.1s`**（上限 420s），`hasPendingReconciliation = false`，无平台注入故障。
+  - live 测试断言口径：验证必须成立的契约不变量（新版 `policy_version=2` 快照、不出现 `PLATFORM_INSTRUMENTATION_FAILED`、有真实 reported 用量、`BUDGET_EXCEEDED` 仅在真实达到成本/时间/请求上限时发生、成功态必须有正式版本），不把单次随机模型必须成功写成确定性 CI 断言。
+  - **样本限制**：扩展预算下仅 2 次同场景真实样本（1 次正式交付 V1、1 次无进展熔断），不能据此宣称中大型应用总体成功率；Plan 1024 / Build 4096 的内部请求保护高于已观测正常请求量（66～98），但样本量不足以完成阈值分布标定。目标 Linux 环境的 OpenSandbox/gVisor 网络隔离、公网泛域名 HTTPS 证书、供应商真实账单核对及更多评测场景（Todo/Kanban/CRM、长上下文多次压缩）仍需在目标环境实测。
+
+
+## plan-2 预算复审收口验证记录
+
+- **三项 Owner 裁决已落地**：① 上线门禁先排空全部非 `policy_version = 2` 在途 Plan/Build Run（含 `budget_snapshot IS NULL` 未领取行）；排空窗口内残留旧快照仍读当前旧 env（已在 `configuration-and-deployment.md`、`.env.example` 和 runbook 明确）。② 主动暂停/取消即时中止且请求落库即停表：API 在 `pausing`/`cancelling` 事务内 `closeRunClock` 并写 `pubsub:operation-control` outbox，投递到 Redis `ab:operation:control` 由 Worker（`enableReadyCheck: false` 订阅连接）触发 controller abort。③ `BUDGET_EXCEEDED` HTTP 状态码统一 `422` 并写入 `api-and-events.md` 与操作失败码清单。
+- **台账与结算收口**：预留结清幂等以 `usage_reservations.status` 行锁为准（普通 `pending_reconciliation` 也支持迟到真实用量结清且不重复计请求数）；本地缺 key 与可证连接前失败记 `REQUEST_NOT_DISPATCHED`（释放预留、不计请求数）；流解析异常前已收到的合法 `usage` 按真实上报结算；settle 只重试 DB 事务（3 次短退避）且模型成功后 settle 失败不重发 fallback；Worker 退出按 `workerId` 守卫清扫残留 `in_flight` 并关闭终态遗留未决工具（`unknown`/`running` → `failed` / `EXECUTION_INTERRUPTED`），防止手动重试被永久 409。用量 `hit`/`miss` 一致性核对与 `cacheWrite` 缺费率走 unknown 待对账。
+- **验证证据与工作台**：所有以 `BUDGET_EXCEEDED` 失败的 Build 保证恰好一条验证记录（Operation 行锁内查重 + 外层兜底补写 `inconclusive`，未执行项全部 `not_executed`，绝不伪造通过）；工作台把代码树候选与质量报告候选解耦，失败卡显式带本候选目标打开 Quality 页，默认点击 Quality tab 仍按当前查看版本/正式版本展示，不串历史卡片；`REPAIR_BUDGET_EXHAUSTED` 文案去掉无条件的“保留上一版本”，SSE `message.completed` 透传可选 `metadata`。
+- **暂停/取消控制状态**：暂停中止 Execution `interrupted`（`lease_generation + 1`）+ Task/Step `cancelled`；取消落 `cancelled`（Execution/Task/Step 对应取消），不消耗后续 `implement` 技术重试预算（恢复后新建任务 `attemptCount = 1`）。漏收 Pub/Sub 时 DB 在请求落库已停钟、turn 边界兜底收口。
+- **索引迁移**：新增 `usage_reservations.model_request_id` 普通 btree 索引 `idx_usage_reservations_model_request`，由 `pnpm --filter @app-builder/backend db:generate` 生成 `0003_lyrical_jasper_sitwell.sql`（仅一条 `CREATE INDEX`），二次 `db:generate` 确认无 diff；未手写/手改生成产物。未在本地持久开发库或共享库执行迁移，仅在一次性隔离 PostgreSQL 中通过测试脚本自动 `db:migrate` 应用并断言索引存在。回滚应用代码保留该索引。
+- **最终代码快照自动化门禁（严格串行，`set -e` 全部退出码 0）**：`pnpm typecheck`、`pnpm test`（27 文件 **145/145**）、`pnpm test -- --browser`（**10/10**）、`pnpm build`、`git diff --check`、14 个非 live 隔离集成文件串行（**61/61**，含新结算/证据/控制文件）、历史预览端到端（脚本退出码 0）、隔离 Playwright E2E（`--workers=1`，**6/6**）。本轮所有新增独立模块与测试文件均 ≤500 行且 `vp lint` 0 error / 0 warning（存量超长文件 lint 历史报错未扩大处理）。
+- **最终代码快照真实 DeepSeek Build 复跑（plan-2 全部代码完成后）**：终态 **`failed`**（`LOOP_DETECTED`，阶段 `implementing`，未创建正式版本、保留旧版/初始输入）；诊断 `Tool 'repo_read_file' repeated 4 times with identical arguments.`。共 **104** 次模型请求（全部 `reported`，已跨过旧 60 请求与旧角色轮次上限），台账费用 **`0.17216624` USD**（上限 0.5，成本门禁未误触发），有效执行时间 **`214.664s`**（上限 420s，未误触时间门禁），`hasPendingReconciliation = false`，无平台注入故障。`run-budget-live.infra.test.ts` 按契约不变量断言以退出码 0 通过（单次随机模型遇到无进展熔断不写成 CI 失败）。

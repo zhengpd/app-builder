@@ -1,6 +1,14 @@
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { estimateOpenAiInputTokens } from "./model-adapters.js";
 import type { OperationErrorCode } from "@app-builder/contracts";
 import { AppError } from "../domains/errors.js";
+import {
+    normalizeModelUsage,
+    type ModelPricingSnapshot,
+    type NormalizedModelUsage,
+    type RawDeepSeekUsage,
+    type UsageSource,
+} from "./model-usage.js";
 
 export type ModelPurpose =
     | "planning"
@@ -9,17 +17,6 @@ export type ModelPurpose =
     | "verification"
     | "summarization"
     | "impactAnalysis";
-
-export type UsageSource = "reported" | "estimated" | "unknown";
-
-export interface ModelPricingSnapshot {
-    readonly inputPerMillionUsd: number;
-    readonly cacheReadPerMillionUsd: number;
-    readonly cacheWritePerMillionUsd?: number;
-    readonly outputPerMillionUsd: number;
-    readonly currency: "USD";
-    readonly capturedAt?: string;
-}
 
 export interface ModelEndpointConfig {
     readonly id: string;
@@ -90,31 +87,13 @@ export interface ModelCompletionRequest {
     readonly trackAttempt?: (
         endpoint: ModelEndpointConfig,
         budget: { estimatedTokens: number; outputReserve: number },
-    ) => Promise<(result: ModelCompletionResult | null, error?: unknown) => Promise<void>>;
-}
-
-export interface RawDeepSeekUsage {
-    readonly prompt_tokens?: number;
-    readonly prompt_cache_hit_tokens?: number;
-    readonly prompt_cache_miss_tokens?: number;
-    readonly cache_write_tokens?: number;
-    readonly completion_tokens?: number;
-    readonly reasoning_tokens?: number;
-    readonly completion_tokens_details?: {
-        readonly reasoning_tokens?: number;
-    };
-}
-
-export interface NormalizedModelUsage {
-    readonly total_input_tokens: number;
-    readonly uncached_input_tokens: number;
-    readonly cache_read_tokens: number;
-    readonly cache_write_tokens: number;
-    readonly output_tokens: number;
-    readonly reasoning_tokens: number | null;
-    readonly usage_source: UsageSource;
-    readonly cost_usd: number;
-    readonly pricing_snapshot: ModelPricingSnapshot;
+    ) => Promise<
+        (
+            result: ModelCompletionResult | null,
+            error?: unknown,
+            dispatched?: boolean,
+        ) => Promise<void>
+    >;
 }
 
 export type ModelStreamChunk =
@@ -165,6 +144,8 @@ export class ProviderRequestError extends Error {
     readonly retryAfterMs?: number;
     readonly contextOverflow: boolean;
     readonly operationErrorCode?: OperationErrorCode;
+    readonly requestDispatched?: boolean;
+    readonly rawUsage?: RawDeepSeekUsage;
     endpointId?: string;
     modelName?: string;
 
@@ -175,6 +156,8 @@ export class ProviderRequestError extends Error {
         retryAfterMs?: number;
         contextOverflow?: boolean;
         operationErrorCode?: OperationErrorCode;
+        requestDispatched?: boolean;
+        rawUsage?: RawDeepSeekUsage;
         endpointId?: string;
         modelName?: string;
     }) {
@@ -185,8 +168,17 @@ export class ProviderRequestError extends Error {
         this.retryAfterMs = options.retryAfterMs;
         this.contextOverflow = options.contextOverflow ?? false;
         this.operationErrorCode = options.operationErrorCode;
+        this.requestDispatched = options.requestDispatched;
+        this.rawUsage = options.rawUsage;
         this.endpointId = options.endpointId;
         this.modelName = options.modelName;
+    }
+}
+
+class SettlementPersistError extends Error {
+    constructor() {
+        super("Model attempt settlement could not be persisted.");
+        this.name = "SettlementPersistError";
     }
 }
 
@@ -256,72 +248,13 @@ export function resolveFallbackEndpoints(
     return compatible;
 }
 
-export function normalizeModelUsage(
-    rawUsage: RawDeepSeekUsage | null | undefined,
-    pricingSnapshot: ModelPricingSnapshot,
-    source?: UsageSource,
-): NormalizedModelUsage {
-    if (!rawUsage) {
-        return {
-            total_input_tokens: 0,
-            uncached_input_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            output_tokens: 0,
-            reasoning_tokens: null,
-            usage_source: source ?? "unknown",
-            cost_usd: 0,
-            pricing_snapshot: pricingSnapshot,
-        };
-    }
-
-    const totalInput = Math.max(0, rawUsage.prompt_tokens ?? 0);
-    const cacheRead = Math.min(totalInput, Math.max(0, rawUsage.prompt_cache_hit_tokens ?? 0));
-    const uncachedInput =
-        rawUsage.prompt_cache_miss_tokens !== undefined
-            ? Math.max(0, rawUsage.prompt_cache_miss_tokens)
-            : Math.max(0, totalInput - cacheRead);
-    const cacheWrite = Math.max(0, rawUsage.cache_write_tokens ?? 0);
-    const outputTokens = Math.max(0, rawUsage.completion_tokens ?? 0);
-    const reasoningRaw =
-        rawUsage.completion_tokens_details?.reasoning_tokens ?? rawUsage.reasoning_tokens;
-    const reasoningTokens = reasoningRaw !== undefined ? Math.max(0, reasoningRaw) : null;
-
-    const costUsd = computeUsdCost(
-        { uncachedInput, cacheRead, cacheWrite, outputTokens },
-        pricingSnapshot,
-    );
-
-    return {
-        total_input_tokens: totalInput,
-        uncached_input_tokens: uncachedInput,
-        cache_read_tokens: cacheRead,
-        cache_write_tokens: cacheWrite,
-        output_tokens: outputTokens,
-        reasoning_tokens: reasoningTokens,
-        usage_source: source ?? "reported",
-        cost_usd: costUsd,
-        pricing_snapshot: pricingSnapshot,
-    };
-}
-
-function computeUsdCost(
-    tokens: {
-        uncachedInput: number;
-        cacheRead: number;
-        cacheWrite: number;
-        outputTokens: number;
-    },
-    pricing: ModelPricingSnapshot,
-): number {
-    const rawCost =
-        (tokens.uncachedInput * pricing.inputPerMillionUsd +
-            tokens.cacheRead * pricing.cacheReadPerMillionUsd +
-            tokens.cacheWrite * (pricing.cacheWritePerMillionUsd ?? 0) +
-            tokens.outputTokens * pricing.outputPerMillionUsd) /
-        1_000_000;
-    return Number(rawCost.toFixed(8));
-}
+export {
+    normalizeModelUsage,
+    type ModelPricingSnapshot,
+    type NormalizedModelUsage,
+    type RawDeepSeekUsage,
+    type UsageSource,
+};
 
 export {
     DeepSeekOpenAiCompatibleAdapter,
@@ -361,6 +294,23 @@ function finalizeToolCalls(accumulators: Map<number, ToolAccumulator>): Assemble
     });
 }
 
+function finalizeToolCallsSafely(
+    toolAcc: Map<number, ToolAccumulator>,
+    rawUsage?: RawDeepSeekUsage,
+): AssembledToolCall[] {
+    try {
+        return finalizeToolCalls(toolAcc);
+    } catch (error) {
+        throw new ProviderRequestError({
+            message:
+                error instanceof Error ? error.message : "Model tool call arguments are invalid.",
+            retryable: false,
+            requestDispatched: true,
+            rawUsage,
+        });
+    }
+}
+
 async function consumeModelStream(
     stream: AsyncIterable<ModelStreamChunk>,
     endpoint: ModelEndpointConfig,
@@ -395,6 +345,8 @@ async function consumeModelStream(
             message: "Model stream ended before finish_reason was received.",
             retryable: false,
             operationErrorCode: "STREAM_INTERRUPTED",
+            requestDispatched: true,
+            rawUsage,
         });
     }
 
@@ -403,11 +355,31 @@ async function consumeModelStream(
         modelName: endpoint.modelName,
         text,
         reasoningText,
-        toolCalls: finishReason === "tool_calls" ? finalizeToolCalls(toolAcc) : [],
+        toolCalls: finishReason === "tool_calls" ? finalizeToolCallsSafely(toolAcc, rawUsage) : [],
         finishReason,
         usage: normalizeModelUsage(rawUsage, endpoint.pricingPerMillion),
         attempts,
     };
+}
+
+type AttemptSettlementFn = Awaited<ReturnType<NonNullable<ModelCompletionRequest["trackAttempt"]>>>;
+
+async function settleAttemptWithRetry(
+    settle: AttemptSettlementFn | undefined,
+    result: ModelCompletionResult | null,
+    error?: unknown,
+    dispatched = true,
+): Promise<void> {
+    if (!settle) return;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+            await settle(result, error, dispatched);
+            return;
+        } catch (persistError) {
+            if (attempt === 3) throw persistError;
+            await new Promise((resolve) => setTimeout(resolve, attempt * 100));
+        }
+    }
 }
 
 function measureRequest(endpoint: ModelEndpointConfig, request: ModelCompletionRequest) {
@@ -431,7 +403,7 @@ export class ModelGateway {
     private readonly adapter: ModelProviderAdapter;
     private readonly maxRetries: number;
     private readonly baseDelayMs: number;
-    private readonly sleep: (ms: number) => Promise<void>;
+    private readonly sleep?: (ms: number) => Promise<void>;
 
     constructor(
         profile: ModelProfile,
@@ -442,7 +414,7 @@ export class ModelGateway {
         this.adapter = adapter;
         this.maxRetries = options?.maxRetries ?? 3;
         this.baseDelayMs = options?.baseDelayMs ?? 1000;
-        this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+        this.sleep = options?.sleep;
     }
 
     endpoint(request: ModelCompletionRequest): ModelEndpointConfig {
@@ -457,6 +429,7 @@ export class ModelGateway {
         request: ModelCompletionRequest,
         signal?: AbortSignal,
     ): Promise<ModelCompletionResult> {
+        signal?.throwIfAborted();
         const primary = routeModelEndpoint(this.profile, request);
         const candidates = [
             primary,
@@ -472,13 +445,16 @@ export class ModelGateway {
                         statusCode: 422,
                         code: "BUDGET_EXCEEDED",
                         message: "Model input exceeds the effective context budget.",
+                        details: { reason: "MODEL_CONTEXT_LIMIT" },
                     });
                     continue;
                 }
                 return await this.runWithRetry(endpoint, request, signal);
             } catch (error) {
+                signal?.throwIfAborted();
                 lastError = error;
-                if (error instanceof AppError) throw error;
+                if (error instanceof AppError || error instanceof SettlementPersistError)
+                    throw error;
                 if (
                     error instanceof ProviderRequestError &&
                     !error.retryable &&
@@ -504,6 +480,10 @@ export class ModelGateway {
                 endpoint,
                 measureRequest(endpoint, request),
             );
+            if (signal?.aborted) {
+                await settle?.(null, signal.reason, false);
+                signal.throwIfAborted();
+            }
             let completion: ModelCompletionResult;
             let streamed = false;
             try {
@@ -517,19 +497,54 @@ export class ModelGateway {
                     error.endpointId ??= endpoint.id;
                     error.modelName ??= endpoint.modelName;
                 }
-                await settle?.(null, error);
+                const dispatched =
+                    (error as { requestDispatched?: boolean } | null)?.requestDispatched !== false;
+                let failureResult: ModelCompletionResult | null = null;
+                if (error instanceof ProviderRequestError && error.rawUsage) {
+                    const usage = normalizeModelUsage(error.rawUsage, endpoint.pricingPerMillion);
+                    if (usage.usage_source === "reported") {
+                        failureResult = {
+                            endpointId: endpoint.id,
+                            modelName: endpoint.modelName,
+                            text: "",
+                            reasoningText: "",
+                            toolCalls: [],
+                            finishReason: "length",
+                            usage,
+                            attempts: attempt,
+                        };
+                    }
+                }
+                try {
+                    await settleAttemptWithRetry(settle, failureResult, error, dispatched);
+                } catch {
+                    // Orphan in-flight rows are closed by the operation terminal sweeper.
+                }
                 const canRetry =
                     error instanceof ProviderRequestError &&
                     error.retryable &&
                     !streamed &&
                     !signal?.aborted &&
                     attempt <= this.maxRetries;
-                if (!canRetry) throw error;
+                if (!canRetry) {
+                    signal?.throwIfAborted();
+                    throw error;
+                }
                 const delayMs = error.retryAfterMs ?? this.baseDelayMs * 2 ** (attempt - 1);
-                await this.sleep(delayMs);
+                if (this.sleep) await this.sleep(delayMs);
+                else
+                    await sleepFor(delayMs, undefined, { signal }).catch((error: unknown) => {
+                        signal?.throwIfAborted();
+                        throw error;
+                    });
                 continue;
             }
-            await settle?.(completion);
+            try {
+                await settleAttemptWithRetry(settle, completion, undefined, true);
+            } catch {
+                throw new SettlementPersistError();
+            }
+            signal?.throwIfAborted();
             return completion;
         }
     }

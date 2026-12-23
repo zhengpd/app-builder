@@ -14,12 +14,13 @@ import {
 } from "../infrastructure/db/schema/index.js";
 import {
     commitFilesToRef,
-    exportCleanProject,
+    readProjectTree,
     initBareRepo,
 } from "../infrastructure/git/bare-repo-manager.js";
 import { repoDirExists, resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import {
+    assertOperationClaim,
     claimOperationWorker,
     releaseOperationWorker,
     renewOperationLease,
@@ -100,11 +101,12 @@ async function performRestoreCommit(
     if (!repoDirExists(deps.env.AB_DATA_ROOT, ctx.repo.repositoryKey)) {
         await initBareRepo(repoDir);
     }
-    const exported = await exportCleanProject({ repoDir, ref: ctx.sourceVersion.commitOid });
-    const files = Object.entries(exported.files).map(([filePath, content]) => ({
+    const tree = await readProjectTree(repoDir, ctx.sourceVersion.commitOid);
+    const files = Object.entries(tree.files).map(([filePath, content]) => ({
         path: filePath,
         content,
     }));
+    await assertOperationClaim(deps.db, ctx.operation.id, workerId);
     const summary = `Restored from v${ctx.sourceVersion.versionNumber.toString()}`;
     const commitRes = await commitFilesToRef({
         repoDir,

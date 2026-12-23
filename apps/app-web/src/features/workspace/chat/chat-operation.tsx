@@ -230,7 +230,7 @@ interface OperationProps {
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
     onOpenVersions?: () => void;
-    onOpenQuality?: () => void;
+    onOpenQuality?: (target?: { candidateId?: string | null }) => void;
 }
 
 function OperationControls({
@@ -288,10 +288,7 @@ function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRet
     const canShowQuality =
         Boolean(props.onOpenQuality) &&
         operation.kind === "build" &&
-        (Boolean(props.currentVersionId) ||
-            operation.phase === "verifying" ||
-            operation.phase === "repairing" ||
-            operation.phase === "delivering");
+        Boolean(operation.latestCandidateId);
     return (
         <Card className="space-y-2 border-red-200/80 p-3">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
@@ -315,7 +312,13 @@ function OperationFailureCard({ props, onRetry }: { props: OperationProps; onRet
                     {t.workspace.failureCardRetry}
                 </Button>
                 {canShowQuality ? (
-                    <Button variant="secondary" size="xs" onClick={props.onOpenQuality}>
+                    <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                            props.onOpenQuality?.({ candidateId: operation.latestCandidateId })
+                        }
+                    >
                         {t.workspace.failureCardQualityEntry}
                     </Button>
                 ) : null}

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isExcludedProjectPath } from "../infrastructure/git/bare-repo-manager.js";
+import { resolvePreviewTemplateConfig } from "../infrastructure/sandbox/preview-template.js";
 import type {
     SandboxFileEntry,
     SandboxProvider,
@@ -14,6 +15,8 @@ export interface BuildVerifyResult {
     readonly healthOk: boolean;
     readonly errorSummary?: string;
     readonly failedStage?: BuildVerifyFailureStage;
+    readonly platformFailure?: "preview_instrumentation";
+    readonly controlBuild?: { exitCode: number; durationMs: number; summary: string };
     readonly migrationChecked?: boolean;
     readonly migrationCompatible?: boolean;
 }
@@ -91,12 +94,14 @@ export async function prepareSandboxWorkspace(
     sandboxId: string,
     files: readonly SandboxFileEntry[],
     workspaceRoot = DEFAULT_WORKSPACE_ROOT,
-): Promise<void> {
+): Promise<readonly string[]> {
     const root = normalizeRoot(workspaceRoot);
-    const normalizedEntries: SandboxFileEntry[] = files.map((file) => ({
-        path: toContainerPath(root, file.path),
-        content: file.content,
-    }));
+    const unrecognized: string[] = [];
+    const normalizedEntries: SandboxFileEntry[] = files.map((file) => {
+        const resolved = resolvePreviewTemplateConfig(file.path, file.content);
+        if (resolved.status === "unrecognized_legacy") unrecognized.push(file.path);
+        return { path: toContainerPath(root, file.path), content: resolved.content };
+    });
 
     if (normalizedEntries.length > 0) {
         if (provider.writeFiles) {
@@ -119,6 +124,7 @@ export async function prepareSandboxWorkspace(
                 : `Failed to link template node_modules: ${linkRes.stderr || linkRes.stdout}`,
         );
     }
+    return unrecognized;
 }
 
 function stripSqlComments(sqlText: string): string {
@@ -278,6 +284,32 @@ async function verifyServerHealthAndRoot(
     };
 }
 
+async function confirmPreviewInstrumentationFailure(
+    provider: SandboxProvider,
+    sandboxId: string,
+    root: string,
+    buildLogs: string,
+): Promise<{ exitCode: number; durationMs: number; summary: string } | null> {
+    if (!/data-ab-source|app-builder-visual-edit-instrument/.test(buildLogs)) return null;
+
+    // Vite clears dist/web for each build. An unsuccessful instrumented build
+    // remains a failure even when the control build produces usable artifacts.
+    const control = await provider.exec(sandboxId, ["npm", "run", "build"], {
+        cwd: root,
+        env: { AB_PREVIEW_INSTRUMENT: "0" },
+        timeoutMs: 120_000,
+    });
+    const controlLogs = [control.stdout, control.stderr].filter(Boolean).join("\n").trim();
+    return {
+        exitCode: control.exitCode,
+        durationMs: control.durationMs,
+        summary: summarizeModelErrorLogs(
+            controlLogs,
+            "Control build completed without error output.",
+        ).slice(0, 800),
+    };
+}
+
 export async function runBuildAndVerify(
     provider: SandboxProvider,
     sandboxId: string,
@@ -310,6 +342,20 @@ export async function runBuildAndVerify(
     });
     const buildLogs = [buildRes.stdout, buildRes.stderr].filter(Boolean).join("\n").trim();
     if (buildRes.exitCode !== 0) {
+        const controlBuild = await confirmPreviewInstrumentationFailure(
+            provider,
+            sandboxId,
+            root,
+            buildLogs,
+        );
+        const instrumentationFailure = controlBuild?.exitCode === 0;
+        const baseSummary = summarizeModelErrorLogs(
+            buildLogs,
+            `Build failed (${buildRes.exitCode})`,
+        );
+        const errorSummary = controlBuild
+            ? `${instrumentationFailure ? "Preview instrumentation failed. The control build passed with instrumentation disabled." : "Control build also failed; treating as application source failure."} Control exitCode=${controlBuild.exitCode} durationMs=${controlBuild.durationMs}. ${baseSummary}`
+            : baseSummary;
         return {
             ok: false,
             buildLogs,
@@ -317,7 +363,9 @@ export async function runBuildAndVerify(
             migrationChecked: hasMigrations,
             migrationCompatible: hasMigrations ? true : undefined,
             failedStage: "build",
-            errorSummary: summarizeModelErrorLogs(buildLogs, `Build failed (${buildRes.exitCode})`),
+            ...(instrumentationFailure ? { platformFailure: "preview_instrumentation" } : {}),
+            ...(controlBuild ? { controlBuild } : {}),
+            errorSummary,
         };
     }
 

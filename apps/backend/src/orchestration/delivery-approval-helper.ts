@@ -20,6 +20,7 @@ import type { DatabaseTransaction } from "../infrastructure/db/tx.js";
 import type { LoadedOpContext, LoopRunResult } from "./operation-loop.js";
 import { appendAssistantMessage, transitionOperationStatus } from "./orchestration-helpers.js";
 import { persistClarificationInteraction, persistPlanApprovalRecords } from "./tool-executor.js";
+import { closeRunClock } from "./run-budget.js";
 
 const DELIVERY_INTERACTION_KINDS = ["delivery_confirmation", "delivery_approval"] as const;
 const INTERACTION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -311,7 +312,13 @@ export async function handoffApprovedPlanToBuild(
         }
         const [updated] = await tx
             .update(projectOperations)
-            .set({ status: "succeeded", phase: null, finishedAt: now, updatedAt: now })
+            .set({
+                status: "succeeded",
+                phase: null,
+                finishedAt: now,
+                updatedAt: now,
+                budgetSnapshot: closeRunClock(now),
+            })
             .where(
                 and(
                     eq(projectOperations.id, ctx.operation.id),

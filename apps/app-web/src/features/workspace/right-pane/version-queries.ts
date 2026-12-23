@@ -106,3 +106,13 @@ export function useWorkspaceQuality(projectId: string, ref: VersionRef) {
         enabled: Boolean(ref.id),
     });
 }
+
+export function selectQualityVersion(input: {
+    readonly override?: VersionRef | null;
+    readonly viewedVersionId?: string | null;
+    readonly fallback: VersionRef;
+}): VersionRef {
+    if (input.override) return input.override;
+    if (input.viewedVersionId) return { kind: "version", id: input.viewedVersionId };
+    return input.fallback;
+}

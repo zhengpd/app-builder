@@ -164,7 +164,7 @@ describe("fullstack-ts-v1 template scaffold", () => {
 
         const viteConfig = byPath.get("vite.config.ts")?.content ?? "";
         expect(viteConfig).toContain('process.env.AB_PREVIEW_INSTRUMENT === "1"');
-        expect(viteConfig).toContain("data-ab-source=");
+        expect(viteConfig).toContain("data-ab-source");
 
         expect(byPath.has("src/server/auth/core.ts")).toBe(false);
     });

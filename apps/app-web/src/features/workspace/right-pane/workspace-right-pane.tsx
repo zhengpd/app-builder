@@ -11,7 +11,7 @@ import { QualityPane } from "./quality-pane.js";
 import { QueryFeedback } from "./query-feedback.js";
 import { RestoreVersionButton } from "./restore-version-button.js";
 import { ExportVersionButton, SourcePane } from "./source-pane.js";
-import { useWorkspaceVersions, type VersionRef } from "./version-queries.js";
+import { selectQualityVersion, useWorkspaceVersions, type VersionRef } from "./version-queries.js";
 
 export { useWorkspaceVersions } from "./version-queries.js";
 export { ExportVersionButton } from "./source-pane.js";
@@ -23,6 +23,7 @@ export interface WorkspaceRightPaneProps {
     currentVersionId: string | null;
     currentVersionNumber: number | null;
     candidateId?: string | null;
+    qualityTarget?: VersionRef | null;
     operationId?: string | null;
     operationActive?: boolean;
     operationPhase?: string | null;
@@ -212,6 +213,11 @@ export function WorkspaceRightPane(props: WorkspaceRightPaneProps) {
         { id: "changes", label: t.workspace.tabChanges },
         { id: "quality", label: t.workspace.tabQuality },
     ];
+    const qualityVersion = selectQualityVersion({
+        override: props.qualityTarget,
+        viewedVersionId: props.viewedVersionId,
+        fallback: version,
+    });
     const versionNumber =
         versions.data?.find((item) => item.id === version.id)?.versionNumber ??
         (version.id === props.currentVersionId
@@ -226,12 +232,22 @@ export function WorkspaceRightPane(props: WorkspaceRightPaneProps) {
                 ariaLabel={t.workspace.tabPreview}
                 className="hidden overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] lg:flex"
             />
-            <ReferenceToolbar props={props} selection={selection} versionNumber={versionNumber} />
+            <ReferenceToolbar
+                props={props}
+                selection={
+                    active === "quality" ? { ...selection, version: qualityVersion } : selection
+                }
+                versionNumber={versionNumber}
+            />
             <HistoricalActions props={props} version={version} />
             <div hidden={active !== "preview"} className="min-h-0 flex-1">
                 <LivePreviewPane {...props} version={version} active={active === "preview"} />
             </div>
-            <SecondaryPane props={props} active={active} version={version} />
+            <SecondaryPane
+                props={props}
+                active={active}
+                version={active === "quality" ? qualityVersion : version}
+            />
         </section>
     );
 }

@@ -197,6 +197,16 @@ async function* readSseResponseStream(
     }
 }
 
+const PRE_CONNECT_ERROR_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+
+function markFetchDispatch(error: unknown): void {
+    if (!error || typeof error !== "object") return;
+    const code =
+        (error as { code?: unknown }).code ?? (error as { cause?: { code?: unknown } }).cause?.code;
+    const dispatched = typeof code !== "string" || !PRE_CONNECT_ERROR_CODES.has(code);
+    (error as { requestDispatched?: boolean }).requestDispatched = dispatched;
+}
+
 export class DeepSeekOpenAiCompatibleAdapter implements ModelProviderAdapter {
     private readonly fetchFn: typeof fetch;
     private readonly resolveApiKey: (envVar: string) => string | undefined;
@@ -220,20 +230,28 @@ export class DeepSeekOpenAiCompatibleAdapter implements ModelProviderAdapter {
                 message: `Missing API key in environment variable '${endpoint.apiKeyEnv}'.`,
                 statusCode: 401,
                 retryable: false,
+                requestDispatched: false,
             });
         }
         const url = `${endpoint.baseUrl.replace(/\/$/, "")}/chat/completions`;
-        const response = await this.fetchFn(url, {
-            method: "POST",
-            headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-            body: JSON.stringify(buildOpenAiBody(endpoint, request)),
-            signal,
-        });
+        let response: Awaited<ReturnType<typeof fetch>>;
+        try {
+            response = await this.fetchFn(url, {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+                body: JSON.stringify(buildOpenAiBody(endpoint, request)),
+                signal,
+            });
+        } catch (error) {
+            markFetchDispatch(error);
+            throw error;
+        }
         if (!response.ok || !response.body) {
             const retryAfterSec = Number(response.headers.get("retry-after"));
             const contextOverflow = await isContextOverflow(response);
             throw new ProviderRequestError({
                 message: `Upstream provider HTTP ${response.status}`,
+                requestDispatched: true,
                 contextOverflow,
                 statusCode: response.status,
                 retryable: isRetryableHttpStatus(response.status),

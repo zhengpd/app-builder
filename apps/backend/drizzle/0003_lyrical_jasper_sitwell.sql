@@ -1,0 +1,1 @@
+CREATE INDEX "idx_usage_reservations_model_request" ON "usage_reservations" USING btree ("model_request_id");

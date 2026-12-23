@@ -1,5 +1,7 @@
+import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import { assertOperationClaim } from "./execution-fence.js";
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { Logger } from "pino";
 import type { AppDatabase } from "../infrastructure/db/client.js";
@@ -42,7 +44,7 @@ const DEFAULT_CRITERIA: readonly DefaultCriterionSpec[] = [
 ];
 
 async function ensureDefaultBuildCriteria(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     projectId: bigint,
 ): Promise<Map<DefaultCriterionSpec["logicalKey"], bigint>> {
     const ids = new Map<DefaultCriterionSpec["logicalKey"], bigint>();
@@ -167,11 +169,20 @@ function buildFailedOutcomes(verifyResult: BuildVerifyResult, detail: string): C
     ];
 }
 
+function notExecutedOutcomes(summary: string): CriterionOutcome[] {
+    return [
+        { key: "sys:build", outcome: "not_executed", summary },
+        { key: "sys:migration", outcome: "not_executed", summary },
+        { key: "sys:runtime_health", outcome: "not_executed", summary },
+    ];
+}
+
 export function deriveCriterionOutcomes(
     verifyResult: BuildVerifyResult | undefined,
     fallbackSummary: string,
 ): CriterionOutcome[] {
-    if (!verifyResult || verifyResult.ok) return buildPassedOutcomes(verifyResult);
+    if (!verifyResult) return notExecutedOutcomes(fallbackSummary);
+    if (verifyResult.ok) return buildPassedOutcomes(verifyResult);
     const detail = summarizeReportDetail(
         verifyResult.errorSummary ?? fallbackSummary,
         fallbackSummary,
@@ -180,7 +191,7 @@ export function deriveCriterionOutcomes(
 }
 
 export async function recordVerificationResults(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: {
         readonly projectId: bigint;
         readonly verificationRunId: bigint;
@@ -211,6 +222,8 @@ export async function recordVerificationResults(
 }
 
 interface FailedBuildInput {
+    readonly inconclusiveAbort?: boolean;
+    readonly budgetReason?: string;
     readonly ctx: LoadedOpContext;
     readonly imageDigest: string;
     readonly errorCode: string;
@@ -220,7 +233,7 @@ interface FailedBuildInput {
 }
 
 async function insertFailedBuildAndCandidate(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: FailedBuildInput,
     acceptanceSetId: bigint,
     now: Date,
@@ -266,6 +279,28 @@ async function insertFailedBuildAndCandidate(
     return { buildId: build!.id, candidateId: candidate!.id };
 }
 
+export function repairFailureSignature(verifyRes: BuildVerifyResult): string {
+    const summary = verifyRes.errorSummary ?? "build-error";
+    const lines = summary
+        .replace(/\b(?:built|failed)(?: in)?\s+\d+(?:\.\d+)?\s*(?:ms|s)\b/gi, "build finished")
+        .replace(/^\s*\d+ modules transformed\.\s*$/gm, "")
+        .replace(/^\[?\d{4}-\d{2}-\d{2}T[\d:.]+Z\]?\s*/gm, "")
+        .replace(/(?:\/[^\s/:]+)*\/workspace\//g, "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const diagnostics = lines.filter((line) =>
+        /(?:\.[cm]?[jt]sx?[:(].*\b(?:error|expected|cannot)\b|\berror TS\d+\b)/i.test(line),
+    );
+    const normalized = (diagnostics.length ? [...new Set(diagnostics)].sort() : lines).join("\n");
+    return createHash("sha256")
+        .update(verifyRes.failedStage ?? "unknown")
+        .update("\0")
+        .update(normalized)
+        .digest("hex")
+        .slice(0, 16);
+}
+
 export function evaluateRepairAbort(
     breaker: CircuitBreakerTracker,
     verifyRes: BuildVerifyResult,
@@ -277,11 +312,7 @@ export function evaluateRepairAbort(
     readonly errorSummary: string;
     readonly verifyResult: BuildVerifyResult;
 } | null {
-    const sig = createHash("sha256")
-        .update(verifyRes.errorSummary ?? "build-error")
-        .digest("hex")
-        .slice(0, 16);
-    const decision = breaker.recordRepairRound([sig]);
+    const decision = breaker.recordRepairRound([repairFailureSignature(verifyRes)]);
     if (decision.decision !== "abort") return null;
     const detail = verifyRes.errorSummary
         ? `${decision.reason ?? "Repair stalled"}\n\n${verifyRes.errorSummary}`
@@ -296,7 +327,7 @@ export function evaluateRepairAbort(
 }
 
 async function insertFailedVerificationRun(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: FailedBuildInput,
     ids: { buildId: bigint; candidateId: bigint; acceptanceSetId: bigint },
     now: Date,
@@ -310,15 +341,23 @@ async function insertFailedVerificationRun(
             candidateId: ids.candidateId,
             buildId: ids.buildId,
             acceptanceSetId: ids.acceptanceSetId,
-            executionStatus: "completed",
-            verdict: "failed",
+            executionStatus: input.inconclusiveAbort
+                ? input.budgetReason === "RUN_DURATION_LIMIT"
+                    ? "timed_out"
+                    : "errored"
+                : "completed",
+            verdict: input.inconclusiveAbort ? "inconclusive" : "failed",
             summary: {
                 buildOk: false,
                 healthOk: input.verifyResult?.healthOk ?? false,
                 errorCode: input.errorCode,
+                ...(input.budgetReason ? { budgetReason: input.budgetReason } : {}),
                 errorSummary: headTailSummary(input.errorSummary, 1_200, 200, input.errorSummary),
                 ...(input.verifyResult?.buildLogs
                     ? { buildLogsHead: input.verifyResult.buildLogs.slice(0, 6_000) }
+                    : {}),
+                ...(input.verifyResult?.controlBuild
+                    ? { controlBuild: input.verifyResult.controlBuild }
                     : {}),
             },
             startedAt: now,
@@ -339,24 +378,38 @@ export async function recordFailedBuildVerification(
 ): Promise<void> {
     const now = new Date();
     try {
-        const acceptanceSetId = await ensureDefaultAcceptanceSet(
-            db,
-            input.ctx.project.id,
-            input.ctx.operation.id,
-        );
-        const ids = await insertFailedBuildAndCandidate(db, input, acceptanceSetId, now);
-        const verificationRunId = await insertFailedVerificationRun(
-            db,
-            input,
-            { ...ids, acceptanceSetId },
-            now,
-        );
-        await recordVerificationResults(db, {
-            projectId: input.ctx.project.id,
-            verificationRunId,
-            verifyResult: input.verifyResult,
-            fallbackSummary: input.errorSummary,
-            durationMs: input.durationMs,
+        await db.transaction(async (tx) => {
+            await assertOperationClaim(tx, input.ctx.operation.id, input.ctx.workerId);
+            const [existing] = await tx
+                .select({ id: verificationRuns.id })
+                .from(verificationRuns)
+                .where(
+                    and(
+                        eq(verificationRuns.operationId, input.ctx.operation.id),
+                        inArray(verificationRuns.verdict, ["failed", "inconclusive"]),
+                    ),
+                )
+                .limit(1);
+            if (existing) return;
+            const acceptanceSetId = await ensureDefaultAcceptanceSet(
+                tx,
+                input.ctx.project.id,
+                input.ctx.operation.id,
+            );
+            const ids = await insertFailedBuildAndCandidate(tx, input, acceptanceSetId, now);
+            const verificationRunId = await insertFailedVerificationRun(
+                tx,
+                input,
+                { ...ids, acceptanceSetId },
+                now,
+            );
+            await recordVerificationResults(tx, {
+                projectId: input.ctx.project.id,
+                verificationRunId,
+                verifyResult: input.inconclusiveAbort ? undefined : input.verifyResult,
+                fallbackSummary: input.errorSummary,
+                durationMs: input.durationMs,
+            });
         });
     } catch (err) {
         logger.warn(

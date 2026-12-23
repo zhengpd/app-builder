@@ -1,9 +1,10 @@
+import { closeRunClock } from "./run-budget.js";
 import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import type { DatabaseTransaction } from "../infrastructure/db/tx.js";
+import type { DatabaseExecutor, DatabaseTransaction } from "../infrastructure/db/tx.js";
 import {
     agentExecutions,
     agentSteps,
@@ -161,7 +162,7 @@ async function closeExecutionTools(
 }
 
 async function closeUnresolvedToolsForTerminalOperation(
-    tx: DatabaseTransaction,
+    tx: DatabaseExecutor,
     operationId: bigint,
     now: Date,
 ): Promise<void> {
@@ -268,6 +269,10 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     )
                     .returning({ taskId: agentExecutions.taskId });
                 if (!closed) return;
+                await tx
+                    .update(projectOperations)
+                    .set({ budgetSnapshot: closeRunClock(now), updatedAt: now })
+                    .where(eq(projectOperations.id, operation.id));
                 await closeStepsForOperation(tx, operation.id, now, execution.id);
                 await tx
                     .update(agentTasks)
@@ -392,6 +397,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                         errorCode: nextStatus === "failed" ? "INTERNAL_ERROR" : null,
                         workerId: null,
                         workerLeaseExpiresAt: null,
+                        budgetSnapshot: closeRunClock(now),
                         phase: null,
                         ...(isTerminal ? { finishedAt: now } : {}),
                         updatedAt: now,
@@ -458,6 +464,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     finishedAt: retry ? null : now,
                     workerId: null,
                     workerLeaseExpiresAt: null,
+                    budgetSnapshot: closeRunClock(now),
                     updatedAt: now,
                 })
                 .where(eq(projectOperations.id, operation.id));
@@ -626,6 +633,7 @@ export async function recoverOrphanedRunningOperations(
                         errorCode: nextStatus === "failed" ? "INTERNAL_ERROR" : null,
                         workerId: null,
                         workerLeaseExpiresAt: null,
+                        budgetSnapshot: closeRunClock(now),
                         phase: null,
                         ...(isTerminal ? { finishedAt: now } : {}),
                         updatedAt: now,
@@ -696,6 +704,7 @@ export async function recoverOrphanedRunningOperations(
                     finishedAt: canResume ? null : now,
                     workerId: null,
                     workerLeaseExpiresAt: null,
+                    budgetSnapshot: closeRunClock(now),
                     updatedAt: now,
                 })
                 .where(
@@ -749,4 +758,38 @@ export async function recoverOrphanedRunningOperations(
         if (didRecover) recovered += 1;
     }
     return recovered;
+}
+
+export async function closeTerminalInFlightModelRequests(
+    db: AppDatabase,
+    operationId: bigint,
+    operationKind: string,
+    expectedWorkerId?: string,
+): Promise<void> {
+    await db.transaction(async (tx) => {
+        const [operation] = await tx
+            .select({ id: projectOperations.id, workerId: projectOperations.workerId })
+            .from(projectOperations)
+            .where(eq(projectOperations.id, operationId))
+            .for("update");
+        if (!operation) return;
+        if (expectedWorkerId !== undefined && operation.workerId !== expectedWorkerId) return;
+        await closeInterruptedModelRequests(tx, { operationId, operationKind }, new Date());
+    });
+}
+
+export async function closeUnresolvedToolsIfTerminal(
+    db: AppDatabase,
+    operationId: bigint,
+): Promise<void> {
+    await db.transaction(async (tx) => {
+        const [operation] = await tx
+            .select({ status: projectOperations.status })
+            .from(projectOperations)
+            .where(eq(projectOperations.id, operationId))
+            .for("update");
+        if (!operation || (operation.status !== "failed" && operation.status !== "cancelled"))
+            return;
+        await closeUnresolvedToolsForTerminalOperation(tx, operationId, new Date());
+    });
 }

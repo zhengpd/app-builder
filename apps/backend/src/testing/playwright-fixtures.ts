@@ -216,7 +216,11 @@ async function cleanupFixtureUser(publicUserId: string, publicWorkspaceId: strin
 app.addHook("onClose", async () => {
     try {
         for (const [userId, workspaceId] of fixtureUsers) {
-            await cleanupFixtureUser(userId, workspaceId);
+            try {
+                await cleanupFixtureUser(userId, workspaceId);
+            } catch (error) {
+                logger.error({ err: error, userId, workspaceId }, "e2e_fixture_cleanup_failed");
+            }
         }
     } finally {
         await rateLimiter.close();

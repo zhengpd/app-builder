@@ -124,7 +124,7 @@ export async function getOperationDetail(
         .select({ publicId: deliveryCandidates.publicId, commitOid: deliveryCandidates.commitOid })
         .from(deliveryCandidates)
         .where(eq(deliveryCandidates.operationId, op.id))
-        .orderBy(asc(deliveryCandidates.id))
+        .orderBy(desc(deliveryCandidates.id))
         .limit(1);
     const retryOf = op.retryOfOperationId
         ? ((

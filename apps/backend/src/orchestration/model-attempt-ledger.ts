@@ -1,3 +1,4 @@
+import { activeTimeUsed, currentRunBudget, durationLimitError } from "./run-budget.js";
 import { and, eq, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import {
@@ -14,7 +15,7 @@ import {
     projectOperations,
     usageReservations,
 } from "../infrastructure/db/schema/index.js";
-import { assertExecutionFence } from "./execution-fence.js";
+import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
 import type { LoadedOpContext } from "./operation-loop.js";
 
 type AttemptTracker = NonNullable<ModelCompletionRequest["trackAttempt"]>;
@@ -40,42 +41,66 @@ interface AttemptScope {
     readonly requestCeilings?: ModelRequestCeilings;
 }
 
+const totalCost = sql`coalesce(sum(case when ${usageReservations.status} = 'settled'
+                then ${usageReservations.settledCost} when ${usageReservations.status} in ('reserved', 'pending_reconciliation')
+                then ${usageReservations.reservedCost} else ${modelRequests.costAmount} end), 0)`;
+
+export async function readRunUsage(db: AppDatabase, operationId: bigint) {
+    const [usage] = await db
+        .select({
+            total: sql<string>`(${totalCost})::text`,
+            count: sql<number>`(count(*) filter (
+            where ${modelRequests.errorCode} is distinct from 'REQUEST_NOT_DISPATCHED'
+        ))::int`,
+        })
+        .from(modelRequests)
+        .leftJoin(usageReservations, eq(usageReservations.modelRequestId, modelRequests.id))
+        .where(eq(modelRequests.operationId, operationId));
+    return { cost: Number(usage?.total ?? "0"), requests: usage?.count ?? 0 };
+}
+
 function ensureRunBudget(
     cap: unknown,
     kind: string,
-    used: { count: number; total: string } | undefined,
+    used: { count: number; total: string; costExceeded: boolean } | undefined,
     reserved: string,
     ceilings: ModelRequestCeilings = DEFAULT_MODEL_REQUEST_CEILINGS,
 ) {
     const ceiling = kind === "plan" ? ceilings.plan : ceilings.build;
-    if (
-        (used?.count ?? 0) >= ceiling ||
-        (typeof cap === "number" && Number(used?.total ?? "0") + Number(reserved) > cap)
-    ) {
-        throw new AppError({
-            statusCode: 422,
-            code: "BUDGET_EXCEEDED",
-            message: "Run model budget exhausted.",
-        });
-    }
+    const requests = used?.count ?? 0;
+    const requestLimit = requests >= ceiling;
+    if (!requestLimit && !used?.costExceeded) return;
+
+    throw new AppError({
+        statusCode: 422,
+        code: "BUDGET_EXCEEDED",
+        message: requestLimit
+            ? "Run model request limit reached."
+            : "Run model cost limit cannot cover the next request.",
+        details: {
+            reason: requestLimit ? "RUN_REQUEST_SAFETY_LIMIT" : "RUN_COST_LIMIT",
+            requests,
+            request_limit: ceiling,
+            budget_used_usd: used?.total ?? "0",
+            next_reservation_usd: reserved,
+            cost_limit_usd: cap,
+        },
+    });
 }
 
 export function trackModelAttempt(scope: AttemptScope): AttemptTracker {
     return async (endpoint, budget) => {
         const { db, ctx } = scope;
         const startedAt = new Date();
-        const maxInputRate = Math.max(
-            endpoint.pricingPerMillion.inputPerMillionUsd,
-            endpoint.pricingPerMillion.cacheReadPerMillionUsd +
-                (endpoint.pricingPerMillion.cacheWritePerMillionUsd ?? 0),
-            endpoint.pricingPerMillion.inputPerMillionUsd +
-                (endpoint.pricingPerMillion.cacheWritePerMillionUsd ?? 0),
-        );
-        const reserved = (
-            (budget.estimatedTokens * maxInputRate +
-                budget.outputReserve * endpoint.pricingPerMillion.outputPerMillionUsd) /
-            1e6
-        ).toFixed(8);
+        const pricing = endpoint.pricingPerMillion;
+        const inputRate = String(pricing.inputPerMillionUsd);
+        const cacheRate = String(pricing.cacheReadPerMillionUsd);
+        const cacheWriteRate = String(pricing.cacheWritePerMillionUsd ?? 0);
+        const outputRate = String(pricing.outputPerMillionUsd);
+        const estimatedReservation = sql`ceil(100 * (
+            ${budget.estimatedTokens}::numeric * (greatest(${inputRate}::numeric, ${cacheRate}::numeric) + ${cacheWriteRate}::numeric)
+            + ${budget.outputReserve}::numeric * ${outputRate}::numeric
+        )) / 100000000`;
         const attempt = await db.transaction(async (tx) => {
             const [operation] = await tx
                 .select()
@@ -92,22 +117,32 @@ export function trackModelAttempt(scope: AttemptScope): AttemptTracker {
             if (scope.executionId !== undefined) {
                 await assertExecutionFence(tx, operation.id, scope.executionId);
             }
+            await assertOperationClaim(tx, operation.id, ctx.workerId);
+            const policy = currentRunBudget(operation.budgetSnapshot);
+            if (policy && activeTimeUsed(policy) >= policy.duration_limit_ms) {
+                throw durationLimitError(policy);
+            }
+            const cap = (operation.budgetSnapshot as { max_cost?: unknown } | null)?.max_cost;
+            const costLimit = typeof cap === "number" ? String(cap) : null;
             const [used] = await tx
                 .select({
-                    count: sql<number>`count(*)::int`,
-                    total: sql<string>`(coalesce(sum(case when ${usageReservations.status} = 'settled'
-                    then ${usageReservations.settledCost} when ${usageReservations.status} in ('reserved', 'pending_reconciliation')
-                    then ${usageReservations.reservedCost} else ${modelRequests.costAmount} end), 0))::text`,
+                    count: sql<number>`(count(*) filter (where ${modelRequests.errorCode} is distinct from 'REQUEST_NOT_DISPATCHED'))::int`,
+                    total: sql<string>`(${totalCost})::text`,
+                    reserved: sql<string>`(${estimatedReservation})::text`,
+                    costExceeded: sql<boolean>`coalesce(${totalCost} + ${estimatedReservation} > ${costLimit}::numeric, false)`,
                 })
                 .from(modelRequests)
                 .leftJoin(usageReservations, eq(usageReservations.modelRequestId, modelRequests.id))
                 .where(eq(modelRequests.operationId, operation.id));
+            const reserved = used!.reserved;
             ensureRunBudget(
-                (operation.budgetSnapshot as { max_cost?: unknown } | null)?.max_cost,
+                cap,
                 operation.kind,
                 used,
                 reserved,
-                scope.requestCeilings,
+                policy
+                    ? { plan: policy.request_limit, build: policy.request_limit }
+                    : scope.requestCeilings,
             );
             const [request] = await tx
                 .insert(modelRequests)
@@ -149,15 +184,17 @@ function settleAttempt(
     scope: AttemptScope,
     attempt: { requestId: bigint; reservationId: bigint; startedAt: Date },
 ): AttemptSettlement {
-    return async (result, error) => {
+    return async (result, error, dispatched = true) => {
         const usage = result?.usage;
         const reported = usage?.usage_source === "reported";
         const providerError = error instanceof ProviderRequestError ? error : null;
         const rejected =
-            !result &&
-            providerError?.statusCode !== undefined &&
-            providerError.statusCode >= 400 &&
-            providerError.statusCode < 500;
+            !dispatched ||
+            (!result &&
+                providerError?.statusCode !== undefined &&
+                providerError.statusCode >= 400 &&
+                providerError.statusCode !== 408 &&
+                providerError.statusCode < 500);
         const pending = !reported && !rejected;
         const failed =
             !result || result.finishReason === "length" || result.finishReason === "content_filter";
@@ -176,22 +213,38 @@ function settleAttempt(
                 .where(eq(modelRequests.id, attempt.requestId))
                 .for("update");
             if (!current) return;
+            const [reservation] = await tx
+                .select({ status: usageReservations.status })
+                .from(usageReservations)
+                .where(eq(usageReservations.id, attempt.reservationId))
+                .for("update");
             const recoveryClosed =
                 current.status === "timeout" && current.errorCode === "EXECUTION_INTERRUPTED";
-            const canSettle =
-                current.status === "in_flight" || ((reported || rejected) && recoveryClosed);
+            const reservationOpen = reservation
+                ? reservation.status === "reserved" ||
+                  (reservation.status === "pending_reconciliation" && reported)
+                : current.status === "in_flight" || ((reported || rejected) && recoveryClosed);
+            const canSettle = reservationOpen;
             if (!canSettle) return;
-            const countRequest = current.status === "in_flight";
+            const countRequest = dispatched && current.status === "in_flight";
             const [updated] = await tx
                 .update(modelRequests)
                 .set({
-                    status: pending && !result ? "timeout" : failed ? "failed" : "succeeded",
+                    status: !dispatched
+                        ? "cancelled"
+                        : pending && !result
+                          ? "timeout"
+                          : failed
+                            ? "failed"
+                            : "succeeded",
                     usageSource: reported ? "reported" : "unknown",
                     errorCode: failed
-                        ? (providerError?.operationErrorCode ??
-                          (providerError?.statusCode
-                              ? `HTTP_${providerError.statusCode}`
-                              : "STREAM_INTERRUPTED"))
+                        ? !dispatched
+                            ? "REQUEST_NOT_DISPATCHED"
+                            : (providerError?.operationErrorCode ??
+                              (providerError?.statusCode
+                                  ? `HTTP_${providerError.statusCode}`
+                                  : "STREAM_INTERRUPTED"))
                         : null,
                     totalInputTokens: reported ? BigInt(usage.total_input_tokens) : null,
                     uncachedInputTokens: reported ? BigInt(usage.uncached_input_tokens) : null,

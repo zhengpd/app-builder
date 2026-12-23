@@ -15,7 +15,8 @@ import {
     projects,
     sandboxes,
 } from "../infrastructure/db/schema/index.js";
-import { exportCleanProject } from "../infrastructure/git/bare-repo-manager.js";
+import { resolvePreviewTemplateConfig } from "../infrastructure/sandbox/preview-template.js";
+import { readProjectTree } from "../infrastructure/git/bare-repo-manager.js";
 import { resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import {
     resolveSandboxQuota,
@@ -285,7 +286,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         }
         const repoDir = resolveRepoDir(this.env.AB_DATA_ROOT, record.repositoryKey);
         const ref = record.commitOid ?? record.gitRef ?? "refs/heads/main";
-        const exported = await exportCleanProject({ repoDir, ref });
+        const exported = await readProjectTree(repoDir, ref);
         const hostDataDir = this.resolveHostDataDir(record);
         await mkdir(hostDataDir, { recursive: true });
         const appMode = record.kind === "share_demo" ? "preview_share_demo" : "preview_owner";
@@ -372,8 +373,20 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         files: Readonly<Record<string, string>>,
         appMode: "preview_owner" | "preview_share_demo",
     ): Promise<void> {
+        const unrecognized: string[] = [];
+        const resolvedFiles = Object.entries(files).map(([relPath, content]) => {
+            const resolved = resolvePreviewTemplateConfig(relPath, content);
+            if (resolved.status === "unrecognized_legacy") unrecognized.push(relPath);
+            return { relPath, content: resolved.content };
+        });
+        if (unrecognized.length > 0) {
+            this.logger.warn(
+                { instanceId, paths: unrecognized },
+                "Unrecognized legacy Visual Edit config left unchanged",
+            );
+        }
         if (this.sandboxProvider.writeFiles) {
-            const entries: SandboxFileEntry[] = Object.entries(files).map(([relPath, content]) => ({
+            const entries: SandboxFileEntry[] = resolvedFiles.map(({ relPath, content }) => ({
                 path: `/workspace/${relPath}`,
                 content,
             }));
@@ -393,7 +406,13 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             timeoutMs: BUILD_TIMEOUT_MS,
         });
         if (buildRes.exitCode !== 0) {
-            throw new Error(`Preview build failed: ${buildRes.stderr || buildRes.stdout}`);
+            const diagnostic =
+                unrecognized.length > 0
+                    ? ` Unrecognized legacy preview config left unchanged: ${unrecognized.join(", ")}.`
+                    : "";
+            throw new Error(
+                `Preview build failed:${diagnostic} ${buildRes.stderr || buildRes.stdout}`,
+            );
         }
         await this.sandboxProvider.exec(
             instanceId,

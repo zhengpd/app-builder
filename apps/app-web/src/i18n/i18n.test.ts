@@ -30,3 +30,10 @@ describe("app-web i18n dictionaries", () => {
         }
     });
 });
+
+describe("failure wording without previous version", () => {
+    it("does not claim a previous version was preserved for repair exhaustion", () => {
+        expect(zhCN.errors.REPAIR_BUDGET_EXHAUSTED).not.toContain("上一可用版本");
+        expect(enUS.errors.REPAIR_BUDGET_EXHAUSTED).not.toContain("Previous version");
+    });
+});

@@ -126,7 +126,7 @@ describe("Phase 04: first submit, Outbox dispatch, Steer, concurrent HITL race, 
             .select({ id: projectOperations.id, projectId: projectOperations.projectId })
             .from(projectOperations)
             .where(eq(projectOperations.publicId, operationId));
-        const delivered = await dispatcher.dispatchBatch(50);
+        const delivered = await dispatcher.dispatchBatch(1_000);
         expect(delivered).toBeGreaterThanOrEqual(2);
         const pendingOutbox = await dbClient.db
             .select()

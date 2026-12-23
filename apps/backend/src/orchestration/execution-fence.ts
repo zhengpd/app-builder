@@ -6,6 +6,8 @@ import {
 } from "../infrastructure/db/schema/index.js";
 import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
 
+import { closeRunClock, openRunClock, type RunBudgetSnapshot } from "./run-budget.js";
+
 export class ExecutionLeaseLost extends Error {
     constructor() {
         super("The operation execution lease is no longer active.");
@@ -106,12 +108,14 @@ export async function claimOperationWorker(
     db: DatabaseExecutor,
     operationId: bigint,
     workerId: string,
+    budget?: RunBudgetSnapshot,
 ): Promise<boolean> {
     const now = new Date();
     const [claimed] = await db
         .update(projectOperations)
         .set({
             workerId,
+            budgetSnapshot: openRunClock(now, budget),
             workerLeaseExpiresAt: new Date(now.getTime() + OPERATION_LEASE_TTL_MS),
             updatedAt: now,
         })
@@ -134,17 +138,23 @@ export async function renewOperationLease(
     db: DatabaseExecutor,
     operationId: bigint,
     workerId: string,
-): Promise<void> {
+): Promise<boolean> {
     const now = new Date();
-    await db
+    const [renewed] = await db
         .update(projectOperations)
         .set({
             workerLeaseExpiresAt: new Date(now.getTime() + OPERATION_LEASE_TTL_MS),
             updatedAt: now,
         })
         .where(
-            and(eq(projectOperations.id, operationId), eq(projectOperations.workerId, workerId)),
-        );
+            and(
+                eq(projectOperations.id, operationId),
+                eq(projectOperations.workerId, workerId),
+                gt(projectOperations.workerLeaseExpiresAt, now),
+            ),
+        )
+        .returning({ id: projectOperations.id });
+    return Boolean(renewed);
 }
 
 export async function releaseOperationWorker(
@@ -152,9 +162,15 @@ export async function releaseOperationWorker(
     operationId: bigint,
     workerId: string,
 ): Promise<void> {
+    const now = new Date();
     await db
         .update(projectOperations)
-        .set({ workerId: null, workerLeaseExpiresAt: null, updatedAt: new Date() })
+        .set({
+            workerId: null,
+            workerLeaseExpiresAt: null,
+            budgetSnapshot: closeRunClock(now),
+            updatedAt: now,
+        })
         .where(
             and(eq(projectOperations.id, operationId), eq(projectOperations.workerId, workerId)),
         );

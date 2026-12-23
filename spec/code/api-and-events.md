@@ -20,9 +20,10 @@
 | 409 | `INTERACTION_EXPIRED` / `INTERACTION_ALREADY_RESOLVED` | 审批卡过期或已被并发解决 |
 | 409 | `REMIX_ASSETS_UNAUTHORIZED` / `MIGRATION_INCOMPATIBLE` | 缺少必需素材再分发授权（`details.missingAssets`）/ 不兼容迁移或权限退化 |
 | 410 | `SHARE_REVOKED_OR_EXPIRED` | 分享链接已撤销或过期 |
-| 422 | `MODEL_CAPABILITY_MISSING_VISION` | 含图片输入但路由端点不支持视觉能力 |
-| 429 / 507 | `RATE_LIMIT_EXCEEDED` / `BUDGET_EXCEEDED` / `INSUFFICIENT_DISK_SPACE` | 限流、预算超限或磁盘容量不足 |
-| *(操作失败码)* | `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `STREAM_INTERRUPTED` | 落库于 `project_operations.error_code` 与 `agent_executions.error_code`，须纳入前端双语 `errors.json` 映射 |
+| 422 | `MODEL_CAPABILITY_MISSING_VISION` / `BUDGET_EXCEEDED` | 含图片输入但端点不支持视觉能力；或 Run 模型成本、有效执行时间、内部异常请求保护达到上限（预算 `AppError` 统一 `422`） |
+| 429 | `RATE_LIMIT_EXCEEDED` | 提交或访问频率超限 |
+| 507 | `INSUFFICIENT_DISK_SPACE` | 磁盘容量不足 |
+| *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` | 落库于 `project_operations.error_code`、`agent_executions.error_code` 与 `agent_tasks.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
 
 ## 2. `/api/v1` 端点契约（61 个业务端点 + 2 个健康探针）
 
@@ -126,7 +127,7 @@
 
 - **端点**：`GET /api/v1/projects/:projectId/events` 与 `GET /api/v1/projects/:projectId/operations/:operationId/events`。
 - **游标与补读**：`id: <operation_public_id>:<sequence>`；重连通过 `Last-Event-ID`（或 `?after=`）从 PostgreSQL `operation_events(visibility = 'user')` 按序补发；Redis Pub/Sub 仅作唤醒。若游标超出保留窗口或已清理，下发 `stream.snapshot_required` 提示前端改拉 HTTP 快照。
-- **连接守护**：每 15s 下发 `stream.heartbeat`；收到项目删除或会话撤销广播立即断流。前端按 `(operationId, sequence)` 去重并丢弃非当前项目的迟到事件。SSE 清理必须以响应底层连接关闭（`reply.raw` `close`）或请求中止（`request.raw` `aborted`）为触发信号，不得把 `IncomingMessage` 的 `close`（请求体读取完成即触发）当作客户端断连；清理幂等并直接断开 Redis 订阅连接（避免订阅态 `quit` 竞态导致重连刷屏与订阅泄漏）。
+- **连接守护**：每 15s 下发 `stream.heartbeat`；收到项目删除或会话撤销广播立即断流。前端按 `(operationId, sequence)` 去重并丢弃非当前项目的迟到事件。SSE 清理必须以响应底层连接关闭（`reply.raw` `close`）或请求中止（`request.raw` `aborted`）为触发信号，不得把 `IncomingMessage` 的 `close`（请求体读取完成即触发）当作客户端断连；清理幂等并直接断开 Redis 订阅连接（避免订阅态 `quit` 竞态导致重连刷屏与订阅泄漏）。实时订阅使用独立 Redis 连接并设置 `enableReadyCheck: false`，防止冷连接在 `SUBSCRIBE` 之后执行 `INFO` 就绪检查而被 Redis 拒绝并触发重连丢订阅。`message.completed` 事件可携带可选 `metadata`（如 `errorCode` 与 `budgetDiagnostic`），前端实时合并时优先与已加载消息元数据合并，使预算/失败错误首帧即显示本地化原因而不短暂闪现英文内部原文。
 
 | 事件类型 | 核心 Payload | 持久化 |
 |---|---|---|

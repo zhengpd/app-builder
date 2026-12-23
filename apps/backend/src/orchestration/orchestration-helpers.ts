@@ -1,3 +1,5 @@
+import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import { closeRunClock } from "./run-budget.js";
 import { AppError } from "../domains/errors.js";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -126,6 +128,11 @@ export async function transitionOperationStatus(
                 ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
                 ...(input.markStarted ? { startedAt: now } : {}),
                 ...(input.markFinished ? { finishedAt: now } : {}),
+                ...(input.markFinished ||
+                input.status === "waiting_for_user" ||
+                input.status === "paused"
+                    ? { budgetSnapshot: closeRunClock(now) }
+                    : {}),
                 updatedAt: now,
             })
             .where(
@@ -229,6 +236,7 @@ export async function appendAssistantMessage(
                 sequence: Number(sequence),
                 content: input.content,
                 status: "completed",
+                metadata: input.metadata ?? {},
             },
         });
     });
@@ -281,7 +289,7 @@ export async function ensureOwnerPreviewEnvironment(
 }
 
 export async function ensureDefaultAcceptanceSet(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     projectId: bigint,
     operationId: bigint,
 ): Promise<bigint> {
@@ -487,13 +495,13 @@ export function classifyOperationError(error: unknown): {
     if (error && typeof error === "object" && "errorCode" in error) {
         return {
             errorCode: String((error as { errorCode: unknown }).errorCode),
-            userMessage: "Execution could not be completed. The previous version is preserved.",
+            userMessage: "Execution could not be completed. Review the failure details and retry.",
             detail,
         };
     }
     return {
         errorCode: "INTERNAL_ERROR",
-        userMessage: "Execution failed unexpectedly. The previous version is preserved.",
+        userMessage: "Execution failed unexpectedly. Review the failure details and retry.",
         detail,
     };
 }
@@ -512,21 +520,24 @@ export async function recordOperationFailure(
         readonly errorCode: string;
         readonly userMessage: string;
         readonly errorDetail?: string;
+        readonly budgetDiagnostic?: Record<string, unknown>;
         readonly expectedWorkerId?: string;
     },
 ): Promise<void> {
     const [cur] = await db
-        .select({ phase: projectOperations.phase })
+        .select({ phase: projectOperations.phase, status: projectOperations.status })
         .from(projectOperations)
         .where(eq(projectOperations.id, input.operationId))
         .limit(1);
-    const phase = (cur?.phase as OperationPhase | null) ?? input.failedPhase ?? null;
+    if (cur?.status !== "running" && cur?.status !== "queued" && cur?.status !== "preparing")
+        return;
+    const phase = (cur.phase as OperationPhase | null) ?? input.failedPhase ?? null;
     const transitioned = await transitionOperationStatus(db, {
         ...input,
         status: "failed",
         phase,
         markFinished: true,
-        expectedStatus: "running",
+        expectedStatus: cur.status,
         expectedWorkerId: input.expectedWorkerId,
     });
     if (!transitioned) return;
@@ -538,6 +549,7 @@ export async function recordOperationFailure(
             errorCode: input.errorCode,
             ...(phase ? { failedPhase: phase } : {}),
             ...(input.errorDetail ? { errorDetail: input.errorDetail } : {}),
+            ...(input.budgetDiagnostic ? { budgetDiagnostic: input.budgetDiagnostic } : {}),
         },
     });
 }

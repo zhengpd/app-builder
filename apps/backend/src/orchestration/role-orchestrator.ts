@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, SupportedLocale } from "@app-builder/contracts";
 import { AppError } from "../domains/errors.js";
@@ -6,13 +6,19 @@ import type { ModelGateway, ModelPurpose, UnifiedMessage } from "../agents/model
 import { assembleAgentPrompt } from "../agents/prompt-assembler.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import { agentExecutions, agentSteps, agentTasks } from "../infrastructure/db/schema/index.js";
+import {
+    agentExecutions,
+    agentSteps,
+    agentTasks,
+    agentToolCalls,
+} from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import { runBuildAndVerify, type BuildVerifyResult } from "./build-verifier.js";
 import { finalizeClarificationRequest } from "./delivery-approval-helper.js";
 import { runModelToolLoop, type LoadedOpContext, type LoopRunResult } from "./operation-loop.js";
 import { DEFAULT_LOCKED_PATHS, type ToolExecutionContext } from "./tool-executor.js";
+import { isOperationControlInterrupt } from "./operation-control-channel.js";
 import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
 import {
     assertExecutionFence,
@@ -58,7 +64,7 @@ async function emitStepEvent(
     ctx: LoadedOpContext,
     taskPublicId: string,
     spec: RoleTaskSpec,
-    status: "running" | "succeeded" | "failed",
+    status: "running" | "succeeded" | "failed" | "cancelled",
     durationMs?: number,
 ): Promise<void> {
     const eventType = status === "running" ? "step.started" : "step.completed";
@@ -146,6 +152,13 @@ async function insertExecutionAndStep(
     return { executionId: exec.id, stepId: step?.id };
 }
 
+export function errorCodeForFailure(error: unknown): string {
+    if (error instanceof AppError && typeof error.code === "string") return error.code;
+    return typeof (error as { errorCode?: unknown } | null)?.errorCode === "string"
+        ? (error as { errorCode: string }).errorCode
+        : "INTERNAL_ERROR";
+}
+
 async function loadNextTaskAttempt(
     tx: DatabaseExecutor,
     ctx: LoadedOpContext,
@@ -171,6 +184,7 @@ async function loadNextTaskAttempt(
         throw new AppError({
             statusCode: 422,
             code: "BUDGET_EXCEEDED",
+            details: { reason: "TASK_ATTEMPT_LIMIT" },
             message: "Task technical attempt budget is exhausted.",
         });
     }
@@ -264,6 +278,65 @@ async function finalizeRoleTask(
     });
 }
 
+async function finalizeInterruptedRoleTask(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    task: TrackedTaskHandles,
+    target: "interrupted" | "cancelled",
+): Promise<void> {
+    const now = new Date();
+    const durationMs = Math.max(0, now.getTime() - task.startedAt);
+    await db.transaction(async (tx) => {
+        const [op] = await tx
+            .select({ workerId: projectOperations.workerId })
+            .from(projectOperations)
+            .where(eq(projectOperations.id, ctx.operation.id))
+            .for("update");
+        if (!op || (ctx.workerId !== undefined && op.workerId !== ctx.workerId)) return;
+        if (task.executionId !== undefined) {
+            await tx
+                .update(agentExecutions)
+                .set({
+                    status: target,
+                    ...(target === "interrupted"
+                        ? { leaseGeneration: sql`${agentExecutions.leaseGeneration} + 1` }
+                        : {}),
+                    finishedAt: now,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        eq(agentExecutions.id, task.executionId),
+                        eq(agentExecutions.status, "running"),
+                    ),
+                );
+            await tx
+                .update(agentToolCalls)
+                .set({ status: "unknown", updatedAt: now })
+                .where(
+                    and(
+                        eq(agentToolCalls.executionId, task.executionId),
+                        eq(agentToolCalls.status, "running"),
+                        ne(agentToolCalls.sideEffectLevel, "read_only"),
+                    ),
+                );
+        }
+        if (task.taskId !== undefined) {
+            await tx
+                .update(agentTasks)
+                .set({ status: "cancelled", finishedAt: now, updatedAt: now })
+                .where(and(eq(agentTasks.id, task.taskId), ne(agentTasks.status, "succeeded")));
+        }
+        if (task.stepId !== undefined) {
+            await tx
+                .update(agentSteps)
+                .set({ status: "cancelled", durationMs: BigInt(durationMs), finishedAt: now })
+                .where(and(eq(agentSteps.id, task.stepId), eq(agentSteps.status, "running")));
+            await emitStepEvent(tx, ctx, task.publicId, task.spec, "cancelled", durationMs);
+        }
+    });
+}
+
 export async function runTrackedRoleTask<T>(
     db: AppDatabase,
     ctx: LoadedOpContext,
@@ -286,10 +359,16 @@ export async function runTrackedRoleTask<T>(
         return result;
     } catch (error) {
         if (error instanceof ExecutionLeaseLost) throw error;
-        const errorCode =
-            typeof (error as { errorCode?: unknown })?.errorCode === "string"
-                ? (error as { errorCode: string }).errorCode
-                : "INTERNAL_ERROR";
+        if (isOperationControlInterrupt(error)) {
+            await finalizeInterruptedRoleTask(
+                db,
+                ctx,
+                handles,
+                error.status === "pausing" ? "interrupted" : "cancelled",
+            );
+            throw error;
+        }
+        const errorCode = errorCodeForFailure(error);
         await finalizeRoleTask(db, ctx, handles, { status: "failed", errorCode });
         throw error;
     } finally {
@@ -307,12 +386,15 @@ async function completeAuxiliaryBrief(params: {
     readonly executionId: bigint;
     readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<string | null> {
-    const res = await params.gateway.complete({
-        purpose: params.purpose,
-        messages: params.messages,
-        maxOutputTokens: 1200,
-        trackAttempt: trackModelAttempt(params),
-    });
+    const res = await params.gateway.complete(
+        {
+            purpose: params.purpose,
+            messages: params.messages,
+            maxOutputTokens: 1200,
+            trackAttempt: trackModelAttempt(params),
+        },
+        params.ctx.runSignal,
+    );
     return res.finishReason === "stop" ? res.text.trim() || null : null;
 }
 
@@ -366,7 +448,10 @@ export async function runAuxiliaryRoleBrief(params: {
     } catch (err) {
         if (
             err instanceof ExecutionLeaseLost ||
-            (err instanceof AppError && err.code === "BUDGET_EXCEEDED")
+            isOperationControlInterrupt(err) ||
+            (err instanceof AppError &&
+                err.code === "BUDGET_EXCEEDED" &&
+                err.details?.reason !== "MODEL_CONTEXT_LIMIT")
         ) {
             throw err;
         }

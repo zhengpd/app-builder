@@ -55,7 +55,7 @@
 | `running` | `ready` | Execution 因租约失效、排水或可恢复技术错误进入 `interrupted` 且未超 `max_attempts` |
 | `running` | `succeeded` / `failed` | 校验活跃 Execution 代次后提交成果并推进下游，或重试耗尽记失败 |
 | `pending` / `blocked` | `skipped` | 上游失败或输入修订变更无需执行 |
-| 非终态 | `cancelled` | 所属 Run 停止、失败或输入修订变化作废任务 |
+| 非终态 | `cancelled` | 所属 Run 停止、失败、输入修订变化或用户主动暂停中止作废任务；`cancelled` 任务行在恢复重建任务时不计入 `max(attempt_count)` 统计 |
 
 ### `AgentExecution`（防脑裂守卫）
 
@@ -63,7 +63,7 @@
 |---|---|---|
 | `created` | `running` | Worker 取得沙箱/执行环境并启动，写 `worker_id`、`lease_expires_at`、`heartbeat_at` |
 | `running` | `succeeded` | **必须同时满足**：`task.current_execution_id = execution.id`、`lease_generation` 匹配、`lease_expires_at > now()`、`operation.status = 'running'`、`operation.input_revision` 匹配 |
-| `running` | `failed` | 模型/工具/业务失败（非租约过期），写 `error_code` 与 `finished_at` |
+| `running` | `failed` | 模型/工具/业务失败（非租约过期或用户控制中止），写 `error_code` 与 `finished_at`；预算门禁 `AppError` 的错误码写 `BUDGET_EXCEEDED`（与 Operation 一致），不得落为 `INTERNAL_ERROR` |
 | `created` / `running` | `interrupted` | 用户触发即时 `Interrupt` / `Steer`、技术租约过期被回收或 Worker 优雅排水；递增 `lease_generation` 并标记结果不明的有副作用工具为 `unknown` 待对账，彻底阻断旧 Worker 迟到写入 |
 | `created` / `running` | `cancelled` | 所属操作进入 `cancelling` 或任务作废 |
 
@@ -72,7 +72,7 @@
 | 实体 | 合法转换 | 规则 |
 |---|---|---|
 | AgentStep | `running → (succeeded / failed / cancelled)` | 仅根据真实工具或平台动作更新 |
-| AgentToolCall | `pending → running → (succeeded / failed / cancelled / unknown)`；`unknown → (succeeded / failed)` | 崩溃或超时导致有副作用工具结果未知时置 `unknown`；恢复前先凭 `external_op_id` 或目标状态对账，禁止盲目重放；所属 Operation 被恢复器收口为终态（`failed`/`cancelled`）且不再恢复时，遗留 `unknown` 非只读工具在同一事务对账关闭为 `failed`（`EXECUTION_INTERRUPTED`，不重放，新 Run 从干净仓库基线起算），避免永久阻塞手动重试 |
+| AgentToolCall | `pending → running → (succeeded / failed / cancelled / unknown)`；`unknown → (succeeded / failed)` | 崩溃或超时导致有副作用工具结果未知时置 `unknown`；恢复前先凭 `external_op_id` 或目标状态对账，禁止盲目重放；所属 Operation 收口为终态（`failed`/`cancelled`）不再恢复时（以及暂停中止工具已停止待存检查点前），遗留 `running`/`unknown` 非只读工具在行锁内关闭为 `failed`（不重放）；手动恢复若工作副本检查点早于最近沙箱写入则拒绝从旧基底盲目覆盖（`EXECUTION_INTERRUPTED`，不重放，新 Run 从干净仓库基线起算），避免永久阻塞手动重试 |
 
 ## 10. `OperationInteraction`
 
@@ -90,7 +90,7 @@
 |---|---|---|
 | `DeliveryCandidate` | `created → building → verifying → ready → committed`；`building/verifying → rejected`；`ready → superseded`；`created/building/verifying/ready → discarded` | `impact_level` 脱离 `unassessed` 且必要验证全部 `passed` 方可入 `ready`；`committed` 与 `project_versions` 写入同事务完成 |
 | `ProjectBuild` | `pending → building → (succeeded / failed / cancelled)`；`pending → cancelled` | 失败或取消禁止进入验证 |
-| `VerificationRun` | `execution_status`: `queued → running → (completed / errored / timed_out / cancelled)`；`verdict`: `pending → (passed / failed / inconclusive)` | 仅当 `execution_status = 'completed'` 且所有 `blocking` 项均为 `passed` 时 `verdict` 才可为 `passed`；工具异常或超时记 `inconclusive` 并阻断交付 |
+| `VerificationRun` | `execution_status`: `queued → running → (completed / errored / timed_out / cancelled)`；`verdict`: `pending → (passed / failed / inconclusive)` | 仅当 `execution_status = 'completed'` 且所有 `blocking` 项均为 `passed` 时 `verdict` 才可为 `passed`。完整跑完但未通过的 QA 写 `completed` + `failed`；QA 执行中被预算/时间中止或未进入 QA 即因预算终止写 `timed_out`/`errored` + `inconclusive`，未执行的验收项一律 `not_executed`（不得写 `passed`）并阻断交付 |
 
 ## 14. `ApplicationEnvironment`、15. `ApplicationDataGeneration` 与 16. `ApplicationMigration`
 

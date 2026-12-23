@@ -18,6 +18,8 @@ export default defineConfig({
                 "pnpm --filter @app-builder/backend exec tsx src/testing/playwright-fixtures.ts",
             env: {
                 NODE_ENV: "test",
+                DATABASE_URL: process.env.DATABASE_URL,
+                REDIS_URL: process.env.REDIS_URL,
                 AB_E2E_FIXTURE_SERVER: "1",
                 AB_API_PORT: String(apiPort),
                 AB_APP_ORIGIN: baseURL,

@@ -37,6 +37,30 @@ import { sanitizeToolArgs } from "./tool-persistence.js";
 import { classifyOperationError } from "./orchestration-helpers.js";
 import { enrichRepairFailureWithFirstVerify } from "./operation-runner.js";
 
+import { repairFailureSignature } from "./verification-recorder.js";
+
+it("keeps repair signatures stable across timings while distinguishing failed files and stages", () => {
+    const failed = { ok: false, buildLogs: "", healthOk: false, failedStage: "build" } as const;
+    const summary = "Build failed in 118ms\nsrc/App.tsx:13:55: Expected semicolon";
+    const signature = repairFailureSignature({ ...failed, errorSummary: summary });
+    expect(
+        repairFailureSignature({ ...failed, errorSummary: summary.replace("118ms", "721ms") }),
+    ).toBe(signature);
+    const detail = "src/Main.tsx:7:4: Cannot find name";
+    expect(repairFailureSignature({ ...failed, errorSummary: `${summary}\n${detail}` })).toBe(
+        repairFailureSignature({
+            ...failed,
+            errorSummary: `${detail}\n2026-12-23T04:00:00Z /workspace/src/App.tsx:13:55: Expected semicolon`,
+        }),
+    );
+    expect(
+        repairFailureSignature({ ...failed, errorSummary: summary.replace("App.tsx", "Main.tsx") }),
+    ).not.toBe(signature);
+    expect(
+        repairFailureSignature({ ...failed, errorSummary: summary, failedStage: "health" }),
+    ).not.toBe(signature);
+});
+
 function createTestToolContext(
     provider: InMemorySandboxProvider,
     sandboxId: string,
@@ -302,6 +326,57 @@ describe("build-verifier", () => {
 
         const collected = await collectSandboxFiles(provider, sbx.id);
         expect(collected.map((f) => f.path)).toEqual(["src/web/App.tsx"]);
+    });
+
+    it("classifies preview injection failures only when the control build passes", async () => {
+        const instrumentationModes: string[] = [];
+        const provider = new InMemorySandboxProvider({
+            execHandler: (_instance, _command, options) => {
+                const mode = options?.env?.AB_PREVIEW_INSTRUMENT ?? "";
+                instrumentationModes.push(mode);
+                return {
+                    exitCode: mode === "0" ? 0 : 1,
+                    stdout: "",
+                    stderr: mode === "1" ? 'Expected ";" but found "data-ab-source"' : "",
+                    durationMs: 3,
+                };
+            },
+        });
+        const sandbox = await provider.provision({
+            name: "injection",
+            kind: "build",
+            image: "node:22",
+        });
+        const result = await runBuildAndVerify(provider, sandbox.id);
+        expect(instrumentationModes).toEqual(["1", "0"]);
+        expect(result).toMatchObject({
+            ok: false,
+            failedStage: "build",
+            platformFailure: "preview_instrumentation",
+        });
+        expect(result.errorSummary).toContain("control build passed");
+        expect(result.controlBuild).toMatchObject({ exitCode: 0, durationMs: 3 });
+        expect(typeof result.controlBuild?.summary).toBe("string");
+    });
+
+    it("treats a failed control build as application source failure and keeps control evidence", async () => {
+        const provider = new InMemorySandboxProvider({
+            execHandler: () => ({
+                exitCode: 1,
+                stdout: "",
+                stderr: 'Expected ";" but found "data-ab-source"',
+                durationMs: 7,
+            }),
+        });
+        const sandbox = await provider.provision({
+            name: "both-fail",
+            kind: "build",
+            image: "node:22",
+        });
+        const result = await runBuildAndVerify(provider, sandbox.id);
+        expect(result.platformFailure).toBeUndefined();
+        expect(result.controlBuild).toMatchObject({ exitCode: 1, durationMs: 7 });
+        expect(result.errorSummary).toContain("Control build also failed");
     });
 
     it("reports build failures with errorSummary", async () => {

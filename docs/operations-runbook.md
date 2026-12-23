@@ -34,7 +34,7 @@
 | `node scripts/test-context-infra.mjs [测试文件...]` | 自建隔离临时 PostgreSQL + Redis（自动选择空闲端口）、执行 `db:migrate` 后运行上下文运行时集成测试，结束自动清理临时进程与数据目录 |
 | `pnpm test -- --browser` | 显式执行 Vite+ Browser Mode（headless Chromium）组件与页面测试（`*.browser.test.{ts,tsx}`） |
 | `pnpm test -- --all` | 一次性执行全部分层测试（`unit` + `infra` + `browser`） |
-| `pnpm test:e2e` | 原生 Playwright 全栈端到端测试（`e2e/*.spec.ts`） |
+| `pnpm test:e2e` | 原生 Playwright 全栈端到端测试（`e2e/*.spec.ts`）。默认通过 `scripts/test-e2e-isolated.mjs` 启动一次性临时 PostgreSQL + Redis（自动迁移与销毁），不写入开发库/主 Redis，避免本机常驻 Worker 误消费 E2E 任务；支持透传 `--workers=1` 等 Playwright 参数 |
 | `pnpm build` | 全量构建 `contracts`、`backend` 与 `app-web` |
 
 ## 3. 单机 Linux 生产部署
@@ -73,3 +73,24 @@
 
 - 优先回滚应用代码，**保留 `0002` 新增的可空列和索引**，不执行 `DROP COLUMN`。回滚前停止或隔离仍在使用新 Worker claim 的 Worker，避免旧代码在不清除新字段语义的情况下接管。
 - 旧版本应用回滚后，数据库中已落盘的 Checkpoint / journal 属于内部明细，按终态 30 天保留策略清理；不得为回滚清空业务审批、正式版本或工具副作用记录。
+
+## Run 预算升级与排障
+
+- 试用部署采用 `AB_DEFAULT_RUN_MAX_COST_USD=10` 和 `AB_DEFAULT_RUN_MAX_DURATION_SECONDS=3600`。Plan 与 Build 分别计量。仓库费用默认值仍为 `2.0` USD，默认有效执行时间为 `3600` 秒，默认自动修复轮次为 `3`。
+- **上线门禁——先排空旧版在途 Run**：旧版快照（`budget_snapshot` 非 `policy_version = 2`，含仅含 `max_cost` 的快照或 `NULL`）在排空窗口内仍从当前 env 读取 `AB_*_MAX_MODEL_TURNS` 与 `AB_RUN_MAX_MODEL_REQUESTS_*`，修改这些旧 env 会影响残留旧 Run。因此上线前必须先执行只读检查确认计数为 `0`（终态与 `paused`/`waiting_for_user` 等非活动状态也要核对：`status` 不在 `succeeded`/`failed`/`cancelled` 且属于 Plan/Build 的行全部排空或恢复推进至 `policy_version = 2` 新 Run）：
+  ```sql
+  select count(*) from project_operations
+  where kind in ('plan', 'build')
+    and status not in ('succeeded', 'failed', 'cancelled')
+    and coalesce(budget_snapshot ->> 'policy_version', '') <> '2';
+  ```
+  排空未完成前不要重建/切换全部 Worker 到新策略环境；排空完成后新创建的 Run 均在首次领取时固化 `policy_version = 2` 快照。`budget_snapshot IS NULL` 的旧在途 Run 在首次被新版 Worker 领取时也会初始化为 `policy_version = 2` 快照——若要求严格排空旧配置语义，应确保在途非终态行计数为 `0` 再上线。
+- 索引迁移 `0003`（`idx_usage_reservations_model_request`）只包含 `CREATE INDEX`（普通 btree 索引，作用于 `usage_reservations.model_request_id`），用于消除预算准入和用量汇总 join 的全表扫描。回滚应用代码时保留该索引即可，不执行 `DROP INDEX`。
+- 新版 Run（`budget_snapshot.policy_version = 2`）另带持久化的内部异常请求保护：Plan `1024` 次、Build `4096` 次（全角色、重试与压缩共享计数），触发时记录 `details.reason = "RUN_REQUEST_SAFETY_LIMIT"`。旧变量 `AB_RUN_MAX_MODEL_REQUESTS_BUILD/PLAN` 只作用于旧版快照，不再限制新版 Run。该保护阈值高于当前已观测正常任务样本，尚未完成大规模评测分布标定；若正常交付频繁触发，须按决策记录重新评估而不是改回低阈值。
+- `AB_MODEL_ENDPOINTS_JSON` 中每个端点必须配置正整数 `contextWindowTokens`、`maxOutputTokens`（小于上下文窗口）与非负有限 USD 单价。修改后须重启/重建 API 与 Worker 容器使配置加载生效；配置非法会在启动校验阶段失败，不会静默回退为零成本。
+- 除上方排空门禁外，部署切换窗口内避免向旧队列继续投递无法排空的新任务。回滚前排空带有 `policy_version = 2` 新版快照的在途 Run，避免不理解新快照语义的旧 Worker 接管。回滚与上线均保留用量台账、未决预留和历史正式版本。
+- 修改 Compose 的 Worker 环境后重建 Worker 容器，使用新 Plan 或 Build 验证。`policy_version = 2` 快照的上限与已累计时间不会随当前环境变量变化（排空窗口内未排空的旧快照除外）。
+- 检查 `project_operations.budget_snapshot` 的 `policy_version`、`max_cost`、`duration_limit_ms`、`elapsed_ms`、`request_limit`。执行中 `active_since_ms` 表示尚未结清的活动区间。状态为等待或暂停时，该区间已关闭。
+- 预算终止查看关联 `error_notice` 消息的 `metadata.errorDetail` 与 `metadata.budgetDiagnostic`，用 `operation_id` 对照 Worker 日志。请求数和已结算费用可查 `model_requests`，活动和待对账预留可查 `usage_reservations`。费用不足时应把下一次请求预留纳入判断。
+- `PLATFORM_INSTRUMENTATION_FAILED` 表示正常预览注入构建失败且关闭注入的对照构建成功。此时保留 QA 失败证据并结束自动源码修复，对照产物不会作为通过交付的证据。验证详情保存在 `verification_runs.summary.controlBuild`。
+- **暂停/取消即时中断排障**：`interrupt`（暂停）与 `stop`（取消）请求在 API 事务内将 `status` 写为 `pausing` / `cancelling` 并立即关闭预算时钟，同事务写入 outbox 主题 `pubsub:operation-control`，经 dispatcher 发布到 Redis `ab:operation:control` 频道。Worker 启动独立订阅连接（`enableReadyCheck: false`）订阅该频道并 abort 活跃模型流与沙箱命令。若用户看到任务长时间停在 `pausing` 但预算 `elapsed_ms` 已不再增长，属 Worker 未收到或未处理中断消息：检查 outbox 中 `topic = 'pubsub:operation-control'` 行是否 `published`、Worker 日志 `operation_control_listener_redis_error` 告警；Worker 仍会在下一个 turn 边界通过 DB 状态兜底收口到 `paused`。暂停/取消收口状态为 `paused`/`cancelled`（非 `failed`），首次 QA 前或 QA 中因预算到期终止会写入一条 `inconclusive` 验证记录（未执行项为 `not_executed`），工作台 Quality 页直接展示该失败候选报告。

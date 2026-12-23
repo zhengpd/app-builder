@@ -180,3 +180,28 @@ describe("sse-reducer", () => {
         expect(state.lastEventCursor).toBe("op_1:9");
     });
 });
+
+describe("message.completed metadata", () => {
+    it("keeps budgetDiagnostic metadata on live SSE arrival before HTTP refetch", () => {
+        const event = {
+            protocolVersion: 1,
+            type: "message.completed",
+            timestamp: ts,
+            conversationId: "conv_1",
+            messageId: "err_1",
+            role: "assistant",
+            messageType: "error_notice",
+            sequence: 5,
+            content: "Run model cost limit cannot cover the next request.",
+            status: "completed",
+            metadata: {
+                errorCode: "BUDGET_EXCEEDED",
+                budgetDiagnostic: { reason: "RUN_COST_LIMIT" },
+            },
+        } as SseEvent;
+        const state = reduceSseEvent(createChatStreamState("conv_1"), event);
+        expect(state.messages[0]?.metadata).toMatchObject({
+            budgetDiagnostic: { reason: "RUN_COST_LIMIT" },
+        });
+    });
+});
