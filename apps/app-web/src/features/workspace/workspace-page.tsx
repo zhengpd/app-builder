@@ -21,6 +21,7 @@ import { queryKeys } from "../../lib/query-keys.js";
 import { useOperation } from "./chat/chat-data.js";
 import { isTerminal } from "./chat/chat-operation.js";
 import { ChatWorkspacePanel } from "./chat/chat-workspace-panel.js";
+import { codeTreeCandidateId } from "./right-pane/version-queries.js";
 import { WorkspaceRightPane, type RightTab } from "./right-pane/workspace-right-pane.js";
 import { WorkspaceTopBar } from "./top-bar/workspace-top-bar.js";
 import type { VisualEditLocator, WorkspaceState } from "./types/workspace-model.js";
@@ -170,7 +171,7 @@ function LiveWorkspaceRightColumn({
                 projectId={snapshot.id}
                 currentVersionId={snapshot.currentVersionId}
                 currentVersionNumber={snapshot.currentVersionNumber}
-                candidateId={operation.data?.latestCandidateId}
+                candidateId={codeTreeCandidateId(operation.data)}
                 operationId={snapshot.activeOperationId}
                 operationActive={operationActive}
                 operationPhase={operation.data?.phase}

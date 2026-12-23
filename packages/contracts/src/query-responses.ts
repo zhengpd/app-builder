@@ -101,6 +101,7 @@ export const operationDetailResponseSchema = operationSummarySchema.extend({
     interactions: z.array(interactionDtoSchema).optional(),
     conversationId: z.string().nullable().optional(),
     latestCandidateId: z.string().nullable(),
+    latestCandidateTreeAvailable: z.boolean().optional(),
     eventCursor: z.string().nullable(),
 });
 

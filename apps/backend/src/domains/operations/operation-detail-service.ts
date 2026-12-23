@@ -121,7 +121,7 @@ export async function getOperationDetail(
     const interactions = await listUnresolvedInteractions(db, op);
     const conversationId = await operationConversationId(db, op.id);
     const [candidate] = await db
-        .select({ publicId: deliveryCandidates.publicId })
+        .select({ publicId: deliveryCandidates.publicId, commitOid: deliveryCandidates.commitOid })
         .from(deliveryCandidates)
         .where(eq(deliveryCandidates.operationId, op.id))
         .orderBy(asc(deliveryCandidates.id))
@@ -155,6 +155,7 @@ export async function getOperationDetail(
         interactions,
         conversationId,
         latestCandidateId: candidate?.publicId ?? null,
+        latestCandidateTreeAvailable: candidate ? candidate.commitOid !== "uncommitted" : false,
         eventCursor: await latestUserEventCursor(db, op),
     };
 }

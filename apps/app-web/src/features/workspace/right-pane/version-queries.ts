@@ -18,6 +18,16 @@ export function workspaceProjectPath(projectId: string) {
     return `/api/v1/projects/${encodeURIComponent(projectId)}`;
 }
 
+export function codeTreeCandidateId(
+    detail:
+        | { latestCandidateId: string | null; latestCandidateTreeAvailable?: boolean }
+        | null
+        | undefined,
+): string | null {
+    if (!detail || detail.latestCandidateTreeAvailable === false) return null;
+    return detail.latestCandidateId;
+}
+
 function versionPath(projectId: string, ref: VersionRef) {
     const segment = ref.kind === "candidate" ? "candidates" : "versions";
     return `${workspaceProjectPath(projectId)}/${segment}/${encodeURIComponent(ref.id)}`;

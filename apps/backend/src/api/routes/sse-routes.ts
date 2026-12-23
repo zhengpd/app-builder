@@ -160,7 +160,7 @@ function attachSseLifecycle(request: FastifyRequest, reply: FastifyReply, redisU
     });
 
     const writeFrame = (frame: string): void => {
-        if (!closed && !reply.raw.writableEnded) {
+        if (!closed && !reply.raw.writableEnded && !reply.raw.destroyed) {
             reply.raw.write(frame);
         }
     };
@@ -169,22 +169,28 @@ function attachSseLifecycle(request: FastifyRequest, reply: FastifyReply, redisU
             return;
         }
         closed = true;
+        request.raw.off("aborted", cleanup);
+        reply.raw.off("close", cleanup);
         if (heartbeatTimer) {
             clearInterval(heartbeatTimer);
             heartbeatTimer = null;
         }
-        void subscriber.quit().catch(() => {});
+        subscriber.disconnect();
     };
-    request.raw.on("close", cleanup);
+    reply.raw.on("close", cleanup);
+    request.raw.on("aborted", cleanup);
 
     return {
         subscriber,
         writeFrame,
+        cleanup,
         isClosed: () => closed,
         startHeartbeat: () => {
+            if (closed) return;
             heartbeatTimer = setInterval(() => {
                 writeFrame(formatHeartbeatFrame());
             }, HEARTBEAT_INTERVAL_MS);
+            heartbeatTimer.unref();
         },
     };
 }
@@ -207,25 +213,27 @@ async function handleLiveSseStream(
         stream.isClosed,
         request.log,
     );
+    try {
+        const rows = await queryUserVisibleEvents(deps, project.id, { afterSeq });
+        for (const row of rows) {
+            stream.writeFrame(formatEventRow(row));
+        }
+        const lastRow = rows[rows.length - 1];
+        flusher.setLastRowId(lastRow ? lastRow.id : await queryLatestEventRowId(deps, project.id));
+        stream.writeFrame(formatHeartbeatFrame());
+        if (stream.isClosed()) return;
 
-    const rows = await queryUserVisibleEvents(deps, project.id, { afterSeq });
-    for (const row of rows) {
-        stream.writeFrame(formatEventRow(row));
-    }
-    const lastRow = rows[rows.length - 1];
-    flusher.setLastRowId(lastRow ? lastRow.id : await queryLatestEventRowId(deps, project.id));
-    stream.writeFrame(formatHeartbeatFrame());
-    if (stream.isClosed()) {
-        return;
-    }
-
-    stream.subscriber.on("message", () => {
-        void flusher.flush();
-    });
-    await stream.subscriber.subscribe(getProjectEventsChannel(project.publicId)).catch(() => {});
-    if (!stream.isClosed()) {
+        stream.subscriber.on("message", () => {
+            void flusher.flush();
+        });
+        await stream.subscriber.subscribe(getProjectEventsChannel(project.publicId));
+        if (stream.isClosed()) return;
         void flusher.flush();
         stream.startHeartbeat();
+    } catch (err) {
+        request.log.warn({ err }, "sse_stream_error");
+        stream.cleanup();
+        if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.end();
     }
 }
 

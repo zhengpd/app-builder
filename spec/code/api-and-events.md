@@ -68,7 +68,7 @@
 | Method & Path | 幂等 | 核心契约 |
 |---|---|---|
 | `GET /api/v1/projects/:projectId/operations` | - | 列出 `plan` / `build` / `restore` 操作历史与用量汇总 |
-| `GET /api/v1/projects/:projectId/operations/:operationId` | - | 返回操作状态、Task/Step 概要、pending 交互、候选摘要、用量与 `eventCursor` |
+| `GET /api/v1/projects/:projectId/operations/:operationId` | - | 返回操作状态、Task/Step 概要、pending 交互、候选摘要、用量与 `eventCursor`；可选布尔 `latestCandidateTreeAvailable=false`（如失败候选 `commitOid` 为 `uncommitted`、无 Git 代码树）时工作台隐藏「候选代码树」入口且不请求候选 `/tree`（不影响候选质量报告与 `latestCandidateId` 其他用途） |
 | `GET /api/v1/projects/:projectId/operations/:operationId/steps` | - | 按需拉取操作下各步骤及脱敏 `toolCalls[]`（含人类可读动作摘要、状态含 `unknown`、耗时）与 `detailPurged: boolean`（终态超 30 天清理标识） |
 | `POST /api/v1/projects/:projectId/operations/:operationId/interrupt` | - | 仅运行中 `build` 可调用：即时中止活跃模型流与可中断命令，核对副作用并落盘检查点进入 `pausing → paused`，保留写入权 |
 | `POST /api/v1/projects/:projectId/operations/:operationId/resume` | - | `paused → preparing`，重查写入权、未决 `unknown` 工具对账与版本 |
@@ -126,7 +126,7 @@
 
 - **端点**：`GET /api/v1/projects/:projectId/events` 与 `GET /api/v1/projects/:projectId/operations/:operationId/events`。
 - **游标与补读**：`id: <operation_public_id>:<sequence>`；重连通过 `Last-Event-ID`（或 `?after=`）从 PostgreSQL `operation_events(visibility = 'user')` 按序补发；Redis Pub/Sub 仅作唤醒。若游标超出保留窗口或已清理，下发 `stream.snapshot_required` 提示前端改拉 HTTP 快照。
-- **连接守护**：每 15s 下发 `stream.heartbeat`；收到项目删除或会话撤销广播立即断流。前端按 `(operationId, sequence)` 去重并丢弃非当前项目的迟到事件。
+- **连接守护**：每 15s 下发 `stream.heartbeat`；收到项目删除或会话撤销广播立即断流。前端按 `(operationId, sequence)` 去重并丢弃非当前项目的迟到事件。SSE 清理必须以响应底层连接关闭（`reply.raw` `close`）或请求中止（`request.raw` `aborted`）为触发信号，不得把 `IncomingMessage` 的 `close`（请求体读取完成即触发）当作客户端断连；清理幂等并直接断开 Redis 订阅连接（避免订阅态 `quit` 竞态导致重连刷屏与订阅泄漏）。
 
 | 事件类型 | 核心 Payload | 持久化 |
 |---|---|---|
