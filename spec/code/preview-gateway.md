@@ -14,6 +14,7 @@
   3. 核对访问权限、分享未撤销且未到期，以及 `preview.runtime_generation = env.runtime_generation`、`preview.version_id = env.active_version_id`（适用于 `owner_current` 与 `share_demo`）。
   4. 若预览处于 `sleeping`，触发按需唤醒并展示加载状态，待目标实例 `/__ab/health` 通过后放行。冷启动构建规则：
      - 预览冷启动沙箱在源码写入后执行带 `AB_PREVIEW_INSTRUMENT=1` 与固定 `NODE_OPTIONS=--max-old-space-size=512` 的 `npm run build`（含 `tsc`），单次构建命令超时 120s（不含并发排队时间）；启动后台 `node dist/server/runtime/server.js` 时不传 `AB_PREVIEW_INSTRUMENT`。
+     - **预览 `status` 推进时机**：`sleeping`（及直接重试代理地址的 `failed`）预览未命中健康活跃沙箱复用时，代理先将当前 `project_previews` 行更新为 `starting` 并清除子域内存缓存再进入构建排队，排队与构建期间保持 `starting`（前端每 2s 轮询读取），成功/复用落库为 `ready`，失败置 `failed`；排队复查发现预览已撤销或过期时置回 `revoked`/`expired` 而非卡在 `starting`。首次请求即命中健康沙箱直接复用时直接落库 `ready`，不经过 `starting`。
      - 冷启动构建在单个 `preview-proxy` 进程内受 `AB_PREVIEW_MAX_CONCURRENT_BUILDS`（默认 `1`，FIFO 排队）并发闸门约束。健康活跃沙箱的快速复用不占用构建名额、不排队；拿到构建名额后须重新查询数据库中的环境当前活跃沙箱，若排队期间同环境已有健康沙箱拉起则直接复用并将当前预览行置 `ready`，不重复创建容器。构建失败或启动失败释放名额并沿用单预览行 `failed`、销毁本次临时沙箱的既有语义。该闸门为进程内保护，单机扩容 `preview-proxy` 多副本时按各进程独立计算并发上限。
   5. 若检测到 `runtime_generation` 已过期，写请求直接返回 `409 Conflict`（错误码 `PREVIEW_VERSION_STALE` 及最新版本号），客户端阻断提交、保留安全表单草稿并提示重载，禁止自动重放。
 

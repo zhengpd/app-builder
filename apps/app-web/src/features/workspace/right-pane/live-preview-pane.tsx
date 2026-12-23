@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
     AlertCircle,
@@ -20,6 +20,7 @@ import { queryKeys } from "../../../lib/query-keys.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
 import { ExportVersionButton } from "./source-pane.js";
 import { previewExchangeTarget, usePreviewSession } from "./preview-session.js";
+import { previewBannerModel } from "./preview-status-model.js";
 import { QueryFeedback } from "./query-feedback.js";
 import { VisualEditPreview } from "./visual-edit-preview.js";
 import { workspaceProjectPath, type VersionRef } from "./version-queries.js";
@@ -164,54 +165,76 @@ function PreviewToolbar({
     );
 }
 
-function LivePreviewStatus(props: {
-    status: ReturnType<typeof usePreviewSession>["status"];
-    refresh: () => void;
-    projectId: string;
-    version: VersionRef;
-}) {
-    const { status, refresh, projectId, version } = props;
-    const { t } = useI18n();
-    if (status === "sleeping" || status === "starting" || status === "expired") {
-        const label =
-            status === "sleeping"
-                ? t.preview.stateSleepingTitle
-                : status === "starting"
-                  ? t.preview.stateStartingTitle
-                  : t.preview.stateExpiredTitle;
-        const tone =
-            status === "expired"
-                ? "border-amber-200/80 bg-amber-50/60 text-amber-900"
-                : "border-[var(--border-default)] bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)]";
-        return (
-            <div
-                role="status"
-                className={`flex items-center gap-2 border-b px-4 py-2 text-xs ${tone}`}
-            >
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+function LoadingBanner({ label, hint }: { label: string; hint?: string }) {
+    return (
+        <div
+            role="status"
+            className="flex items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/60 px-4 py-2 text-xs text-[var(--text-secondary)]"
+        >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>{label}</span>
+                {hint ? <span className="text-[var(--text-muted)]">{hint}</span> : null}
             </div>
-        );
-    }
-    if (status !== "failed" && status !== "revoked") return null;
+        </div>
+    );
+}
+
+function AlertBanner(props: { title: string; hint?: string; children?: ReactNode }) {
     return (
         <div
             role="alert"
             className="flex flex-wrap items-center justify-between gap-2 border-b border-red-200/80 bg-red-50/50 px-4 py-2 text-xs"
         >
-            <span className="flex items-center gap-1.5 text-[var(--danger)]">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span>{t.preview.stateFailedTitle}</span>
-            </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="flex items-center gap-1.5 font-medium text-[var(--danger)]">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    {props.title}
+                </span>
+                {props.hint ? (
+                    <span className="text-[var(--text-secondary)]">{props.hint}</span>
+                ) : null}
+            </div>
+            {props.children ? (
+                <div className="flex items-center gap-1.5">{props.children}</div>
+            ) : null}
+        </div>
+    );
+}
+
+function LivePreviewStatus(props: {
+    status: ReturnType<typeof usePreviewSession>["status"];
+    expiredRenewed: boolean;
+    refresh: () => void;
+    projectId: string;
+    version: VersionRef;
+}) {
+    const { status, expiredRenewed, refresh, projectId, version } = props;
+    const { t } = useI18n();
+    const model = previewBannerModel(status, expiredRenewed, t.preview);
+    if (model.kind === "hidden") return null;
+    if (model.kind === "loading") return <LoadingBanner label={model.label} hint={model.hint} />;
+    if (model.kind === "revoked") return <AlertBanner title={model.title} />;
+    if (model.kind === "expiredAction") {
+        return (
+            <AlertBanner title={model.title}>
+                <Button size="xs" variant="secondary" onClick={refresh}>
+                    {t.preview.refreshButton}
+                </Button>
+            </AlertBanner>
+        );
+    }
+    return (
+        <AlertBanner title={model.title} hint={model.hint}>
+            {model.canRetry ? (
                 <Button size="xs" variant="secondary" onClick={refresh}>
                     {t.preview.failedRetryButton}
                 </Button>
-                {version.kind === "version" ? (
-                    <ExportVersionButton projectId={projectId} versionId={version.id} />
-                ) : null}
-            </div>
-        </div>
+            ) : null}
+            {version.kind === "version" ? (
+                <ExportVersionButton projectId={projectId} versionId={version.id} />
+            ) : null}
+        </AlertBanner>
     );
 }
 
@@ -226,22 +249,26 @@ function useExpiredPreviewRefresh(preview: ReturnType<typeof usePreviewSession>)
             refresh();
         }
     }, [expired, id, refresh, renewedSession]);
+    return renewedSession !== null;
 }
 
 function PreviewBanners({
     props,
     preview,
     ready,
+    expiredRenewed,
 }: {
     props: LivePreviewProps;
     preview: ReturnType<typeof usePreviewSession>;
     ready: boolean;
+    expiredRenewed: boolean;
 }) {
     const { t } = useI18n();
     return (
         <>
             <LivePreviewStatus
                 status={preview.status}
+                expiredRenewed={expiredRenewed}
                 refresh={preview.refresh}
                 projectId={props.projectId}
                 version={props.version}
@@ -284,7 +311,7 @@ function canRenderFrame(status: string | undefined, url: string | null): url is 
 function ServingPreview(props: LivePreviewProps) {
     const [size, setSize] = useState<ViewportSize>("desktop");
     const preview = usePreviewSession(props.projectId, props.version, props.currentVersionId);
-    useExpiredPreviewRefresh(preview);
+    const expiredRenewed = useExpiredPreviewRefresh(preview);
     const session = preview.session.data;
     const url = session
         ? previewExchangeTarget(session.originUrl, session.exchangeUrl, window.location.origin)
@@ -302,8 +329,6 @@ function ServingPreview(props: LivePreviewProps) {
             />
         );
     }
-    const locatorHandler =
-        ready && props.version.kind === "version" ? props.onSelectLocator : undefined;
     return (
         <div className="flex h-full min-h-0 flex-col">
             <PreviewToolbar
@@ -312,22 +337,47 @@ function ServingPreview(props: LivePreviewProps) {
                 href={ready && url ? session.originUrl : undefined}
                 refresh={preview.refresh}
             />
-            <PreviewBanners props={props} preview={preview} ready={ready} />
-            {canRenderFrame(preview.status, url) ? (
-                <VisualEditPreview
-                    key={session.previewId}
-                    projectId={props.projectId}
-                    previewId={session.previewId}
-                    origin={new URL(session.originUrl).origin}
-                    url={url}
-                    versionId={props.version.id}
-                    heightClass={sizes[size]}
-                    active={props.active && ready}
-                    operationId={ready ? props.operationId : null}
-                    onSelectLocator={locatorHandler}
-                />
-            ) : null}
+            <PreviewBanners
+                props={props}
+                preview={preview}
+                ready={ready}
+                expiredRenewed={expiredRenewed}
+            />
+            <PreviewFrame props={props} preview={preview} size={size} />
         </div>
+    );
+}
+
+function PreviewFrame(props: {
+    props: LivePreviewProps;
+    preview: ReturnType<typeof usePreviewSession>;
+    size: ViewportSize;
+}) {
+    const { props: outer, preview, size } = props;
+    const session = preview.session.data;
+    if (!session) return null;
+    const url = previewExchangeTarget(
+        session.originUrl,
+        session.exchangeUrl,
+        window.location.origin,
+    );
+    if (!canRenderFrame(preview.status, url)) return null;
+    const ready = preview.status === "ready";
+    const locatorHandler =
+        ready && outer.version.kind === "version" ? outer.onSelectLocator : undefined;
+    return (
+        <VisualEditPreview
+            key={session.previewId}
+            projectId={outer.projectId}
+            previewId={session.previewId}
+            origin={new URL(session.originUrl).origin}
+            url={url}
+            versionId={outer.version.id}
+            heightClass={sizes[size]}
+            active={outer.active && ready}
+            operationId={ready ? outer.operationId : null}
+            onSelectLocator={locatorHandler}
+        />
     );
 }
 

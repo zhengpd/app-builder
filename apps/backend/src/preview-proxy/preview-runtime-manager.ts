@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { Logger } from "pino";
 import type { BackendEnv } from "../config/env.js";
@@ -276,7 +276,22 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
     private async wakeupOrReuse(record: ResolvedPreviewRecord): Promise<string> {
         const reused = await this.tryReuseActiveSandbox(record);
         if (reused) return this.markReusedReady(record, reused);
+        await this.markStartingIfCold(record);
         return this.provisionWithBuildPermit(record);
+    }
+
+    private async markStartingIfCold(record: ResolvedPreviewRecord): Promise<void> {
+        if (record.status !== "sleeping" && record.status !== "failed") return;
+        await this.db
+            .update(projectPreviews)
+            .set({ status: "starting", updatedAt: new Date() })
+            .where(
+                and(
+                    eq(projectPreviews.id, record.previewRowId),
+                    inArray(projectPreviews.status, ["sleeping", "failed"]),
+                ),
+            );
+        this.cache.delete(record.subdomainLabel.toLowerCase());
     }
 
     private async markReusedReady(
@@ -303,7 +318,15 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         const release = await this.buildSemaphore.acquire();
         try {
             const fresh = await this.queryPreviewBySubdomain(record.subdomainLabel);
-            if (!fresh || isPreviewUnavailable(fresh)) {
+            if (!fresh) throw new Error("Preview is no longer available.");
+            if (isPreviewUnavailable(fresh)) {
+                if (fresh.status === "starting") {
+                    const status = fresh.shareRevokedAt ? "revoked" : "expired";
+                    await this.db
+                        .update(projectPreviews)
+                        .set({ status, updatedAt: new Date() })
+                        .where(eq(projectPreviews.id, fresh.previewRowId));
+                }
                 throw new Error("Preview is no longer available.");
             }
             const reused = await this.tryReuseActiveSandbox(fresh);

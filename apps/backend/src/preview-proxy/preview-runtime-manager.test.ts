@@ -278,6 +278,22 @@ describe("PreviewRuntimeManager cold-start build guard", () => {
         });
         expect(h.launchEnvs[0]).not.toHaveProperty("AB_PREVIEW_INSTRUMENT");
         expect(h.insertedSandboxes[0]?.resourceLimits.memoryMb).toBe(1024);
+        expect(h.updates.some((u) => u.status === "starting")).toBe(true);
+        expect(h.updates[h.updates.length - 1]).toMatchObject({ status: "ready" });
+    });
+
+    it("moves a failed preview row back to starting and ready on direct retry", async () => {
+        const h = setup();
+        const rec = makeRecord("pretry1", h.commitOid, { status: "failed", previewRowId: 109n });
+        h.records.set(rec.subdomainLabel, rec);
+
+        const endpoint = await h.manager.ensureRunningEndpoint(rec);
+
+        expect(endpoint).toContain("http://upstream.invalid/");
+        const statuses = h.updates.map((u) => u.status).filter(Boolean);
+        expect(statuses[0]).toBe("starting");
+        expect(statuses.at(-1)).toBe("ready");
+        expect(statuses.filter((s) => s === "starting")).toHaveLength(1);
     });
 
     it("serializes cold builds of different previews with maxConcurrentBuilds=1", async () => {
