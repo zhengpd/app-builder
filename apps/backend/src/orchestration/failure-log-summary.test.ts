@@ -63,6 +63,21 @@ describe("failure log summaries and failedStage classification", () => {
             "fallback",
         );
         expect(health.map((d) => d.outcome)).toEqual(["passed", "passed", "failed"]);
+
+        const businessAcceptance = deriveCriterionOutcomes(
+            {
+                ok: false,
+                buildLogs: "vite ok",
+                healthOk: true,
+                failedStage: "health",
+                migrationChecked: true,
+                migrationCompatible: true,
+                errorSummary: "Business acceptance assertion failed: expected true",
+            },
+            "fallback",
+        );
+        expect(businessAcceptance.map((d) => d.outcome)).toEqual(["passed", "passed", "failed"]);
+        expect(businessAcceptance[2]?.summary).toContain("Business acceptance");
     });
 
     it("sets failedStage on runBuildAndVerify build and health failure branches", async () => {

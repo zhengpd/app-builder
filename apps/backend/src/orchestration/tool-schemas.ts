@@ -155,6 +155,12 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
             type: "object",
             properties: {
                 summary: { type: "string", description: "Concise summary of changes made." },
+                acceptanceScript: {
+                    type: "string",
+                    maxLength: 30000,
+                    description:
+                        "Self-contained Node ESM script using fetch and node:assert/strict against process.env.AB_VERIFY_BASE_URL to verify new and preserved behaviors over real HTTP endpoints. No process.exit, no external URLs, idempotent test data.",
+                },
             },
             required: ["summary"],
             additionalProperties: false,

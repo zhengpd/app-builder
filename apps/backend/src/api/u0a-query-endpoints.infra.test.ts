@@ -147,7 +147,7 @@ describe("U0-A: conversation, operation query, version, preview, app-admin, shar
                 publicId: nanoid(21),
                 projectId: opRow!.projectId,
                 operationId: opRow!.id,
-                kind: "plan_approval",
+                kind: "clarification",
                 blockingScope: "operation",
                 status: "expired",
                 promptPayload: { q: "Approve?" },
@@ -156,6 +156,26 @@ describe("U0-A: conversation, operation query, version, preview, app-admin, shar
                 resolvedAt: new Date(),
             })
             .returning();
+        await fx.dbClient.db
+            .update(projectOperations)
+            .set({ status: "waiting_for_user", finishedAt: null })
+            .where(eq(projectOperations.id, opRow!.id));
+        const { appendOperationEvent } = await import("../domains/operations/operation-service.js");
+        await fx.dbClient.db.transaction(async (tx) => {
+            await appendOperationEvent(tx, {
+                projectId: opRow!.projectId,
+                projectPublicId: state.projectId,
+                operationId: opRow!.id,
+                operationPublicId: state.firstOperationId,
+                eventType: "interaction.requested",
+                visibility: "user",
+                payload: {
+                    operationId: state.firstOperationId,
+                    interactionId: expired!.publicId,
+                    kind: "clarification",
+                },
+            });
+        });
         const revalidated = await post(
             `/api/v1/projects/${state.projectId}/interactions/${expired!.publicId}/revalidate`,
             {},

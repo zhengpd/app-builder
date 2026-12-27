@@ -18,6 +18,9 @@
 
 | 标识 | 含义 |
 |---|---|
+| Intent / Intent IR | 用户目标与约束，以及本次执行中对动作、目标对象、约束和歧义的结构化表示 |
+| Entity Resolution | 将用户描述与授权项目、适用版本中的真实对象关联 |
+| Intent Decision | 程序对继续、澄清、确认或阻塞的裁决，不授予执行权限 |
 | Orchestrator | 编排器，决定任务依赖、调度、交接与结束条件 |
 | AgentDefinition / Role / Skill | 角色定义、专业职责与可加载的能力说明 |
 | ProjectOperation | 一次 Plan、Build 或 Restore 的公共操作，拥有生命周期、交互和事件 |

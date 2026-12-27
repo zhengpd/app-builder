@@ -16,6 +16,12 @@ import {
 } from "../infrastructure/db/schema/index.js";
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 
+import {
+    beforeUnresolvedInput,
+    isEffectiveMessage,
+    isEffectiveSummary,
+} from "./effective-input.js";
+
 export interface ConversationSummaryJobPayload {
     readonly projectPublicId: string;
     readonly conversationPublicId: string;
@@ -136,6 +142,7 @@ async function loadSummaryDelta(
         .where(
             and(
                 eq(conversationSummaries.conversationId, conversationId),
+                isEffectiveSummary(),
                 versionId === null
                     ? isNull(conversationSummaries.boundVersionId)
                     : eq(conversationSummaries.boundVersionId, versionId),
@@ -171,6 +178,8 @@ async function loadSummaryDelta(
             and(
                 eq(messages.conversationId, conversationId),
                 gt(messages.sequence, prior?.sequence ?? 0n),
+                isEffectiveMessage(),
+                beforeUnresolvedInput(),
                 or(
                     and(eq(messages.role, "user"), or(isNull(messages.operationId), onVersion)),
                     planOnVersion,

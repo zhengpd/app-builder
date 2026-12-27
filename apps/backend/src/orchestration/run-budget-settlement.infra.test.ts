@@ -446,3 +446,27 @@ it("has the generated model_request_id index applied on fresh and upgraded schem
     );
     expect(rows.rows).toHaveLength(1);
 });
+
+it("accounts for intent analysis once without fabricating a role execution", async () => {
+    const { db, ctx } = await setupRun("build", newRunBudget(fx.env, "build"));
+    const profile = buildDefaultModelProfile(fx.env);
+    const endpoint = profile.endpoints[profile.routing.impactAnalysis]!;
+    const settle = await trackModelAttempt({ db, ctx, purpose: "impactAnalysis" })(endpoint, {
+        estimatedTokens: 200,
+        outputReserve: 100,
+    });
+    const result = reportedResult(endpoint.pricingPerMillion, {
+        prompt_tokens: 120,
+        completion_tokens: 60,
+    });
+    await settle(result);
+    await settle(result);
+    const requests = await db
+        .select()
+        .from(modelRequests)
+        .where(eq(modelRequests.operationId, ctx.operation.id));
+    expect(requests).toMatchObject([
+        { purpose: "impact_analysis", taskId: null, executionId: null, status: "succeeded" },
+    ]);
+    expect((await readRunUsage(db, ctx.operation.id)).cost).toBeCloseTo(result.usage.cost_usd, 8);
+});

@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, exists, gt, inArray, isNull, or } from "drizzle-orm";
-import type { AgentRole, SubmitMode } from "@app-builder/contracts";
+import { visualEditRefSchema, type AgentRole, type SubmitMode } from "@app-builder/contracts";
 import { reconstructColdResumeContext } from "../agents/context-compactor.js";
 import { estimateOpenAiInputTokens } from "../agents/model-adapters.js";
 import type {
@@ -22,6 +22,7 @@ import {
     conversationSummaries,
     messageAssets,
     messages,
+    operationInstructions,
     operationInteractions,
     projectMemories,
     projectOperations,
@@ -33,6 +34,12 @@ import {
     createLocalObjectStore,
     type ObjectStore,
 } from "../infrastructure/storage/local-object-store.js";
+import {
+    buildEffectiveMessage,
+    isEffectiveMessage,
+    isEffectiveSummary,
+} from "./effective-input.js";
+import type { IntentEvidence, IntentIR, IntentReference } from "./intent/schema.js";
 import { detectNeededSkills } from "./context-compaction-helper.js";
 import { buildDefaultModelProfile } from "./orchestration-helpers.js";
 import { buildToolSchemas } from "./tool-executor.js";
@@ -44,8 +51,16 @@ export {
 } from "./context-compaction-helper.js";
 
 export interface ContextAssemblyOpInput {
-    readonly project: { readonly id: bigint; readonly publicId: string };
-    readonly operation: { readonly id: bigint; readonly baseVersionId: bigint | null };
+    readonly project: {
+        readonly id: bigint;
+        readonly publicId: string;
+        readonly workspaceId?: bigint;
+    };
+    readonly operation: {
+        readonly id: bigint;
+        readonly baseVersionId: bigint | null;
+        readonly inputRevision?: number;
+    };
     readonly run: {
         readonly inputMessageId: bigint;
         readonly approvedPlanArtifactId?: bigint | null;
@@ -135,6 +150,7 @@ export function buildWorkspaceResumeMessages(input: {
 
 async function collectVersionLineageIds(
     db: AppDatabase,
+    projectId: bigint,
     baseVersionId: bigint | null,
 ): Promise<string[]> {
     if (!baseVersionId) return [];
@@ -145,16 +161,17 @@ async function collectVersionLineageIds(
         const key = current.toString();
         if (visited.has(key)) break;
         visited.add(key);
-        lineage.push(key);
         const [row] = await db
             .select({
                 baseVersionId: projectVersions.baseVersionId,
                 previousVersionId: projectVersions.previousVersionId,
             })
             .from(projectVersions)
-            .where(eq(projectVersions.id, current))
+            .where(and(eq(projectVersions.id, current), eq(projectVersions.projectId, projectId)))
             .limit(1);
-        current = row?.baseVersionId ?? row?.previousVersionId ?? null;
+        if (!row) break;
+        lineage.push(key);
+        current = row.baseVersionId ?? row.previousVersionId;
     }
     return lineage;
 }
@@ -231,6 +248,8 @@ async function loadMessageAttachments(
         readonly confirmedScreenshotDigests: ReadonlySet<string>;
         readonly recentImageMessages: ReadonlySet<bigint>;
         readonly inputMessageId: bigint;
+        readonly projectId: bigint;
+        readonly workspaceId?: bigint;
     },
 ): Promise<{
     partsByMessageId: Map<bigint, UnifiedMessagePart[]>;
@@ -253,7 +272,17 @@ async function loadMessageAttachments(
         })
         .from(messageAssets)
         .innerJoin(assets, eq(messageAssets.assetId, assets.id))
-        .where(inArray(messageAssets.messageId, [...messageIds]))
+        .innerJoin(messages, eq(messages.id, messageAssets.messageId))
+        .where(
+            and(
+                inArray(messageAssets.messageId, [...messageIds]),
+                eq(messages.projectId, options.projectId),
+                options.workspaceId === undefined
+                    ? undefined
+                    : eq(assets.workspaceId, options.workspaceId),
+                eq(assets.status, "ready"),
+            ),
+        )
         .orderBy(asc(messageAssets.sortOrder));
 
     for (const row of rows) {
@@ -277,10 +306,19 @@ function formatInteractionHints(
         readonly kind: string;
         readonly promptPayload: unknown;
         readonly decisionPayload: unknown;
+        readonly bindingSnapshot?: unknown;
     }>,
+    currentInputRevision?: number,
 ): string[] {
     const hints: string[] = [];
     for (const item of interactions) {
+        const binding = item.bindingSnapshot as { inputRevision?: unknown } | null;
+        if (
+            item.kind === "plan_approval" &&
+            currentInputRevision !== undefined &&
+            binding?.inputRevision !== currentInputRevision
+        )
+            continue;
         const prompt = (item.promptPayload ?? {}) as Record<string, unknown>;
         const decision = (item.decisionPayload ?? {}) as Record<string, unknown>;
         if (item.kind === "clarification") {
@@ -425,6 +463,8 @@ async function loadRecentVisibleMessages(
         .where(
             and(
                 eq(messages.conversationId, ctx.conversation.id),
+                eq(messages.projectId, ctx.project.id),
+                isEffectiveMessage(),
                 gt(messages.sequence, coveredThroughSequence ?? 0n),
                 or(
                     eq(messages.role, "user"),
@@ -452,6 +492,7 @@ async function loadInitialDbRecords(
             .where(
                 and(
                     eq(conversationSummaries.conversationId, ctx.conversation.id),
+                    isEffectiveSummary(),
                     lineageIds.length > 0
                         ? or(
                               isNull(conversationSummaries.boundVersionId),
@@ -509,9 +550,160 @@ async function loadInitialDbRecords(
         ...baselines,
         summaryRows,
         answeredInteractions,
-        approvedPlan: approvedPlans[0],
+        approvedPlan:
+            ctx.operation.inputRevision !== undefined &&
+            approvedPlans[0]?.inputRevision !== ctx.operation.inputRevision
+                ? undefined
+                : approvedPlans[0],
         recentMessages: recentRows.reverse(),
     };
+}
+
+export async function loadIntentContext(db: AppDatabase, ctx: ContextAssemblyOpInput) {
+    const lineageIds = await collectVersionLineageIds(
+        db,
+        ctx.project.id,
+        ctx.operation.baseVersionId,
+    );
+    const [loaded, inputMessage, references, appliedInstructions, rejectedScopeRows] =
+        await Promise.all([
+            loadInitialDbRecords(db, ctx, lineageIds),
+            db
+                .select({ metadata: messages.metadata })
+                .from(messages)
+                .where(
+                    and(
+                        eq(messages.id, ctx.run.inputMessageId),
+                        eq(messages.projectId, ctx.project.id),
+                        eq(messages.conversationId, ctx.conversation.id),
+                    ),
+                )
+                .then((rows) => rows[0]),
+            loadIntentAttachmentRefs(db, ctx),
+            loadAppliedSteerRows(db, ctx),
+            db
+                .select()
+                .from(operationInteractions)
+                .where(
+                    and(
+                        eq(operationInteractions.operationId, ctx.operation.id),
+                        eq(operationInteractions.kind, "scope_change_confirmation"),
+                        eq(operationInteractions.status, "rejected"),
+                    ),
+                )
+                .orderBy(asc(operationInteractions.createdAt))
+                .limit(20),
+        ]);
+    const visualEdit = (inputMessage?.metadata as { visualEditRef?: unknown } | null)
+        ?.visualEditRef;
+    const mergedSteerTexts = appliedInstructions.map((row) => row.content);
+    const effectiveMessage = buildEffectiveMessage(ctx.userPrompt, mergedSteerTexts);
+    const evidence = buildIntentEvidence(loaded, appliedInstructions, ctx.run.inputMessageId);
+    return {
+        evidence,
+        effectiveMessage,
+        mergedSteerTexts,
+        mergedSteerRows: appliedInstructions.map((row) => ({
+            updatedAt: row.updatedAt,
+            content: row.content,
+        })),
+        references,
+        answeredInteractions: loaded.answeredInteractions,
+        scopeDecisionRows: [...loaded.answeredInteractions, ...rejectedScopeRows],
+        visualEdit:
+            visualEdit === undefined ? undefined : visualEditRefSchema.safeParse(visualEdit),
+    };
+}
+
+async function loadIntentAttachmentRefs(db: AppDatabase, ctx: ContextAssemblyOpInput) {
+    const rows = await db
+        .select({
+            id: assets.publicId,
+            name: assets.originalFilename,
+        })
+        .from(messageAssets)
+        .innerJoin(assets, eq(assets.id, messageAssets.assetId))
+        .innerJoin(messages, eq(messages.id, messageAssets.messageId))
+        .where(
+            and(
+                eq(messageAssets.messageId, ctx.run.inputMessageId),
+                eq(messages.projectId, ctx.project.id),
+                ctx.project.workspaceId === undefined
+                    ? undefined
+                    : eq(assets.workspaceId, ctx.project.workspaceId),
+                eq(assets.status, "ready"),
+                inArray(messageAssets.usageKind, [
+                    "issue_screenshot",
+                    "style_reference",
+                    "web_asset",
+                ]),
+            ),
+        );
+    return rows.map((row): IntentReference => ({
+        id: row.id,
+        kind: "resource",
+        mention: row.name.slice(0, 240),
+    }));
+}
+
+async function loadAppliedSteerRows(db: AppDatabase, ctx: ContextAssemblyOpInput) {
+    return db
+        .select({
+            id: messages.id,
+            content: messages.content,
+            updatedAt: operationInstructions.updatedAt,
+        })
+        .from(operationInstructions)
+        .innerJoin(messages, eq(messages.id, operationInstructions.messageId))
+        .where(
+            and(
+                eq(operationInstructions.operationId, ctx.operation.id),
+                eq(operationInstructions.status, "merged"),
+                eq(messages.projectId, ctx.project.id),
+                eq(messages.conversationId, ctx.conversation.id),
+            ),
+        )
+        .orderBy(asc(operationInstructions.appliedInputRevision), asc(messages.sequence))
+        .limit(200);
+}
+
+function buildIntentEvidence(
+    loaded: Awaited<ReturnType<typeof loadInitialDbRecords>>,
+    applied: readonly { id: bigint; content: string }[],
+    inputMessageId: bigint,
+): IntentEvidence[] {
+    const evidence: IntentEvidence[] = [];
+    const add = (kind: IntentEvidence["kind"], text: string) => {
+        if (text.trim()) evidence.push({ kind, text: text.slice(0, 1800) });
+    };
+    if (loaded.approvedPlan) add("plan", JSON.stringify(loaded.approvedPlan.contentJson));
+    for (const row of loaded.reqRows.filter((row) => row.status === "active").slice(0, 5)) {
+        add("requirement", `${row.title}: ${row.description}`);
+    }
+    for (const row of loaded.critRows.slice(0, 5)) add("acceptance", row.description);
+    for (const row of loaded.answeredInteractions
+        .filter((item) => item.kind === "clarification")
+        .slice(-4)) {
+        const prompt = (row.promptPayload ?? {}) as { question?: unknown };
+        const decision = (row.decisionPayload ?? {}) as { answer?: unknown; note?: unknown };
+        const question = String(prompt.question ?? "").trim();
+        const answer = String(decision.answer ?? decision.note ?? "").trim();
+        if (answer) {
+            evidence.push({
+                kind: "clarification",
+                text: answer.slice(0, 1800),
+                ...(question ? { question: question.slice(0, 600) } : {}),
+                answer: answer.slice(0, 1800),
+            });
+        }
+    }
+    const appliedIds = new Set(applied.map((row) => row.id));
+    for (const row of loaded.recentMessages.slice(-6)) {
+        if (row.id !== inputMessageId && !appliedIds.has(row.id)) {
+            add("history", `${row.role}: ${row.content}`);
+        }
+    }
+    return evidence.slice(0, 24);
 }
 
 function buildColdResumeFromLoaded(
@@ -639,15 +831,21 @@ function buildPromptForLoadedContext(
     loaded: Awaited<ReturnType<typeof loadInitialDbRecords>>,
     mode: SubmitMode,
     role: AgentRole,
+    intent?: IntentIR,
+    verifiedVisualRef?: VisualEditSourceRef | null,
 ) {
-    const visualEditRef = extractVisualEditRef(
-        loaded.recentMessages.filter((message) => message.id === ctx.run.inputMessageId),
-    );
+    const visualEditRef =
+        verifiedVisualRef === null
+            ? undefined
+            : (verifiedVisualRef ??
+              extractVisualEditRef(
+                  loaded.recentMessages.filter((message) => message.id === ctx.run.inputMessageId),
+              ));
     return assembleAgentPrompt({
         role,
         mode,
         userLocale: "zh-CN",
-        skills: detectNeededSkills(ctx.userPrompt, visualEditRef !== undefined),
+        skills: detectNeededSkills(ctx.userPrompt, visualEditRef !== undefined, intent),
         tools: buildToolSchemas(mode, role),
         baseVersionId: cold.baseVersionId,
         activeRequirements: cold.activeRequirements.map((r) => r.title),
@@ -670,8 +868,14 @@ export async function assembleInitialContext(
     ctx: ContextAssemblyOpInput,
     mode: SubmitMode,
     role: AgentRole,
+    intent?: IntentIR,
+    verifiedVisualRef?: VisualEditSourceRef | null,
 ): Promise<AssembledInitialContext> {
-    const lineageIds = await collectVersionLineageIds(deps.db, ctx.operation.baseVersionId);
+    const lineageIds = await collectVersionLineageIds(
+        deps.db,
+        ctx.project.id,
+        ctx.operation.baseVersionId,
+    );
     const loaded = await loadInitialDbRecords(deps.db, ctx, lineageIds);
     const cold = buildColdResumeFromLoaded(ctx, lineageIds, loaded);
     const endpoint = resolveEndpointCapabilities(deps.env, mode);
@@ -696,6 +900,8 @@ export async function assembleInitialContext(
         msgIds,
         {
             supportsVision,
+            projectId: ctx.project.id,
+            workspaceId: ctx.project.workspaceId,
             confirmedScreenshotDigests,
             inputMessageId: ctx.run.inputMessageId,
             recentImageMessages: new Set([
@@ -707,7 +913,15 @@ export async function assembleInitialContext(
             ]),
         },
     );
-    const assembled = buildPromptForLoadedContext(ctx, cold, loaded, mode, role);
+    const assembled = buildPromptForLoadedContext(
+        ctx,
+        cold,
+        loaded,
+        mode,
+        role,
+        intent,
+        verifiedVisualRef,
+    );
     const baseMessages = boundRecentConversation(
         buildConversationMessages(
             assembled.systemPrompt,
@@ -718,7 +932,10 @@ export async function assembleInitialContext(
         endpoint,
         mode === "plan" ? "planning" : "coding",
     );
-    const dynamicTailHints = formatInteractionHints(loaded.answeredInteractions);
+    const dynamicTailHints = formatInteractionHints(
+        loaded.answeredInteractions,
+        ctx.operation.inputRevision,
+    );
     return {
         messagesList: appendDynamicTailHints(baseMessages, dynamicTailHints),
         baseMessages,

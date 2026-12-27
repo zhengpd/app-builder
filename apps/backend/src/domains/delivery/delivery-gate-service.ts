@@ -88,7 +88,18 @@ export function evaluateMergeApprovalGate(input: {
     return { requiresConfirmation: false, nextHadPublicGate: false, reason: null };
 }
 
-async function assertNoPendingInstructions(tx: DatabaseTransaction, operationId: bigint) {
+export const PENDING_INSTRUCTIONS_MESSAGE =
+    "Unresolved follow-up instructions block version commit";
+
+export function isPendingInstructionConflict(error: unknown): boolean {
+    return (
+        error instanceof AppError &&
+        error.statusCode === 409 &&
+        error.message === PENDING_INSTRUCTIONS_MESSAGE
+    );
+}
+
+export async function assertNoPendingInstructions(tx: DatabaseTransaction, operationId: bigint) {
     const unresolved = await tx
         .select({ id: operationInstructions.id })
         .from(operationInstructions)
@@ -107,7 +118,7 @@ async function assertNoPendingInstructions(tx: DatabaseTransaction, operationId:
         throw new AppError({
             statusCode: 409,
             code: "VALIDATION_ERROR",
-            message: "Unresolved follow-up instructions block version commit",
+            message: PENDING_INSTRUCTIONS_MESSAGE,
         });
     }
 }

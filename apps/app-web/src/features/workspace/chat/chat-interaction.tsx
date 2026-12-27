@@ -205,9 +205,11 @@ function PendingInteractionActions({
                     {isRevisingThis ? t.workspace.planCardRevising : t.workspace.hitlModifyPlan}
                 </Button>
             ) : null}
-            <Button variant="ghost" disabled={busy} onClick={() => respond("reject")}>
-                {t.workspace.hitlReject}
-            </Button>
+            {kind !== "clarification" ? (
+                <Button variant="ghost" disabled={busy} onClick={() => respond("reject")}>
+                    {t.workspace.hitlReject}
+                </Button>
+            ) : null}
         </div>
     );
 }

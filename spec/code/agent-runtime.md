@@ -12,6 +12,7 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 4. 裁决操作状态：
    - 存在 `ready` 或 `running` 任务：保持 `running`。
    - 所有剩余工作均阻塞于 `pending` 交互：落盘 `operation_checkpoints`，置 `waiting_for_user` 并释放计算资源。
+   - `explain_only` 在 Plan 或 Build 中只读回答后按无变更成功收口，关闭预算时钟并释放已持有的写入权。保留原操作类型、认领与互斥规则，不进入以下计划或候选交付分支。
    - `Plan` 全部任务成功：产出 `plan` 修订 Artifact 并置 `succeeded`。
    - `Build` 编码任务成功：进入候选构建 → 隔离验证 → 风险影响评估；必要验证失败且修复预算未耗尽时，新建 `repair` 任务并重新验证；通过验证及必要审批后执行[数据交接](application-runtime.md)与原子提交。
 
@@ -20,17 +21,22 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 - **即时控制信号（Interrupt / Steer）**：用户暂停/取消请求在事务内将 `status` 写为 `pausing` / `cancelling` 并通过 `closeRunClock` 关闭预算时钟，同时写入 `pubsub:operation-control` outbox 行。发布器将其投递到 Redis `ab:operation:control` 频道，Worker 用 `enableReadyCheck: false` 的独立订阅连接接收并对当前活跃 `controller` 触发 abort。控制中止抛出专用 `OperationControlInterrupt`（区别于预算/失败），立即中止活跃 `ModelRequest` 和可中断沙箱命令，跳过当前工具批次剩余调用并补齐跳过 tool_result；被中止任务 Execution 在暂停时置 `interrupted`（递增 `lease_generation`）并在取消时置 `cancelled`，Task/Step 置 `cancelled` 且不消耗后续任务技术重试计数，最终 Run 落 `paused` 或 `cancelled`（不写 `BUDGET_EXCEEDED` / `INTERNAL_ERROR`）。处于 SQLite 正式交接或版本提交事务期间不撕毁事务，在提交前检查信号。
 - **控制消息漏收兜底**：DB 控制状态是权威来源。Worker 若漏收 Pub/Sub 消息，因预算时钟已在请求落库时关闭而不会多计时间；Worker 仍在 turn 边界读取 DB 控制状态完成 `pausing` / `cancelling` 到 `paused` / `cancelled` 的幂等收尾。暂停前先将未决的 `running`/`unknown` 工具行关闭为 `failed`（`EXECUTION_INTERRUPTED`，不自动重放，关闭后迟到结果不会覆盖状态），再用不带已中止 signal 的沙箱句柄保存当前文件检查点并落 `paused`；恢复时校验检查点覆盖最近一次沙箱写入，缺失或未覆盖时拒绝用旧基底/旧快照盲目覆盖（返回冲突提示）。终态 `failed`/`cancelled` 收口也在同一行锁事务关闭遗留 `running`/`unknown` 非只读工具为 `failed`，避免手动重试被永久阻塞。
 - **预算与终态时钟细节**：沙箱命令因 signal 拒绝时优先抛出规范化的 `signal.reason`（预算 `durationLimitError`）。验证记录对每个失败 Run 最多落一条终态失败或不确定记录；失败候选质量报告在工作台按候选 ID 展示，不复用上一正式版本报告。Plan 交接 `succeeded` 与 Build 提交 `succeeded` 均在同一 SQL 更新中关闭时钟，Worker 在落终态后崩溃时由恢复器兜底关闭残留 `active_since_ms`。
+- **修复轮与交付一致性**：修复轮返回最新 `finish_build` 结果，下一轮 QA 和正式提交使用最新构建摘要与 `acceptanceScript`。修复提供新脚本时替换；未提供时沿用上一份失败脚本，不得因字段缺失绕过业务断言。平台固定验收始终执行，QA 不发起模型调用。恢复消费交互审批时使用有界冲突重试并响应取消信号；预期内的批准失效进入重新规划，不作终态失败。
 - **4 个确定性安全点**：派发新任务尝试前、发起新模型请求前、执行有副作用工具前、进入候选构建或正式交付前。`append_at_safe_point` 指令与常规预算复核在这些安全点裁决，`steer` 指令在中止活跃流后立即在最近的模型/工具边界完成范围评估并继续执行。
 
 ### 动态 DAG 路由模板
 
+按[混合式意图识别](intent-recognition.md)裁决路由。表中任务图是完整调度目标。V1 先在现有执行流程中落实只读、局部修改和常规分支，保留模式约束和必要验证。
+
 | 路由类型 | 适用场景 | 任务图结构 | 说明 |
 |---|---|---|---|
-| `explain_only` | Plan 只读咨询或代码解释 | `engineer(read_only)` | 不写源码、不建沙箱 |
+| `explain_only` | Plan 或 Build 明确的纯咨询或代码解释 | `engineer(read_only)` | 不写源码、不建沙箱 |
 | `plan_only` | Plan 需求规划与修订 | `product_manager` → (`architect` ∥ `designer`，按需) | 仅写 `plan` Artifact，不改 `project_requirements` |
-| `micro_edit` | 文案、颜色、间距、Visual Edit 单点改动 | `engineer` → `qa_engineer(targeted)` | 跳过上游规划与架构角色 |
+| `micro_edit` | V1：单点颜色与纯静态文案（间距除外）；完整目标另含间距等单点调整 | `engineer` → `qa_engineer(targeted)` | 跳过上游规划与架构角色 |
 | `feature_iteration` | 已有版本新增功能、接口或兼容字段 | `product_manager(delta)` → `engineer` → `qa_engineer(regression)` | 含需求增量与跨版本业务回归 |
 | `greenfield_fullstack` | 从零创建全栈应用 | `product_manager` → (`architect` ∥ `designer`) → `engineer` → `qa_engineer(full)` | Architect 与 Designer 并行 |
+
+V1 角色参与边界：Build 内不为每个增量请求固定追加纯文本 Product Manager 摘要简报，意图 IR 的目标、约束与范围摘要直接提供给 Engineer。Build 的 Architect 与 Designer 辅助简报沿用按需触发条件，不因 `greenfield_fullstack` 强制无条件调用。所有辅助简报注入下游角色时必须附带“仅为辅助参考，不得覆盖用户原话与已确认范围”的边界声明，并在简报之间检查暂停与 Steer 控制信号。`feature_iteration` 的回归验证与 `greenfield_fullstack` 的全量验证必须在隔离沙箱内执行针对目标与保留行为的可执行检查，不得只在任务标题或描述文案上体现差异。
 
 写入 `agent_tasks` 与 `agent_task_dependencies` 前必须执行拓扑校验，拒绝环、自依赖、未知角色、超过最大深度（默认 8）或最大任务数（默认 20）。
 

@@ -69,15 +69,15 @@
 | Method & Path | 幂等 | 核心契约 |
 |---|---|---|
 | `GET /api/v1/projects/:projectId/operations` | - | 列出 `plan` / `build` / `restore` 操作历史与用量汇总 |
-| `GET /api/v1/projects/:projectId/operations/:operationId` | - | 返回操作状态、Task/Step 概要、pending 交互、候选摘要、用量与 `eventCursor`；可选布尔 `latestCandidateTreeAvailable=false`（如失败候选 `commitOid` 为 `uncommitted`、无 Git 代码树）时工作台隐藏「候选代码树」入口且不请求候选 `/tree`（不影响候选质量报告与 `latestCandidateId` 其他用途） |
+| `GET /api/v1/projects/:projectId/operations/:operationId` | - | 返回操作状态、Task/Step 概要、候选摘要、用量与 `eventCursor`；`interactions` 与 `pendingInteractionIds` 只包含有 `interaction.requested` 发布事实的交互（含已发布的 `expired`/`superseded` 历史），不含工具/进程遗留但未发布的 `pending` 行。可选布尔 `latestCandidateTreeAvailable=false` 时工作台隐藏「候选代码树」入口 |
 | `GET /api/v1/projects/:projectId/operations/:operationId/steps` | - | 按需拉取操作下各步骤及脱敏 `toolCalls[]`（含人类可读动作摘要、状态含 `unknown`、耗时）与 `detailPurged: boolean`（终态超 30 天清理标识） |
 | `POST /api/v1/projects/:projectId/operations/:operationId/interrupt` | - | 仅运行中 `build` 可调用：即时中止活跃模型流与可中断命令，核对副作用并落盘检查点进入 `pausing → paused`，保留写入权 |
 | `POST /api/v1/projects/:projectId/operations/:operationId/resume` | - | `paused → preparing`，重查写入权、未决 `unknown` 工具对账与版本 |
 | `POST /api/v1/projects/:projectId/operations/:operationId/stop` | - | 非终态 → `cancelling`，彻底终止并释放写入权，重复停止返回实际状态 |
 | `POST /api/v1/projects/:projectId/operations/:operationId/retry` | 必带 | 仅 `failed`/`cancelled` 操作可调用；核对 `expectedCurrentVersionId` 与所选 `baseVersionId`，创建关联新操作 |
 | `POST /api/v1/projects/:projectId/operations/:operationId/instructions` | 必带 | `{ content, clientSubmitId, deliveryMode: "steer"/"append_at_safe_point", resumeIfPaused?, assets?, visualEditRef? }`；默认 `steer` 即时转向，支持在 `paused` 态携带 `resumeIfPaused: true` 一并恢复 |
-| `POST /api/v1/projects/:projectId/operations/:operationId/interactions/:interactionId/respond` | 必带 | 条件解决 `pending` 交互，提交结构化决定（澄清、计划批准、公开/高影响合并审批、外部 API 降级等） |
-| `POST /api/v1/projects/:projectId/operations/:operationId/interactions/:interactionId/revalidate` | 必带 | 对 `expired`/`superseded` 审批卡重验候选、权限与分享状态并签发新 `pending` 卡片 |
+| `POST /api/v1/projects/:projectId/operations/:operationId/interactions/:interactionId/respond` | 必带 | 条件解决 `pending` 交互并核对当前绑定（含 `plan_approval` 的 `inputRevision`），提交结构化决定；`clarification` 仅接受 `answer` |
+| `POST /api/v1/projects/:projectId/operations/:operationId/interactions/:interactionId/revalidate` | 必带 | 仅对当前 `waiting_for_user` 操作中的已发布 `expired`/`superseded` 卡重验；绑定仍适用时按当前修订重建快照并签发新 `pending` 卡，否则 409 且不遗留新卡 |
 | `GET /api/v1/projects/:projectId/artifacts/:artifactId` | - | 所有者只读获取计划、架构、设计、兼容性报告、影响评估等结构化 Artifact 内容 |
 
 ### 版本、候选源码、恢复、质量与导出（11 个）
@@ -136,7 +136,7 @@
 | `message.created` / `message.completed` | `conversationId`、`messageId`、`clientMessageId?`、`role`、`type`、`sequence`、`content`、`status` | 是 |
 | `message.delta` | `conversationId`、`messageId`、`deltaText`（瞬时聚合，最终以 `message.completed` 为准） | 否 |
 | `instruction.appended` / `instruction.resolved` | `operationId`、`instructionId`、`status`、`scopeDecision?`、`inputRevision?` | 是 |
-| `interaction.requested` / `resolved` / `expired` / `superseded` | `operationId`、`interactionId`、`kind`、`blockingScope`、`status`、`promptPayload?`、`expiresAt?` | 是 |
+| `interaction.requested` / `resolved` / `expired` / `superseded` | `operationId`、`interactionId`、`kind`、`blockingScope`、`status`；`interaction.requested` 必含 `promptPayload`（可含 `expiresAt`） | 是 |
 | `artifact.created` / `build.status_changed` / `verification.status_changed` | `operationId`、`artifactId?`、`candidateId?`、`buildId?`、`verificationRunId?`、`status`、`verdict?`、`summary?` | 是 |
 | `version.committed` / `preview.status_changed` / `share.updated` | `versionId?`、`versionNumber?`、`previewId?`、`runtimeGeneration?`、`active?`（严禁含分享令牌原文） | 是 |
 | `stream.heartbeat` / `stream.snapshot_required` | `serverTime` / `reason` | 否 |

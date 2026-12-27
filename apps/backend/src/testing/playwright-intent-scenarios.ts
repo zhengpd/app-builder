@@ -1,0 +1,9 @@
+export const dataQuestion = "数据如何保存？";
+export const dataAnswer = "任务数据会保存在应用自己的存储中。";
+export const ownershipRequest = "每人只能看到自己的任务，现有任务的归属还不明确。";
+export const ownershipQuestion = "历史任务应当归属于哪位用户？";
+export const publicAccessRequirement = "公开工具不得要求登录。";
+export const loginRequest = "给公开工具增加强制登录。";
+export const loginConflict = "强制登录与已确认的公开访问要求冲突。";
+export const planRequest = "Build a board.";
+export const planSummary = "Plan the task board and verify adding and moving tasks.";

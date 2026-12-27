@@ -3,13 +3,14 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { DEFAULT_TOOL_REGISTRY } from "../agents/tool-registry.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
-import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import type { DatabaseExecutor, DatabaseTransaction } from "../infrastructure/db/tx.js";
 import {
     agentExecutions,
     agentSteps,
     agentTasks,
     agentToolCalls,
     artifacts,
+    operationEvents,
     operationInteractions,
     projectOperations,
 } from "../infrastructure/db/schema/index.js";
@@ -50,7 +51,7 @@ function redactStructuredValue(value: unknown): unknown {
 }
 
 async function insertPlanArtifact(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     projectId: bigint,
     operationId: bigint,
     contentJson: { summary: string; acceptanceCriteria: string[] },
@@ -85,8 +86,47 @@ async function insertPlanArtifact(
     return { planPublicId, inputRevision: op?.inputRevision ?? 1 };
 }
 
+export async function supersedeUnpublishedPendingInteractions(
+    db: DatabaseTransaction,
+    operationId: bigint,
+    now: Date,
+): Promise<void> {
+    const pending = await db
+        .select()
+        .from(operationInteractions)
+        .where(
+            and(
+                eq(operationInteractions.operationId, operationId),
+                eq(operationInteractions.blockingScope, "operation"),
+                eq(operationInteractions.status, "pending"),
+            ),
+        );
+    if (!pending.length) return;
+    const events = await db
+        .select({ payload: operationEvents.payload })
+        .from(operationEvents)
+        .where(
+            and(
+                eq(operationEvents.operationId, operationId),
+                eq(operationEvents.eventType, "interaction.requested"),
+            ),
+        );
+    const published = new Set(
+        events
+            .map((event) => (event.payload as { interactionId?: unknown })?.interactionId)
+            .filter(Boolean),
+    );
+    const staleIds = pending.filter((row) => !published.has(row.publicId)).map((row) => row.id);
+    if (staleIds.length) {
+        await db
+            .update(operationInteractions)
+            .set({ status: "superseded", resolvedAt: now, updatedAt: now })
+            .where(inArray(operationInteractions.id, staleIds));
+    }
+}
+
 export async function persistPlanApprovalRecords(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: {
         readonly projectId: bigint;
         readonly operationId: bigint;
@@ -120,7 +160,7 @@ export async function persistPlanApprovalRecords(
 }
 
 export async function persistClarificationInteraction(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: {
         readonly projectId: bigint;
         readonly operationId: bigint;
@@ -135,6 +175,11 @@ export async function persistClarificationInteraction(
         ...(input.options && input.options.length > 0 ? { options: [...input.options] } : {}),
         ...(input.reason ? { reason: input.reason } : {}),
     };
+    const [op] = await db
+        .select({ inputRevision: projectOperations.inputRevision })
+        .from(projectOperations)
+        .where(eq(projectOperations.id, input.operationId))
+        .limit(1);
     await db.insert(operationInteractions).values({
         publicId: interactionPublicId,
         projectId: input.projectId,
@@ -143,7 +188,7 @@ export async function persistClarificationInteraction(
         blockingScope: "operation",
         status: "pending",
         promptPayload,
-        bindingSnapshot: { question: input.question },
+        bindingSnapshot: { question: input.question, inputRevision: op?.inputRevision },
         expiresAt: new Date(Date.now() + INTERACTION_TTL_MS),
     });
     return { interactionId: interactionPublicId };

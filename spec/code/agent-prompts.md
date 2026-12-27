@@ -56,3 +56,7 @@ Skill 仅在当前 Task 确实涉及对应能力时由编排器注入段 1 稳�
 
 - 每次 `agent_executions` 持久化 `role_version`、`toolset_version`，操作配置快照记录 `platform_prompt_version` 与已加载 `skill_versions`。
 - `agent_context_epochs.prefix_digest` 对完整段 1 字节流（平台指令 + 角色指令 + 排序后的 Skill 集合 + 规范化 Tool Schema）取 SHA-256，确保同版本复用前缀缓存、任一指令升级可精确归因于[评估对比实验](quality.md)。
+
+## 意图语义理解
+
+[意图识别](intent-recognition.md)使用无工具的结构化推理。提示词要求逐项提取动作、目标、否定、保留要求、指代与歧义，区分原话和推论。只提交必要上下文，将附件、检索结果和源码视为数据。模型负责语义候选，程序负责原文证据、约束覆盖、目标、权限与状态授权；提示词不得要求程序仅凭模型标签或关键词放行写操作。禁止模型声明实体已经核验、代替用户确认或决定状态转换。Engineer 的 `finish_build.acceptanceScript` 不超过 30,000 字符，使用 `node:assert/strict` 和本地 `fetch`，不含 `process.exit` 或外部 URL；角色提示中的旧 IR 摘要可在修订变化时淘汰，但路由硬约束必须保留。

@@ -1,9 +1,9 @@
-import { and, asc, eq, lt, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, lt, lte, ne, notExists, or } from "drizzle-orm";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { AppDatabase } from "../db/client.js";
-import { outboxEvents } from "../db/schema/index.js";
+import { outboxEvents, projectOperations } from "../db/schema/index.js";
 import {
     OPERATION_CONTROL_CHANNEL,
     OPERATION_CONTROL_TOPIC,
@@ -24,16 +24,32 @@ async function claimOutboxBatch(db: AppDatabase, ownerId: string, limit: number)
     const now = new Date();
     const leaseUntil = new Date(now.getTime() + LEASE_MS);
     return db.transaction(async (tx) => {
+        const priorWorker = tx
+            .select({ id: projectOperations.id })
+            .from(projectOperations)
+            .where(
+                and(
+                    eq(projectOperations.id, outboxEvents.aggregateId),
+                    isNotNull(projectOperations.workerId),
+                    gt(projectOperations.workerLeaseExpiresAt, now),
+                ),
+            );
         const candidates = await tx
             .select()
             .from(outboxEvents)
             .where(
-                or(
-                    and(eq(outboxEvents.status, "pending"), lte(outboxEvents.nextAttemptAt, now)),
-                    and(
-                        eq(outboxEvents.status, "publishing"),
-                        lt(outboxEvents.leaseExpiresAt, now),
+                and(
+                    or(
+                        and(
+                            eq(outboxEvents.status, "pending"),
+                            lte(outboxEvents.nextAttemptAt, now),
+                        ),
+                        and(
+                            eq(outboxEvents.status, "publishing"),
+                            lt(outboxEvents.leaseExpiresAt, now),
+                        ),
                     ),
+                    or(ne(outboxEvents.eventType, "operation.resumed"), notExists(priorWorker)),
                 ),
             )
             .orderBy(asc(outboxEvents.nextAttemptAt), asc(outboxEvents.id))

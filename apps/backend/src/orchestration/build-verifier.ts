@@ -171,13 +171,14 @@ export function checkSqlMigrationCompatibility(
 
 const MIGRATION_VERIFY_SCRIPT = [
     "rm -rf /tmp/verify-data && mkdir -p /tmp/verify-data",
-    "DATA_DIR=/tmp/verify-data DATABASE_URL=file:/tmp/verify-data/app.db npx drizzle-kit migrate",
+    "APP_DATA_DIR=/tmp/verify-data DATABASE_URL=file:/tmp/verify-data/app.db npx --no-install drizzle-kit migrate",
 ].join(" && ");
 
 const HEALTH_VERIFY_SCRIPT = [
     "mkdir -p /tmp/verify-data",
-    "PORT=3000 HOST=127.0.0.1 APP_MODE=preview_owner DATA_DIR=/tmp/verify-data node dist/server/runtime/server.js >/tmp/ab-verify-server.log 2>&1 &",
+    "PORT=3000 HOST=127.0.0.1 APP_MODE=preview_owner APP_DATA_DIR=/tmp/verify-data DATABASE_URL=file:/tmp/verify-data/app.db node dist/server/runtime/server.js >/tmp/ab-verify-server.log 2>&1 &",
     "SERVER_PID=$!",
+    "trap 'kill $SERVER_PID 2>/dev/null || true; wait $SERVER_PID 2>/dev/null || true' EXIT",
     "HEALTH_OK=0",
     "for i in 1 2 3 4 5 6 7 8 9 10; do",
     `    if node -e 'fetch("http://127.0.0.1:3000/__ab/health").then(r=>r.ok?r.json():null).then(d=>process.exit(d&&d.status==="ok"?0:1)).catch(()=>process.exit(1))' 2>/dev/null; then`,

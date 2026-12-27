@@ -1,3 +1,4 @@
+import type { IntentIR } from "./intent/schema.js";
 import type { SkillId } from "../agents/prompt-assembler.js";
 
 export interface LoopCompactionState {
@@ -31,11 +32,22 @@ const SKILL_PATTERNS: ReadonlyArray<{ readonly skill: SkillId; readonly pattern:
     },
 ];
 
-export function detectNeededSkills(prompt: string, hasVisualEdit: boolean): SkillId[] {
+export function detectNeededSkills(
+    prompt: string,
+    hasVisualEdit: boolean,
+    intent?: IntentIR,
+): SkillId[] {
     const matched = new Set<SkillId>();
     if (hasVisualEdit) matched.add("visual-edit-precision");
-    for (const entry of SKILL_PATTERNS) {
-        if (entry.pattern.test(prompt)) matched.add(entry.skill);
+    const positive = intent?.actions
+        .filter((action) => action.kind !== "explain" && action.kind !== "diagnose")
+        .map((action) => action.description)
+        .join("\n");
+    for (const { skill, pattern } of SKILL_PATTERNS) {
+        if (pattern.test(positive ?? prompt)) matched.add(skill);
+    }
+    if (intent?.targets.some((target) => target.kind === "permission")) {
+        matched.add("auth-and-permissions");
     }
     return [...matched].sort((a, b) => a.localeCompare(b));
 }

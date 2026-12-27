@@ -7,8 +7,6 @@ import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import {
     beginTrackedToolCall,
-    persistClarificationInteraction,
-    persistPlanApprovalRecords,
     recordAgentToolCallBestEffort,
     redactSensitiveToolText,
     settleTrackedToolCall,
@@ -76,6 +74,7 @@ export interface ToolFinishedSignal {
     readonly interactionId?: string;
     readonly options?: readonly string[];
     readonly reason?: string;
+    readonly acceptanceScript?: string;
 }
 
 export interface ToolExecutionResult {
@@ -386,7 +385,7 @@ async function handleSandboxExec(
 }
 
 async function handleRequestClarification(
-    ctx: ToolExecutionContext,
+    _ctx: ToolExecutionContext,
     args: Record<string, unknown>,
 ): Promise<ToolExecutionResult> {
     const question = String(args.question ?? "").trim();
@@ -396,26 +395,10 @@ async function handleRequestClarification(
         : undefined;
     const reason =
         typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : undefined;
-    const persisted =
-        ctx.db && ctx.projectId && ctx.operationId
-            ? await persistClarificationInteraction(ctx.db, {
-                  projectId: ctx.projectId,
-                  operationId: ctx.operationId,
-                  question,
-                  options,
-                  reason,
-              })
-            : undefined;
     return {
         ok: true,
         output: "Clarification requested.",
-        finished: {
-            kind: "clarification",
-            summary: question,
-            interactionId: persisted?.interactionId,
-            options,
-            reason,
-        },
+        finished: { kind: "clarification", summary: question, options, reason },
     };
 }
 
@@ -428,25 +411,11 @@ async function handleFinishPlan(
     const criteria = Array.isArray(args.acceptanceCriteria)
         ? args.acceptanceCriteria.map((c) => String(c)).filter(Boolean)
         : [];
-    const persisted =
-        ctx.db && ctx.projectId && ctx.operationId
-            ? await persistPlanApprovalRecords(ctx.db, {
-                  projectId: ctx.projectId,
-                  operationId: ctx.operationId,
-                  summary,
-                  acceptanceCriteria: criteria,
-              })
-            : undefined;
+    void ctx;
     return {
         ok: true,
         output: "Plan submitted for user approval.",
-        finished: {
-            kind: "plan",
-            summary,
-            acceptanceCriteria: criteria,
-            planArtifactId: persisted?.planArtifactId,
-            interactionId: persisted?.interactionId,
-        },
+        finished: { kind: "plan", summary, acceptanceCriteria: criteria },
     };
 }
 
@@ -551,10 +520,27 @@ async function dispatchToolCall(
             return handleFinishPlan(ctx, args);
         case "finish_build": {
             const summary = String(args.summary ?? "Build implementation complete.").trim();
+            if (
+                typeof args.acceptanceScript === "string" &&
+                args.acceptanceScript.length > 30_000
+            ) {
+                return {
+                    ok: false,
+                    output: "acceptanceScript exceeds the 30,000 character limit.",
+                };
+            }
+            const acceptanceScript =
+                typeof args.acceptanceScript === "string" && args.acceptanceScript.trim()
+                    ? args.acceptanceScript
+                    : undefined;
             return {
                 ok: true,
                 output: "Signaled build completion.",
-                finished: { kind: "build", summary },
+                finished: {
+                    kind: "build",
+                    summary,
+                    ...(acceptanceScript ? { acceptanceScript } : {}),
+                },
             };
         }
         default:

@@ -15,6 +15,7 @@
         "typecheck": "pnpm -r typecheck",
         "test": "node scripts/test-runner.mjs",
         "test:e2e": "node scripts/test-e2e-isolated.mjs",
+        "test:live": "pnpm --filter @app-builder/backend exec node --env-file-if-exists=../../.env --import tsx src/orchestration/intent/evaluation-live.ts --live",
         "build": "pnpm --filter @app-builder/contracts build && pnpm --filter @app-builder/backend build && pnpm --filter @app-builder/app-web build"
     },
     "devDependencies": {

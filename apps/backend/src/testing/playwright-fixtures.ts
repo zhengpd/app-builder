@@ -4,6 +4,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { nanoid } from "nanoid";
 import { createApiServer } from "../api/create-api-server.js";
+import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import { requireSession } from "../api/http-helpers.js";
 import { loadBackendEnv } from "../config/env.js";
 import { runServer } from "../entrypoints/run-server.js";
@@ -30,6 +31,8 @@ import { createLogger } from "../infrastructure/logger.js";
 import { createRedisRateLimiter } from "../infrastructure/rate-limiter.js";
 import { createPostgresProbe, createRedisProbe } from "../infrastructure/readiness.js";
 import { createLocalObjectStore } from "../infrastructure/storage/local-object-store.js";
+
+import { runIntentFixture, seedIntentRequirement } from "./playwright-intent-fixtures.js";
 
 if (process.env.NODE_ENV !== "test" || process.env.AB_E2E_FIXTURE_SERVER !== "1") {
     throw new Error("Playwright fixtures require the test runner");
@@ -103,14 +106,32 @@ app.post<{ Params: { projectId: string; operationId: string } }>(
                 .update(projectOperations)
                 .set({ status: "waiting_for_user", phase: "planning" })
                 .where(eq(projectOperations.id, operation.id));
+            const interactionId = nanoid(21);
+            const promptPayload = { message: "Review the proposed inventory plan." };
             await tx.insert(operationInteractions).values({
-                publicId: nanoid(21),
+                publicId: interactionId,
                 projectId: project.id,
                 operationId: operation.id,
                 kind: "plan_approval",
                 blockingScope: "operation",
-                promptPayload: { message: "Review the proposed inventory plan." },
+                promptPayload,
                 bindingSnapshot: {},
+            });
+            await appendOperationEvent(tx, {
+                projectId: project.id,
+                projectPublicId: project.publicId,
+                operationId: operation.id,
+                operationPublicId: operation.publicId,
+                eventType: "interaction.requested",
+                visibility: "user",
+                payload: {
+                    operationId: operation.publicId,
+                    interactionId,
+                    kind: "plan_approval",
+                    blockingScope: "operation",
+                    status: "pending",
+                    promptPayload,
+                },
             });
         });
         return reply.code(204).send();
@@ -167,6 +188,27 @@ app.post<{ Params: { projectId: string } }>(
                 .set({ currentVersionId: version!.id })
                 .where(eq(projects.id, project.id));
         });
+        return reply.code(204).send();
+    },
+);
+
+app.post<{ Params: { projectId: string; operationId: string } }>(
+    "/__e2e/projects/:projectId/operations/:operationId/execute-intent",
+    async (request, reply) => {
+        const project = await getFixtureProject(request, request.params.projectId);
+        if (!project) return reply.code(404).send();
+        const data = await runIntentFixture(deps, logger, project, request.params.operationId);
+        if (!data) return reply.code(404).send();
+        return { data };
+    },
+);
+
+app.post<{ Params: { projectId: string } }>(
+    "/__e2e/projects/:projectId/confirmed-access-requirement",
+    async (request, reply) => {
+        const project = await getFixtureProject(request, request.params.projectId);
+        if (!project) return reply.code(404).send();
+        await seedIntentRequirement(db, project.id);
         return reply.code(204).send();
     },
 );

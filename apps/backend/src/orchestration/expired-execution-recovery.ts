@@ -1,5 +1,9 @@
+import {
+    cancelUnresolvedInstructions,
+    lockInstructionConversations,
+} from "./instruction-revisions.js";
 import { closeRunClock } from "./run-budget.js";
-import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import { isTerminalOperationStatus } from "../domains/operations/state-machine.js";
@@ -233,6 +237,48 @@ async function closeRemainingOperationTasks(
     );
 }
 
+async function hasReadOnlyExecutionFacts(
+    tx: DatabaseTransaction,
+    operationId: bigint,
+): Promise<boolean> {
+    const [readOnlyTask] = await tx
+        .select({ id: agentTasks.id })
+        .from(agentTasks)
+        .where(
+            and(
+                eq(agentTasks.runId, operationId),
+                eq(agentTasks.role, "engineer"),
+                eq(agentTasks.kind, "analyze"),
+                isNotNull(agentTasks.startedAt),
+            ),
+        )
+        .limit(1);
+    if (!readOnlyTask) return false;
+    const [writeTask] = await tx
+        .select({ id: agentTasks.id })
+        .from(agentTasks)
+        .where(
+            and(
+                eq(agentTasks.runId, operationId),
+                inArray(agentTasks.kind, ["implement", "verify", "deliver"]),
+                isNotNull(agentTasks.startedAt),
+            ),
+        )
+        .limit(1);
+    if (writeTask) return false;
+    const [nonReadOnlyTool] = await tx
+        .select({ id: agentToolCalls.id })
+        .from(agentToolCalls)
+        .where(
+            and(
+                eq(agentToolCalls.operationId, operationId),
+                ne(agentToolCalls.sideEffectLevel, "read_only"),
+            ),
+        )
+        .limit(1);
+    return !nonReadOnlyTool;
+}
+
 export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()): Promise<void> {
     const expired = await db
         .select({ id: agentExecutions.id, operationId: agentExecutions.runId })
@@ -241,6 +287,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
         .limit(30);
     for (const execution of expired) {
         await db.transaction(async (tx) => {
+            await lockInstructionConversations(tx, execution.operationId);
             const [operation] = await tx
                 .select()
                 .from(projectOperations)
@@ -380,9 +427,15 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                 .limit(1);
             if (otherLive) return;
             if (operation.status !== "running") {
+                const readOnlyBuild =
+                    operation.kind === "build"
+                        ? await hasReadOnlyExecutionFacts(tx, operation.id)
+                        : false;
                 const canPause =
                     operation.status === "pausing" &&
-                    (operation.kind === "plan" || (Boolean(saved) && snapshotCoversWrites));
+                    (operation.kind === "plan" ||
+                        readOnlyBuild ||
+                        (Boolean(saved) && snapshotCoversWrites));
                 const nextStatus =
                     operation.status === "cancelling"
                         ? "cancelled"
@@ -410,6 +463,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     now,
                 );
                 if (isTerminal) {
+                    await cancelUnresolvedInstructions(tx, operation.id, now);
                     await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
                 }
                 const [interruptedProject] = await tx
@@ -449,10 +503,14 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     ),
                 )
                 .limit(1);
+            const readOnlyBuild =
+                operation.kind === "build"
+                    ? await hasReadOnlyExecutionFacts(tx, operation.id)
+                    : false;
             const retry =
                 !unknown &&
                 !external &&
-                (operation.kind === "plan" || (!!saved && snapshotCoversWrites));
+                (operation.kind === "plan" || readOnlyBuild || (!!saved && snapshotCoversWrites));
             const status = retry ? "preparing" : "failed";
             const errorCode = retry ? null : "INTERNAL_ERROR";
             await tx
@@ -488,6 +546,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                 },
             });
             if (!retry) {
+                await cancelUnresolvedInstructions(tx, operation.id, now);
                 await closeRemainingOperationTasks(tx, operation.id, "failed", now);
                 await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
                 return;
@@ -539,6 +598,7 @@ export async function recoverOrphanedRunningOperations(
     let recovered = 0;
     for (const candidate of candidates) {
         const didRecover = await db.transaction(async (tx) => {
+            await lockInstructionConversations(tx, candidate.id);
             const [operation] = await tx
                 .select()
                 .from(projectOperations)
@@ -615,9 +675,14 @@ export async function recoverOrphanedRunningOperations(
                     operation.id,
                     savedWorkspace?.createdAt,
                 );
+                const readOnlyBuild =
+                    operation.kind === "build"
+                        ? await hasReadOnlyExecutionFacts(tx, operation.id)
+                        : false;
                 const canPause =
                     operation.status === "pausing" &&
                     (operation.kind === "plan" ||
+                        readOnlyBuild ||
                         (Boolean(savedWorkspace) && snapshotCoversWrites));
                 const nextStatus =
                     operation.status === "cancelling"
@@ -646,6 +711,7 @@ export async function recoverOrphanedRunningOperations(
                     now,
                 );
                 if (isTerminal) {
+                    await cancelUnresolvedInstructions(tx, operation.id, now);
                     await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
                 }
                 const [project] = await tx
@@ -690,9 +756,15 @@ export async function recoverOrphanedRunningOperations(
                     ),
                 )
                 .limit(1);
+            const readOnlyBuild =
+                operation.kind === "build"
+                    ? await hasReadOnlyExecutionFacts(tx, operation.id)
+                    : false;
             const canResume =
                 !unresolved &&
-                (operation.kind === "plan" || (Boolean(savedWorkspace) && snapshotCoversWrites));
+                (operation.kind === "plan" ||
+                    readOnlyBuild ||
+                    (Boolean(savedWorkspace) && snapshotCoversWrites));
             const nextStatus = canResume ? "preparing" : "failed";
             await closeRemainingOperationTasks(tx, operation.id, "failed", now);
             await tx
@@ -714,6 +786,7 @@ export async function recoverOrphanedRunningOperations(
                     ),
                 );
             if (!canResume) {
+                await cancelUnresolvedInstructions(tx, operation.id, now);
                 await closeUnresolvedToolsForTerminalOperation(tx, operation.id, now);
             }
             const [project] = await tx

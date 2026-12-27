@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type {
     InstructionDeliveryMode,
@@ -19,6 +19,7 @@ import {
     operationInteractions,
     outboxEvents,
     projectOperations,
+    projectVersions,
     projects,
 } from "../../infrastructure/db/schema/index.js";
 import { AppError } from "../errors.js";
@@ -26,7 +27,16 @@ import { canTransitionOperation, isTerminalOperationStatus } from "./state-machi
 import { publicVersionId } from "./operation-detail-service.js";
 import { appendOperationEvent } from "./operation-service.js";
 import { closeRunClock } from "../../orchestration/run-budget.js";
+import {
+    cancelUnresolvedInstructions,
+    lockInstructionConversations,
+} from "../../orchestration/instruction-revisions.js";
+import {
+    applyInstructionScopeResponse,
+    validateScopeResponse,
+} from "../../orchestration/instruction-confirmation.js";
 import { OPERATION_CONTROL_TOPIC } from "../../orchestration/operation-control-channel.js";
+import { appendInstructionReceipt } from "../../orchestration/instruction-scope.js";
 
 export interface ControlOperationInput {
     workspaceId: bigint;
@@ -73,6 +83,16 @@ async function lockProjectAndOperation(
     if (!project || project.status !== "active") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
     }
+    const [candidate] = await tx
+        .select({ id: projectOperations.id })
+        .from(projectOperations)
+        .where(
+            and(
+                eq(projectOperations.projectId, project.id),
+                eq(projectOperations.publicId, operationPublicId),
+            ),
+        );
+    if (candidate) await lockInstructionConversations(tx, candidate.id);
     const [op] = await tx
         .select()
         .from(projectOperations)
@@ -208,6 +228,9 @@ async function updateOperationControl(
         visibility: "user",
         payload: { operationId: op.publicId, kind: op.kind, status, phase: op.phase },
     });
+    if (status === "cancelling" || status === "cancelled") {
+        await cancelUnresolvedInstructions(tx, op.id, now);
+    }
     if (status === "pausing" || status === "cancelling") {
         await tx.insert(outboxEvents).values({
             eventId: nanoid(24),
@@ -296,6 +319,7 @@ async function insertInstructionMessage(
     project: typeof projects.$inferSelect,
     op: typeof projectOperations.$inferSelect,
     input: AppendInstructionInput,
+    status: "pending" | "deferred_after_commit" | "cancelled",
 ) {
     const [run] = await tx
         .select()
@@ -327,7 +351,7 @@ async function insertInstructionMessage(
             messageId,
             clientSubmitId: input.clientSubmitId,
             deliveryMode: input.deliveryMode,
-            status: "pending",
+            status,
         })
         .returning();
     return inst!;
@@ -336,7 +360,7 @@ async function insertInstructionMessage(
 async function assertActiveInstruction(
     tx: DatabaseTransaction,
     op: typeof projectOperations.$inferSelect,
-    input: AppendInstructionInput,
+    _input: AppendInstructionInput,
 ) {
     if (
         op.finishedAt ||
@@ -349,6 +373,13 @@ async function assertActiveInstruction(
             message: "Operation is not active",
         });
     }
+}
+
+async function assertInstructionBaseVersion(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    input: AppendInstructionInput,
+) {
     if (
         input.visualEditRef &&
         input.visualEditRef.versionId !== (await publicVersionId(tx, op.baseVersionId))
@@ -357,6 +388,54 @@ async function assertActiveInstruction(
             statusCode: 409,
             code: "BASE_VERSION_STALE",
             message: "Visual Edit reference does not match the operation base version",
+        });
+    }
+}
+
+function canonicalVisualEditRef(value: unknown): unknown {
+    if (!value || typeof value !== "object") return null;
+    const ref = value as Record<string, unknown>;
+    return {
+        sourceFile: ref.sourceFile,
+        sourceLine: ref.sourceLine,
+        sourceColumn: ref.sourceColumn ?? null,
+        elementTag: ref.elementTag,
+        elementTextPreview: ref.elementTextPreview ?? null,
+        versionId: ref.versionId,
+    };
+}
+
+async function assertMatchingInstructionReplay(
+    tx: DatabaseTransaction,
+    existing: { content: string; deliveryMode: string; messageId: bigint; metadata: unknown },
+    input: AppendInstructionInput,
+) {
+    const assetRows = await tx
+        .select({ assetId: assets.publicId, usageKind: messageAssets.usageKind })
+        .from(messageAssets)
+        .innerJoin(assets, eq(assets.id, messageAssets.assetId))
+        .where(eq(messageAssets.messageId, existing.messageId))
+        .orderBy(asc(messageAssets.sortOrder));
+    const existingAssets = assetRows.map((row) => ({
+        assetId: row.assetId,
+        usageKind: row.usageKind,
+    }));
+    const inputAssets = (input.assets ?? []).map((item) => ({
+        assetId: item.assetId,
+        usageKind: item.usageKind,
+    }));
+    const existingRef = (existing.metadata as { visualEditRef?: unknown } | null)?.visualEditRef;
+    const same =
+        existing.content === input.content &&
+        existing.deliveryMode === input.deliveryMode &&
+        JSON.stringify(canonicalVisualEditRef(existingRef)) ===
+            JSON.stringify(canonicalVisualEditRef(input.visualEditRef)) &&
+        JSON.stringify(existingAssets) === JSON.stringify(inputAssets);
+    if (!same) {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message: "clientSubmitId was already used with different instruction content",
         });
     }
 }
@@ -372,12 +451,58 @@ export async function appendOperationInstruction(
             input.projectPublicId,
             input.operationPublicId,
         );
-        await assertActiveInstruction(tx, op, input);
+        const [existing] = await tx
+            .select({
+                id: operationInstructions.id,
+                publicId: operationInstructions.publicId,
+                status: operationInstructions.status,
+                deliveryMode: operationInstructions.deliveryMode,
+                content: messages.content,
+                messageId: operationInstructions.messageId,
+                metadata: messages.metadata,
+            })
+            .from(operationInstructions)
+            .innerJoin(messages, eq(messages.id, operationInstructions.messageId))
+            .where(
+                and(
+                    eq(operationInstructions.operationId, op.id),
+                    eq(operationInstructions.clientSubmitId, input.clientSubmitId),
+                ),
+            )
+            .limit(1);
+        if (existing) {
+            await assertMatchingInstructionReplay(tx, existing, input);
+            return {
+                id: existing.publicId,
+                status: existing.status,
+                deliveryMode: existing.deliveryMode,
+            };
+        }
+        const [committed] = await tx
+            .select({ id: projectVersions.id })
+            .from(projectVersions)
+            .where(
+                and(
+                    eq(projectVersions.operationId, op.id),
+                    eq(projectVersions.projectId, project.id),
+                ),
+            )
+            .limit(1);
+        const deferred = op.kind === "build" && op.status === "succeeded" && Boolean(committed);
+        const readonlyCompleted = op.kind === "build" && op.status === "succeeded" && !committed;
+        await assertInstructionBaseVersion(tx, op, input);
+        if (!deferred && !readonlyCompleted) await assertActiveInstruction(tx, op, input);
         const resume = input.resumeIfPaused && op.status === "paused";
         if (resume) {
             await assertCanResume(tx, project, op);
         }
-        const inst = await insertInstructionMessage(tx, project, op, input);
+        const inst = await insertInstructionMessage(
+            tx,
+            project,
+            op,
+            input,
+            deferred ? "deferred_after_commit" : readonlyCompleted ? "cancelled" : "pending",
+        );
         await appendOperationEvent(tx, {
             projectId: project.id,
             projectPublicId: project.publicId,
@@ -391,6 +516,15 @@ export async function appendOperationInstruction(
                 status: inst.status,
             },
         });
+        if (deferred || readonlyCompleted) {
+            await appendInstructionReceipt(
+                tx,
+                project,
+                op,
+                inst.publicId,
+                deferred ? "deferred_after_commit" : "cancelled",
+            );
+        }
         if (resume) {
             await updateOperationControl(tx, project, op, "preparing");
         }
@@ -477,11 +611,30 @@ export async function respondToOperationInteraction(
             input.operationPublicId,
         );
         const interaction = await lockPendingInteraction(tx, op.id, input.interactionPublicId, now);
+        if (interaction.kind === "clarification" && input.decision !== "answer") {
+            throw new AppError({
+                statusCode: 400,
+                code: "VALIDATION_ERROR",
+                message: "Clarification interactions only accept an answer.",
+            });
+        }
         if (interaction.kind === "plan_approval" && input.decision === "answer") {
             throw new AppError({
                 statusCode: 400,
                 code: "VALIDATION_ERROR",
                 message: "A plan approval requires an explicit approval or rejection.",
+            });
+        }
+        const approvalBinding = interaction.bindingSnapshot as { inputRevision?: unknown };
+        if (
+            interaction.kind === "plan_approval" &&
+            input.decision !== "reject" &&
+            approvalBinding.inputRevision !== op.inputRevision
+        ) {
+            throw new AppError({
+                statusCode: 409,
+                code: "INTERACTION_EXPIRED",
+                message: "Plan approval no longer matches the current input revision.",
             });
         }
         if (
@@ -495,25 +648,58 @@ export async function respondToOperationInteraction(
                 message: "The project version changed. Revalidate the plan before approving it.",
             });
         }
+        const instructionId =
+            interaction.kind === "scope_change_confirmation"
+                ? await validateScopeResponse(tx, project, op, interaction, input.decision)
+                : null;
         const nextStatus = input.decision === "reject" ? "rejected" : "answered";
         await tx
             .update(operationInteractions)
             .set({
                 status: nextStatus,
-                decisionPayload: { decision: input.decision, ...input.payload },
+                decisionPayload: { ...input.payload, decision: input.decision },
                 answeredByUserId: input.userId,
                 resolvedAt: now,
                 updatedAt: now,
             })
             .where(eq(operationInteractions.id, interaction.id));
-        await applyInteractionOperationTransition(
-            tx,
-            project,
-            op,
-            interaction.kind,
-            nextStatus,
-            now,
-        );
+        if (instructionId !== null) {
+            await applyInstructionScopeResponse(
+                tx,
+                project,
+                op,
+                interaction,
+                instructionId,
+                input.decision === "approve",
+                now,
+            );
+            await applyInteractionOperationTransition(
+                tx,
+                project,
+                op,
+                interaction.kind,
+                "answered",
+                now,
+            );
+        } else if (interaction.kind === "scope_change_confirmation") {
+            await applyInteractionOperationTransition(
+                tx,
+                project,
+                op,
+                interaction.kind,
+                "answered",
+                now,
+            );
+        } else {
+            await applyInteractionOperationTransition(
+                tx,
+                project,
+                op,
+                interaction.kind,
+                nextStatus,
+                now,
+            );
+        }
         await appendOperationEvent(tx, {
             projectId: project.id,
             projectPublicId: project.publicId,

@@ -75,20 +75,36 @@ async function listUnresolvedInteractions(db: DatabaseExecutor, operation: Opera
             ),
         )
         .orderBy(asc(operationInteractions.id));
+    const publishedEvents = await db
+        .select({ payload: operationEvents.payload })
+        .from(operationEvents)
+        .where(
+            and(
+                eq(operationEvents.operationId, operation.id),
+                eq(operationEvents.eventType, "interaction.requested"),
+            ),
+        );
+    const publishedIds = new Set(
+        publishedEvents
+            .map((event) => (event.payload as { interactionId?: unknown })?.interactionId)
+            .filter(Boolean),
+    );
     const now = Date.now();
-    return rows.map((row) => ({
-        id: row.publicId,
-        operationId: operation.publicId,
-        kind: row.kind,
-        blockingScope: row.blockingScope,
-        status:
-            row.status === "pending" && row.expiresAt && row.expiresAt.getTime() <= now
-                ? "expired"
-                : row.status,
-        promptPayload: row.promptPayload,
-        expiresAt: row.expiresAt?.toISOString() ?? null,
-        resolvedAt: row.resolvedAt?.toISOString() ?? null,
-    }));
+    return rows
+        .filter((row) => publishedIds.has(row.publicId))
+        .map((row) => ({
+            id: row.publicId,
+            operationId: operation.publicId,
+            kind: row.kind,
+            blockingScope: row.blockingScope,
+            status:
+                row.status === "pending" && row.expiresAt && row.expiresAt.getTime() <= now
+                    ? "expired"
+                    : row.status,
+            promptPayload: row.promptPayload,
+            expiresAt: row.expiresAt?.toISOString() ?? null,
+            resolvedAt: row.resolvedAt?.toISOString() ?? null,
+        }));
 }
 
 async function operationConversationId(db: DatabaseExecutor, operationId: bigint) {

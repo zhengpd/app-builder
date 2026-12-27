@@ -2,7 +2,11 @@ import { nanoid } from "nanoid";
 import { and, eq, inArray } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
 import type { Logger } from "pino";
-import { ModelGateway, type ModelStreamChunk } from "../agents/model-gateway.js";
+import {
+    ModelGateway,
+    type ModelCompletionRequest,
+    type ModelStreamChunk,
+} from "../agents/model-gateway.js";
 import {
     createdUserPublicIds,
     extractCookie,
@@ -28,6 +32,10 @@ import {
 import { createOutboxDispatcher } from "../infrastructure/queue/outbox-dispatcher.js";
 import { startOperationControlListener } from "./operation-control-listener.js";
 import { executeAgentOperation } from "./operation-runner.js";
+import {
+    intentBuildProceedText,
+    mockVerificationScriptJson,
+} from "../testing/intent-model-stub.js";
 import { readFileContent } from "../infrastructure/git/bare-repo-manager.js";
 import { resolveRepoDir } from "../infrastructure/git/repo-paths.js";
 import { buildDefaultModelProfile } from "./orchestration-helpers.js";
@@ -113,9 +121,14 @@ it("pauses an active model stream via Redis control pubsub, stops clock at reque
     const adapter = {
         async *streamChat(
             _ep: never,
-            request: { purpose: string },
+            request: { purpose: string; messages: ModelCompletionRequest["messages"] },
             signal?: AbortSignal,
         ): AsyncIterable<ModelStreamChunk> {
+            if (request.purpose === "impactAnalysis") {
+                yield { type: "text_delta", text: intentBuildProceedText(request) };
+                yield { type: "done", finishReason: "stop" };
+                return;
+            }
             if (request.purpose !== "coding") {
                 yield { type: "text_delta", text: "brief" };
                 yield { type: "done", finishReason: "stop" };
@@ -225,8 +238,13 @@ it("stops budget clock at request commit even when the Pub/Sub message is never 
     const adapter = {
         async *streamChat(
             _ep: never,
-            request: { purpose: string },
+            request: { purpose: string; messages: ModelCompletionRequest["messages"] },
         ): AsyncIterable<ModelStreamChunk> {
+            if (request.purpose === "impactAnalysis") {
+                yield { type: "text_delta", text: intentBuildProceedText(request) };
+                yield { type: "done", finishReason: "stop" };
+                return;
+            }
             if (request.purpose !== "coding") {
                 yield { type: "text_delta", text: "brief" };
                 yield { type: "done", finishReason: "stop" };
@@ -271,8 +289,13 @@ function writeThenFinishAdapter(changedApp: string) {
     return {
         async *streamChat(
             _ep: never,
-            request: { purpose: string },
+            request: { purpose: string; messages: ModelCompletionRequest["messages"] },
         ): AsyncIterable<ModelStreamChunk> {
+            if (request.purpose === "impactAnalysis") {
+                yield { type: "text_delta", text: intentBuildProceedText(request) };
+                yield { type: "done", finishReason: "stop" };
+                return;
+            }
             if (request.purpose !== "coding") {
                 yield { type: "text_delta", text: "brief" };
                 yield { type: "done", finishReason: "stop" };

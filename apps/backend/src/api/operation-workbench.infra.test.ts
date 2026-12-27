@@ -54,13 +54,35 @@ it("loads conversation and elapsed HITL from the operation snapshot and revalida
             publicId: nanoid(21),
             projectId: project.id,
             operationId: row.id,
-            kind: "plan_approval",
+            kind: "clarification",
+            status: "expired",
+            resolvedAt: new Date(),
             blockingScope: "operation",
             promptPayload: { q: "Approve this plan?" },
             bindingSnapshot: { rev: 1 },
             expiresAt: new Date(Date.now() - 1_000),
         })
         .returning();
+    await db
+        .update(projectOperations)
+        .set({ status: "waiting_for_user" })
+        .where(eq(projectOperations.id, row.id));
+    const { appendOperationEvent } = await import("../domains/operations/operation-service.js");
+    await db.transaction(async (tx) => {
+        await appendOperationEvent(tx, {
+            projectId: project.id,
+            projectPublicId: project.publicId,
+            operationId: row.id,
+            operationPublicId: row.publicId,
+            eventType: "interaction.requested",
+            visibility: "user",
+            payload: {
+                operationId: row.publicId,
+                interactionId: previous!.publicId,
+                kind: "clarification",
+            },
+        });
+    });
     const before = operationDetailResponseSchema.parse((await get(url)).json().data);
     expect(before.conversationId).toEqual(expect.any(String));
     expect(before.pendingInteractionIds).toEqual([]);

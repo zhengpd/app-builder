@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { expect, it } from "vite-plus/test";
 import {
     MockModelProviderAdapter,
@@ -25,10 +25,13 @@ import {
     agentToolCalls,
     modelRequests,
     operationInstructions,
+    operationInteractions,
     operationUsageSummaries,
+    outboxEvents,
     projectOperations,
     usageReservations,
 } from "../infrastructure/db/schema/index.js";
+import { createOutboxDispatcher } from "../infrastructure/queue/outbox-dispatcher.js";
 import { InMemorySandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
 import { prepareSandboxWorkspace } from "./build-verifier.js";
 import {
@@ -276,7 +279,7 @@ it("publishes a compressed epoch and continues beyond legacy Plan limits", async
         .set({ status: "succeeded", finishedAt: new Date() })
         .where(eq(projectOperations.id, op));
     await db.delete(operationUsageSummaries).where(eq(operationUsageSummaries.operationId, op));
-});
+}, 30_000);
 
 it("recovers a saved workspace after an expired Worker and fences out the old execution", async () => {
     const boot = await fx.app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });
@@ -524,22 +527,20 @@ async function setupClaimedOperation(mode: "plan" | "build", workerId: string, p
     };
 }
 
-it("merges steer instructions with HEAD semantics without bumping input revision", async () => {
+it("merges an in-scope instruction exactly once and advances the Run input revision", async () => {
     const env = await setupClaimedOperation("plan", "w-steer", "Plan a todo list");
     const { db, ctx, op } = env;
     try {
+        const appended = await post(
+            `/api/v1/projects/${ctx.project.publicId}/operations/${ctx.operation.publicId}/instructions`,
+            { content: "Plan a todo list", clientSubmitId: nanoid(), deliveryMode: "steer" },
+        );
+        expect(appended.statusCode).toBe(201);
         const [instruction] = await db
-            .insert(operationInstructions)
-            .values({
-                publicId: nanoid(),
-                projectId: ctx.project.id,
-                operationId: op,
-                conversationId: ctx.conversation.id,
-                messageId: ctx.run.inputMessageId,
-                clientSubmitId: nanoid(),
-                deliveryMode: "steer",
-            })
-            .returning();
+            .select()
+            .from(operationInstructions)
+            .where(eq(operationInstructions.publicId, appended.json().data.id));
+        const initialRevision = ctx.operation.inputRevision;
         const first = await checkOperationControlState(db, ctx);
         expect(first.stopped).toBe(false);
         expect(first.steerMessages).toContain("Plan a todo list");
@@ -550,17 +551,115 @@ it("merges steer instructions with HEAD semantics without bumping input revision
             .from(operationInstructions)
             .where(eq(operationInstructions.id, instruction!.id));
         expect(updatedInstruction?.status).toBe("merged");
-        expect(updatedInstruction?.appliedInputRevision).toBeNull();
+        expect(updatedInstruction).toMatchObject({
+            scopeDecision: "in_scope",
+            appliedInputRevision: initialRevision + 1,
+        });
         const [operation] = await db
             .select()
             .from(projectOperations)
             .where(eq(projectOperations.id, op));
-        expect(operation?.inputRevision).toBe(ctx.operation.inputRevision);
+        expect(operation?.inputRevision).toBe(initialRevision + 1);
         expect(ctx.operation.inputRevision).toBe(operation?.inputRevision);
     } finally {
         await env.cleanup();
     }
 });
+
+async function expectResumeDispatchedAfterRelease(
+    db: (typeof fx.dbClient)["db"],
+    operationId: bigint,
+    workerId: string,
+) {
+    const dispatcher = createOutboxDispatcher(db, fx.env.REDIS_URL, "steer-test");
+    const readResumeStatus = async () => {
+        const [event] = await db
+            .select({ status: outboxEvents.status })
+            .from(outboxEvents)
+            .where(
+                and(
+                    eq(outboxEvents.aggregateId, operationId),
+                    eq(outboxEvents.eventType, "operation.resumed"),
+                ),
+            );
+        return event?.status;
+    };
+    try {
+        await dispatcher.dispatchBatch(100);
+        expect(await readResumeStatus()).toBe("pending");
+        await releaseOperationWorker(db, operationId, workerId);
+        await dispatcher.dispatchBatch(100);
+        expect(await readResumeStatus()).toBe("published");
+    } finally {
+        await dispatcher.close();
+    }
+}
+
+it.each(["approve", "reject"] as const)(
+    "waits for explicit scope confirmation and handles %s without applying the instruction twice",
+    async (decision) => {
+        const env = await setupClaimedOperation("plan", "w-steer-scope", "Plan a todo list");
+        const { db, ctx, op } = env;
+        const url = `/api/v1/projects/${ctx.project.publicId}/operations/${ctx.operation.publicId}`;
+        const revision = ctx.operation.inputRevision;
+        try {
+            const payload = {
+                content: "Also design an account delegation system",
+                clientSubmitId: nanoid(),
+                deliveryMode: "steer",
+            };
+            const appended = await post(`${url}/instructions`, payload);
+            expect(appended.statusCode).toBe(201);
+            const retry = await post(`${url}/instructions`, payload);
+            expect(retry.json().data.id).toBe(appended.json().data.id);
+            let saves = 0;
+            const pending = await checkOperationControlState(db, ctx, undefined, {
+                beforeScopeWait: async () => {
+                    saves += 1;
+                },
+            });
+            expect(pending).toEqual({ stopped: true, steerMessages: [], scopeWaiting: true });
+            expect(saves).toBe(1);
+            const [interaction] = await db
+                .select()
+                .from(operationInteractions)
+                .where(eq(operationInteractions.operationId, op));
+            expect(interaction).toMatchObject({
+                kind: "scope_change_confirmation",
+                status: "pending",
+            });
+            const response = `${url}/interactions/${interaction!.publicId}/respond`;
+            const answer = await post(response, { decision: "answer", payload: {} });
+            expect(answer.statusCode).toBe(400);
+            const resolutions = await Promise.all([
+                post(response, { decision, payload: {} }),
+                post(response, { decision, payload: {} }),
+            ]);
+            expect(resolutions.map((result) => result.statusCode).sort()).toEqual([200, 409]);
+            const [updated] = await db
+                .select()
+                .from(projectOperations)
+                .where(eq(projectOperations.id, op));
+            const [instruction] = await db
+                .select()
+                .from(operationInstructions)
+                .where(eq(operationInstructions.operationId, op));
+            const approved = decision === "approve";
+            expect(updated).toMatchObject({
+                status: "preparing",
+                inputRevision: revision + Number(approved),
+            });
+            expect(instruction).toMatchObject({
+                status: approved ? "merged" : "rejected",
+                scopeDecision: "out_of_scope",
+                appliedInputRevision: approved ? revision + 1 : null,
+            });
+            await expectResumeDispatchedAfterRelease(db, op, ctx.workerId!);
+        } finally {
+            await env.cleanup();
+        }
+    },
+);
 
 it("aborts an active model stream at the Run deadline and records a recoverable reservation", async () => {
     const boot = await fx.app.inject({ method: "POST", url: "/api/v1/session/bootstrap" });

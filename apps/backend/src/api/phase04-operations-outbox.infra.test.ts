@@ -128,15 +128,24 @@ describe("Phase 04: first submit, Outbox dispatch, Steer, concurrent HITL race, 
             .where(eq(projectOperations.publicId, operationId));
         const delivered = await dispatcher.dispatchBatch(1_000);
         expect(delivered).toBeGreaterThanOrEqual(2);
-        const pendingOutbox = await dbClient.db
-            .select()
-            .from(outboxEvents)
-            .where(
-                and(
-                    eq(outboxEvents.status, "pending"),
-                    inArray(outboxEvents.aggregateId, [submittedOp!.id, submittedOp!.projectId]),
-                ),
-            );
+        const deadline = Date.now() + 5_000;
+        let pendingOutbox: (typeof outboxEvents.$inferSelect)[] = [];
+        do {
+            pendingOutbox = await dbClient.db
+                .select()
+                .from(outboxEvents)
+                .where(
+                    and(
+                        eq(outboxEvents.status, "pending"),
+                        inArray(outboxEvents.aggregateId, [
+                            submittedOp!.id,
+                            submittedOp!.projectId,
+                        ]),
+                    ),
+                );
+            if (!pendingOutbox.length) break;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        } while (Date.now() < deadline);
         expect(pendingOutbox).toHaveLength(0);
 
         // Append Steer instruction

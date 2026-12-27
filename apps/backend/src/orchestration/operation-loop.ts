@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AgentRole, OperationStatus, SubmitMode } from "@app-builder/contracts";
 import {
@@ -21,7 +21,6 @@ import {
     agentRuns,
     conversations,
     messages,
-    operationInstructions,
     projectOperations,
     projectRepositories,
     projectVersions,
@@ -54,7 +53,12 @@ import { activeTimeUsed, currentRunBudget } from "./run-budget.js";
 import { isOperationControlInterrupt } from "./operation-control-channel.js";
 import { classifyToolSideEffect } from "./tool-persistence.js";
 import { closeInterruptedToolsBeforeCheckpoint } from "./workspace-checkpoint.js";
-import { assertExecutionFence, assertOperationClaim } from "./execution-fence.js";
+import { assertExecutionFence } from "./execution-fence.js";
+import {
+    hasInstructionsToEvaluate,
+    processInstructionSafePoint,
+    type InstructionSafePoint,
+} from "./instruction-scope.js";
 import {
     readRunUsage,
     trackModelAttempt,
@@ -82,6 +86,7 @@ export interface LoadedOpContext {
 
 export interface LoopRunResult {
     readonly stopped: boolean;
+    readonly scopeWaiting?: boolean;
     readonly finalText: string;
     readonly finished?: ToolFinishedSignal;
     readonly abortErrorCode?: string;
@@ -179,47 +184,12 @@ export async function loadWorkspaceSeedFiles(
     }).map((f) => ({ path: f.path, content: f.content }));
 }
 
-async function drainPendingSteerMessages(db: AppDatabase, ctx: LoadedOpContext): Promise<string[]> {
-    return db.transaction(async (tx) => {
-        await assertOperationClaim(tx, ctx.operation.id, ctx.workerId);
-        const pending = await tx
-            .select({ id: operationInstructions.id, messageId: operationInstructions.messageId })
-            .from(operationInstructions)
-            .where(
-                and(
-                    eq(operationInstructions.operationId, ctx.operation.id),
-                    eq(operationInstructions.status, "pending"),
-                ),
-            )
-            .for("update");
-        if (pending.length === 0) return [];
-        const msgRows = await tx
-            .select({ content: messages.content })
-            .from(messages)
-            .where(
-                inArray(
-                    messages.id,
-                    pending.map((p) => p.messageId),
-                ),
-            );
-        await tx
-            .update(operationInstructions)
-            .set({ status: "merged", updatedAt: new Date() })
-            .where(
-                inArray(
-                    operationInstructions.id,
-                    pending.map((p) => p.id),
-                ),
-            );
-        return msgRows.map((m) => m.content);
-    });
-}
-
 export async function checkOperationControlState(
     db: AppDatabase,
     ctx: LoadedOpContext,
     beforePause?: () => Promise<void>,
-): Promise<{ stopped: boolean; steerMessages: string[] }> {
+    point: InstructionSafePoint = {},
+): Promise<{ stopped: boolean; steerMessages: string[]; scopeWaiting?: boolean }> {
     const [latest] = await db
         .select({ status: projectOperations.status })
         .from(projectOperations)
@@ -258,8 +228,14 @@ export async function checkOperationControlState(
         });
         return { stopped: true, steerMessages: [] };
     }
-    const steerMessages = await drainPendingSteerMessages(db, ctx);
-    return { stopped: false, steerMessages };
+    if (status !== "running" && status !== "preparing") {
+        return { stopped: true, steerMessages: [] };
+    }
+    const response = await processInstructionSafePoint(db, ctx, point);
+    if (response.stopped && !response.scopeWaiting) {
+        return checkOperationControlState(db, ctx, beforePause, point);
+    }
+    return response;
 }
 
 async function executeTrackedTool(call: AssembledToolCall, input: SingleTurnInput, index: number) {
@@ -363,6 +339,11 @@ async function runToolBatch(
             appendSkippedToolResults(input.messagesList, calls.slice(idx));
             throw input.ctx.runSignal.reason;
         }
+        if (idx > 0 && (await hasInstructionsToEvaluate(input.db, input.ctx.operation.id))) {
+            appendSkippedToolResults(input.messagesList, calls.slice(idx));
+            appendBatchWarnings(input.messagesList, warnings);
+            return null;
+        }
         const call = calls[idx]!;
         const res = await executeTrackedTool(call, input, idx);
         const invalidation =
@@ -435,6 +416,12 @@ interface SingleTurnInput {
     readonly turn: number;
     readonly journal?: { scope: ContextEpochScope; state: ContextEpochState };
     readonly checkpointWorkspace?: () => Promise<void>;
+    readonly beforeConsumingModelResult: () => Promise<{
+        changed: boolean;
+        halted?: LoopRunResult;
+    }>;
+    readonly additionalSystemContext?: string;
+    readonly persistentSystemContext?: string;
     readonly requestCeilings?: ModelRequestCeilings;
 }
 
@@ -475,7 +462,13 @@ async function budgetAwareMessages(input: SingleTurnInput): Promise<readonly Uni
 }
 
 async function completeTrackedTurn(input: SingleTurnInput, onTextDelta?: (delta: string) => void) {
-    const messages = await budgetAwareMessages(input);
+    const messages = [...(await budgetAwareMessages(input))];
+    if (input.additionalSystemContext) {
+        messages.splice(1, 0, {
+            role: "system",
+            content: [{ type: "text", text: input.additionalSystemContext }],
+        });
+    }
     return input.gateway.complete(
         {
             purpose: input.purpose,
@@ -515,6 +508,42 @@ async function prepareTurnContext(input: SingleTurnInput, force = false): Promis
     return true;
 }
 
+async function applyLoopControl(
+    input: {
+        readonly db: AppDatabase;
+        readonly ctx: LoadedOpContext;
+        readonly messagesList: UnifiedMessage[];
+    },
+    point: InstructionSafePoint,
+    finalText: string,
+): Promise<{ changed: boolean; halted?: LoopRunResult }> {
+    let changed = false;
+    while (true) {
+        const control = await checkOperationControlState(
+            input.db,
+            input.ctx,
+            point.beforeScopeWait,
+            point,
+        );
+        input.ctx.runSignal?.throwIfAborted();
+        if (control.stopped) {
+            return {
+                changed,
+                halted: { stopped: true, scopeWaiting: control.scopeWaiting, finalText },
+            };
+        }
+        if (control.steerMessages.length === 0) return { changed };
+        changed = true;
+        for (const text of control.steerMessages) {
+            input.messagesList.push({
+                role: "user",
+                preserveInContext: true,
+                content: [{ type: "text", text }],
+            });
+        }
+    }
+}
+
 async function executeSingleModelTurn(
     input: SingleTurnInput,
 ): Promise<{ done: boolean; result?: LoopRunResult; textDelta: string }> {
@@ -540,6 +569,10 @@ async function executeSingleModelTurn(
             input.ctx.operation.id,
             input.journal.scope.executionId,
         );
+    const control = await input.beforeConsumingModelResult();
+    if (control.changed || control.halted) {
+        return { done: Boolean(control.halted), result: control.halted, textDelta: "" };
+    }
     await deltaEmitter.flush();
     if (completion.finishReason === "length" || completion.finishReason === "content_filter") {
         throw new ProviderRequestError({
@@ -582,12 +615,15 @@ export async function runModelToolLoop(input: {
     readonly contextWindowTokens?: number;
     readonly compactionState?: LoopCompactionState;
     readonly saveWorkspace?: (executionId: bigint) => Promise<void>;
+    readonly additionalSystemContext?: string;
+    readonly persistentSystemContext?: string;
     readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<LoopRunResult> {
     const tools = buildToolSchemas(input.mode, input.role);
     const purpose = input.mode === "plan" ? "planning" : "coding";
     const streamMessageId = `stream-${nanoid(16)}`;
     let finalText = "";
+    const initialRevision = input.ctx.operation.inputRevision;
 
     const { taskId, executionId } = input.toolCtx;
     const scope =
@@ -614,20 +650,13 @@ export async function runModelToolLoop(input: {
     const saveWorkspace =
         scope && input.saveWorkspace ? () => input.saveWorkspace!(scope.executionId) : undefined;
 
+    const point = { executionId, taskId, beforeScopeWait: saveWorkspace };
     try {
         for (let turn = 0; input.maxTurns === undefined || turn < input.maxTurns; turn += 1) {
             if (scope)
                 await assertExecutionFence(input.db, input.ctx.operation.id, scope.executionId);
-            const control = await checkOperationControlState(input.db, input.ctx, saveWorkspace);
-            input.ctx.runSignal?.throwIfAborted();
-            if (control.stopped) return { stopped: true, finalText };
-            for (const steer of control.steerMessages) {
-                input.messagesList.push({
-                    role: "user",
-                    preserveInContext: true,
-                    content: [{ type: "text", text: steer }],
-                });
-            }
+            const control = await applyLoopControl(input, point, finalText);
+            if (control.halted) return control.halted;
             const outcome = await executeSingleModelTurn({
                 ...input,
                 purpose,
@@ -636,12 +665,26 @@ export async function runModelToolLoop(input: {
                 turn,
                 journal,
                 checkpointWorkspace: saveWorkspace,
+                additionalSystemContext:
+                    [
+                        input.persistentSystemContext,
+                        input.ctx.operation.inputRevision === initialRevision
+                            ? input.additionalSystemContext
+                            : undefined,
+                    ]
+                        .filter(Boolean)
+                        .join("\n") || undefined,
+                beforeConsumingModelResult: () => applyLoopControl(input, point, finalText),
             });
             if (outcome.textDelta) finalText = outcome.textDelta;
             if (!outcome.done && saveWorkspace && (turn + 1) % 4 === 0) {
                 await saveWorkspace();
             }
             if (outcome.done && (outcome.result || input.mode !== "build")) {
+                if (outcome.result?.stopped) return outcome.result;
+                const latest = await applyLoopControl(input, point, finalText);
+                if (latest.halted) return latest.halted;
+                if (latest.changed) continue;
                 await saveWorkspace?.();
                 return outcome.result ?? { stopped: false, finalText };
             }

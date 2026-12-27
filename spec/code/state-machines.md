@@ -41,6 +41,16 @@
 | `awaiting_confirmation` | `merged` / `rejected` | 批准后递增 `input_revision` 并作废受影响工作；拒绝则维持原范围继续 |
 | `pending` / `evaluating` / `awaiting_confirmation` | `cancelled` | 所属操作停止、失败或项目删除 |
 
+V1 适用边界与补充约束（不删除上表目标契约）：
+
+- **`deferred_after_commit` 唯一前提**：该转换仅用于当前 Operation 已有 `project_versions` 正式版本提交事实，且交付已在锁竞争中先完成、随后才取得行锁的指令（保留输入但不并入已交付版本）。仅 `status = succeeded` 而没有正式版本（如 `explain_only`）不构成此前提；这类迟到指令写为 `cancelled` 并给出“未产生正式交付版本”的准确回执。提交事务或只读收口事务不得在提交前把已接收、未裁决的 `pending` 指令直接改为 `deferred_after_commit`；未决指令必须先回到安全点完成范围裁决与合并/确认。
+- **Steer 流内硬中止 V1 豁免**：上表 `delivery_mode = steer` 立即中止活跃模型流/可中断命令是后续版本目标。经 owner 确认的 V1 版本豁免在流内不做硬中止，统一在既有模型/工具/消费结果前安全点评估合并，并在消费模型结果前丢弃过期回复。恢复即时中止的条件：控制通道具备非终止型子执行中止信号、副作用核对与消息序列配对完整且不影响 Run 预算时钟语义。Interrupt（暂停）与取消不受本豁免影响。
+- **澄清交互的响应动作**：`clarification` 类型交互仅接受 `answer`；前端不提供「拒绝」按钮，后端收到 `reject` 直接拒绝且不改变交互或操作状态。用户可回答澄清或使用既有停止操作终止任务。
+- **任务中断收口**：因 Steer 合并或输入修订变化而退出且未完成任务预期产出的执行任务，任务/步骤按中断取消收口、执行按 `interrupted` 收口，不得记 `succeeded`。
+- **只读收口原子性**：只读答案的消息、Execution/Task/Step 成功状态与 Operation `succeeded` 在同一事务写入；Execution 在 Operation 仍为 `running` 时先完成，Operation 后提交终态。外层任务包装器不得再次收尾或重复写 `step.completed`。
+- **跨表行锁顺序**：所有写入 Operation、Conversation、消息、回执与事件的短事务遵循[全局行锁顺序](schema/README.md#全局行锁顺序防死锁约定)的 `conversations → project_operations`；调用方在已持 Operation 锁后不得再走 `O → C` 的反向加锁链。
+
+
 ## 6. `AgentTask` 与 7. `AgentExecution`
 
 ### `AgentTask`
@@ -83,6 +93,8 @@
 | `pending` | `expired` | 超过审批有效期；**仅作废卡片，不终止 Operation，保留检查点与候选**，返回时重验并生成新卡片 |
 | `pending` | `superseded` | 候选、输入修订、影响范围或分享状态变化；曾入公开确认的候选保持 `had_public_confirmation_gate = true`，禁止退回自动提交 |
 | `pending` | `cancelled` | 操作停止、失败或项目删除 |
+
+交互对用户可见以同事务写入的 `interaction.requested` 用户事件为发布事实；工具执行阶段不得留下未发布的长期 `pending` 行。历史未发布 `pending` 行在工作台隐藏，并在当前在线操作发布新卡前转为 `superseded`（不为其伪造发布/解决事件）。最终澄清/计划批准发布在同一事务写交互、助手消息、`interaction.requested` 与 `waiting_for_user`。Revalidate 只在当前 `waiting_for_user` 操作、旧卡已发布且绑定仍适用时创建新行，并复制新事件所需的 `blockingScope/status/promptPayload/expiresAt`，不复制失效 `bindingSnapshot`。
 
 ## 11. `DeliveryCandidate`、12. `ProjectBuild` 与 13. `VerificationRun`
 

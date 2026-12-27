@@ -12,7 +12,12 @@ import {
     agentSteps,
     agentTasks,
     agentToolCalls,
+    artifacts,
+    conversations,
+    deliveryCandidates,
     messages,
+    operationEvents,
+    operationInstructions,
     operationInteractions,
     outboxEvents,
     projectOperations,
@@ -193,13 +198,21 @@ async function assertRetryPreconditions(
             message: "Another operation is still running for this project",
         });
     }
-    const [unresolved] = await tx.select({ id: agentToolCalls.id }).from(agentToolCalls)
-        .where(and(eq(agentToolCalls.operationId, sourceOp.id),
-            inArray(agentToolCalls.status, ["running", "unknown"]),
-            ne(agentToolCalls.sideEffectLevel, "read_only"))).limit(1);
+    const [unresolved] = await tx
+        .select({ id: agentToolCalls.id })
+        .from(agentToolCalls)
+        .where(
+            and(
+                eq(agentToolCalls.operationId, sourceOp.id),
+                inArray(agentToolCalls.status, ["running", "unknown"]),
+                ne(agentToolCalls.sideEffectLevel, "read_only"),
+            ),
+        )
+        .limit(1);
     if (unresolved) {
         throw new AppError({
-            statusCode: 409, code: "PROJECT_WRITE_LOCKED",
+            statusCode: 409,
+            code: "PROJECT_WRITE_LOCKED",
             message: "An earlier tool outcome must be reconciled before retrying this operation.",
         });
     }
@@ -357,17 +370,41 @@ async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: Reva
             ),
         )
         .for("update");
-    if (!project) {
+    if (!project)
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
+    const [reference] = await tx
+        .select({ operationId: operationInteractions.operationId })
+        .from(operationInteractions)
+        .where(
+            and(
+                eq(operationInteractions.projectId, project.id),
+                eq(operationInteractions.publicId, input.interactionPublicId),
+            ),
+        )
+        .limit(1);
+    if (!reference)
+        throw new AppError({
+            statusCode: 404,
+            code: "NOT_FOUND",
+            message: "Interaction not found",
+        });
+    const [run] = await tx
+        .select({ conversationId: agentRuns.conversationId })
+        .from(agentRuns)
+        .where(eq(agentRuns.operationId, reference.operationId))
+        .limit(1);
+    if (run) {
+        await tx
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(eq(conversations.id, run.conversationId))
+            .for("update");
     }
-    const scoped = input.operationPublicId
-        ? await getOwnedOperation(
-              tx,
-              input.workspaceId,
-              input.projectPublicId,
-              input.operationPublicId,
-          )
-        : null;
+    const [op] = await tx
+        .select()
+        .from(projectOperations)
+        .where(eq(projectOperations.id, reference.operationId))
+        .for("update");
     const [interaction] = await tx
         .select()
         .from(operationInteractions)
@@ -375,69 +412,248 @@ async function lockInteractionForRevalidate(tx: DatabaseTransaction, input: Reva
             and(
                 eq(operationInteractions.projectId, project.id),
                 eq(operationInteractions.publicId, input.interactionPublicId),
-                scoped ? eq(operationInteractions.operationId, scoped.op.id) : undefined,
             ),
         )
         .for("update");
-    if (!interaction) {
+    if (
+        !interaction ||
+        !op ||
+        (input.operationPublicId && op.publicId !== input.operationPublicId)
+    ) {
         throw new AppError({
             statusCode: 404,
             code: "NOT_FOUND",
             message: "Interaction not found",
         });
     }
+    if (op.status !== "waiting_for_user") throw revalidationUnavailable();
+    const events = await tx
+        .select({ payload: operationEvents.payload })
+        .from(operationEvents)
+        .where(
+            and(
+                eq(operationEvents.operationId, op.id),
+                eq(operationEvents.eventType, "interaction.requested"),
+            ),
+        );
+    if (
+        !events.some(
+            (event) =>
+                (event.payload as { interactionId?: unknown })?.interactionId ===
+                interaction.publicId,
+        )
+    ) {
+        throw new AppError({
+            statusCode: 409,
+            code: "INTERACTION_EXPIRED",
+            message: "Interaction was never published",
+        });
+    }
     await expireInteractionForRevalidate(tx, interaction);
-    return { project, interaction };
+    return { project, op, interaction };
+}
+
+function revalidationUnavailable() {
+    return new AppError({
+        statusCode: 409,
+        code: "INTERACTION_EXPIRED",
+        message: "Interaction binding no longer applies to the operation.",
+    });
+}
+
+async function freshPlanBinding(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    interaction: typeof operationInteractions.$inferSelect,
+) {
+    const prompt = interaction.promptPayload as { artifactId?: string };
+    if (!prompt.artifactId) return null;
+    const [plan] = await tx
+        .select({ id: artifacts.id })
+        .from(artifacts)
+        .where(
+            and(
+                eq(artifacts.publicId, prompt.artifactId),
+                eq(artifacts.projectId, op.projectId),
+                eq(artifacts.kind, "plan"),
+                eq(artifacts.sourceOperationId, op.id),
+                op.baseVersionId === null
+                    ? isNull(artifacts.baseVersionId)
+                    : eq(artifacts.baseVersionId, op.baseVersionId),
+                eq(artifacts.inputRevision, op.inputRevision),
+            ),
+        )
+        .limit(1);
+    if (!plan) return null;
+    return {
+        binding: { planArtifactId: prompt.artifactId, inputRevision: op.inputRevision },
+        prompt: interaction.promptPayload,
+    };
+}
+
+async function freshScopeBinding(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    interaction: typeof operationInteractions.$inferSelect,
+) {
+    const old = interaction.bindingSnapshot as Record<string, unknown>;
+    const [run] = await tx
+        .select({ plan: agentRuns.approvedPlanArtifactId })
+        .from(agentRuns)
+        .where(eq(agentRuns.operationId, op.id))
+        .limit(1);
+    const base = {
+        ...old,
+        inputRevision: op.inputRevision,
+        baseVersionId: op.baseVersionId?.toString() ?? null,
+        currentVersionId: null as string | null,
+        approvedPlanArtifactId: run?.plan?.toString() ?? null,
+    };
+    const [project] = await tx
+        .select({ currentVersionId: projects.currentVersionId })
+        .from(projects)
+        .where(eq(projects.id, op.projectId))
+        .limit(1);
+    base.currentVersionId = project?.currentVersionId?.toString() ?? null;
+    if (typeof old.instructionId === "string") {
+        const [instruction] = await tx
+            .select({ id: operationInstructions.id })
+            .from(operationInstructions)
+            .where(
+                and(
+                    eq(operationInstructions.publicId, old.instructionId),
+                    eq(operationInstructions.operationId, op.id),
+                    eq(operationInstructions.status, "awaiting_confirmation"),
+                ),
+            )
+            .limit(1);
+        if (!instruction) return null;
+        return {
+            binding: {
+                ...base,
+                expectedCurrentVersionId: op.expectedCurrentVersionId?.toString() ?? null,
+            },
+            prompt: interaction.promptPayload,
+            instructionId: instruction.id,
+        };
+    }
+    return typeof old.reasonDigest === "string"
+        ? { binding: base, prompt: interaction.promptPayload }
+        : null;
+}
+
+async function freshDeliveryBinding(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    interaction: typeof operationInteractions.$inferSelect,
+) {
+    const old = interaction.bindingSnapshot as { candidateId?: string; commitOid?: string };
+    if (!old.candidateId || !old.commitOid) return null;
+    const [candidate] = await tx
+        .select({ commitOid: deliveryCandidates.commitOid })
+        .from(deliveryCandidates)
+        .where(
+            and(
+                eq(deliveryCandidates.publicId, old.candidateId),
+                eq(deliveryCandidates.projectId, op.projectId),
+                eq(deliveryCandidates.operationId, op.id),
+                eq(deliveryCandidates.status, "ready"),
+            ),
+        )
+        .limit(1);
+    if (!candidate || candidate.commitOid !== old.commitOid) return null;
+    return {
+        binding: { candidateId: old.candidateId, commitOid: old.commitOid },
+        prompt: interaction.promptPayload,
+    };
+}
+
+async function freshBindingFor(
+    tx: DatabaseTransaction,
+    op: typeof projectOperations.$inferSelect,
+    interaction: typeof operationInteractions.$inferSelect,
+) {
+    if (interaction.kind === "plan_approval") return freshPlanBinding(tx, op, interaction);
+    if (interaction.kind === "scope_change_confirmation")
+        return freshScopeBinding(tx, op, interaction);
+    if (interaction.kind === "delivery_confirmation" || interaction.kind === "delivery_approval") {
+        return freshDeliveryBinding(tx, op, interaction);
+    }
+    if (interaction.kind === "clarification") {
+        return {
+            binding: {
+                question: (interaction.promptPayload as { question?: string }).question,
+                inputRevision: op.inputRevision,
+            },
+            prompt: interaction.promptPayload,
+        };
+    }
+    return {
+        binding: {
+            ...(interaction.bindingSnapshot as Record<string, unknown>),
+            inputRevision: op.inputRevision,
+        },
+        prompt: interaction.promptPayload,
+    };
 }
 
 async function insertFreshInteraction(
     tx: DatabaseTransaction,
     project: typeof projects.$inferSelect,
+    op: typeof projectOperations.$inferSelect,
     interaction: typeof operationInteractions.$inferSelect,
     now: Date,
 ) {
-    const [op] = await tx
-        .select()
-        .from(projectOperations)
-        .where(eq(projectOperations.id, interaction.operationId))
-        .limit(1);
+    const freshData = await freshBindingFor(tx, op, interaction);
+    if (!freshData) throw revalidationUnavailable();
+    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
     const [fresh] = await tx
         .insert(operationInteractions)
         .values({
             publicId: nanoid(21),
             projectId: project.id,
-            operationId: interaction.operationId,
+            operationId: op.id,
             taskId: interaction.taskId,
             kind: interaction.kind,
             blockingScope: interaction.blockingScope,
             status: "pending",
-            promptPayload: interaction.promptPayload,
-            bindingSnapshot: interaction.bindingSnapshot,
-            expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+            promptPayload: freshData.prompt,
+            bindingSnapshot: freshData.binding,
+            expiresAt,
         })
         .returning();
+    if ("instructionId" in freshData && freshData.instructionId) {
+        await tx
+            .update(operationInstructions)
+            .set({ interactionId: fresh!.id, updatedAt: now })
+            .where(eq(operationInstructions.id, freshData.instructionId));
+    }
     await appendOperationEvent(tx, {
         projectId: project.id,
         projectPublicId: project.publicId,
-        operationId: interaction.operationId,
-        operationPublicId: op!.publicId,
+        operationId: op.id,
+        operationPublicId: op.publicId,
         eventType: "interaction.requested",
         visibility: "user",
         payload: {
-            operationId: op!.publicId,
+            operationId: op.publicId,
             interactionId: fresh!.publicId,
             kind: fresh!.kind,
+            blockingScope: fresh!.blockingScope,
+            status: fresh!.status,
+            promptPayload: fresh!.promptPayload,
+            expiresAt: expiresAt.toISOString(),
             revalidatedFrom: interaction.publicId,
         },
     });
-    return { op: op!, fresh: fresh! };
+    return fresh!;
 }
 
 export async function revalidateInteraction(db: DatabaseExecutor, input: RevalidateInput) {
     const now = new Date();
     return db.transaction(async (tx) => {
-        const { project, interaction } = await lockInteractionForRevalidate(tx, input);
-        const { op, fresh } = await insertFreshInteraction(tx, project, interaction, now);
+        const { project, op, interaction } = await lockInteractionForRevalidate(tx, input);
+        const fresh = await insertFreshInteraction(tx, project, op, interaction, now);
         return {
             id: fresh.publicId,
             operationId: op.publicId,

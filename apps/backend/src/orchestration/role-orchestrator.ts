@@ -16,10 +16,15 @@ import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
 import { runBuildAndVerify, type BuildVerifyResult } from "./build-verifier.js";
 import { finalizeClarificationRequest } from "./delivery-approval-helper.js";
-import { runModelToolLoop, type LoadedOpContext, type LoopRunResult } from "./operation-loop.js";
+import {
+    checkOperationControlState,
+    runModelToolLoop,
+    type LoadedOpContext,
+    type LoopRunResult,
+} from "./operation-loop.js";
 import { DEFAULT_LOCKED_PATHS, type ToolExecutionContext } from "./tool-executor.js";
 import { isOperationControlInterrupt } from "./operation-control-channel.js";
-import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
+import type { DatabaseExecutor, DatabaseTransaction } from "../infrastructure/db/tx.js";
 import {
     assertExecutionFence,
     assertOperationClaim,
@@ -28,6 +33,8 @@ import {
 } from "./execution-fence.js";
 import { projectOperations } from "../infrastructure/db/schema/index.js";
 import { trackModelAttempt, type ModelRequestCeilings } from "./model-attempt-ledger.js";
+import type { RuntimeIntent } from "./intent/runtime.js";
+import { intentRoleContext, verificationScope } from "./intent/runtime-prompts.js";
 
 export interface RoleTaskSpec {
     readonly role: AgentRole;
@@ -99,7 +106,7 @@ async function emitStepEvent(
     });
 }
 
-interface TrackedTaskHandles {
+export interface TrackedTaskHandles {
     readonly taskId?: bigint;
     readonly executionId?: bigint;
     readonly stepId?: bigint;
@@ -238,8 +245,8 @@ async function createRoleTaskRows(
     });
 }
 
-async function finalizeRoleTask(
-    db: AppDatabase,
+async function writeRoleTaskOutcome(
+    tx: DatabaseTransaction,
     ctx: LoadedOpContext,
     task: TrackedTaskHandles,
     outcome: { status: "succeeded" | "failed"; errorCode?: string },
@@ -252,6 +259,38 @@ async function finalizeRoleTask(
         finishedAt: now,
         updatedAt: now,
     };
+    if (task.executionId !== undefined) {
+        await tx.update(agentExecutions).set(patch).where(eq(agentExecutions.id, task.executionId));
+    }
+    if (task.taskId !== undefined) {
+        await tx.update(agentTasks).set(patch).where(eq(agentTasks.id, task.taskId));
+    }
+    if (task.stepId !== undefined) {
+        await tx
+            .update(agentSteps)
+            .set({ status: outcome.status, durationMs: BigInt(durationMs), finishedAt: now })
+            .where(eq(agentSteps.id, task.stepId));
+    }
+    await emitStepEvent(tx, ctx, task.publicId, task.spec, outcome.status, durationMs);
+}
+
+export async function finalizeRoleTaskInTransaction(
+    tx: DatabaseTransaction,
+    ctx: LoadedOpContext,
+    task: TrackedTaskHandles,
+): Promise<void> {
+    if (task.executionId !== undefined) {
+        await assertExecutionFence(tx, ctx.operation.id, task.executionId);
+    }
+    await writeRoleTaskOutcome(tx, ctx, task, { status: "succeeded" });
+}
+
+async function finalizeRoleTask(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+    task: TrackedTaskHandles,
+    outcome: { status: "succeeded" | "failed"; errorCode?: string },
+): Promise<void> {
     await db.transaction(async (tx) => {
         await tx
             .select({ id: projectOperations.id })
@@ -260,21 +299,8 @@ async function finalizeRoleTask(
             .for("update");
         if (task.executionId !== undefined) {
             await assertExecutionFence(tx, ctx.operation.id, task.executionId);
-            await tx
-                .update(agentExecutions)
-                .set(patch)
-                .where(eq(agentExecutions.id, task.executionId));
         }
-        if (task.taskId !== undefined) {
-            await tx.update(agentTasks).set(patch).where(eq(agentTasks.id, task.taskId));
-        }
-        if (task.stepId !== undefined) {
-            await tx
-                .update(agentSteps)
-                .set({ status: outcome.status, durationMs: BigInt(durationMs), finishedAt: now })
-                .where(eq(agentSteps.id, task.stepId));
-        }
-        await emitStepEvent(tx, ctx, task.publicId, task.spec, outcome.status, durationMs);
+        await writeRoleTaskOutcome(tx, ctx, task, outcome);
     });
 }
 
@@ -337,6 +363,25 @@ async function finalizeInterruptedRoleTask(
     });
 }
 
+function isInterruptedTaskResult(result: unknown): boolean {
+    return Boolean(
+        result &&
+        typeof result === "object" &&
+        (("scopeWaiting" in result && result.scopeWaiting) ||
+            ("stopped" in result && result.stopped) ||
+            ("interrupted" in result && result.interrupted)),
+    );
+}
+
+function isFinalizedTaskResult(result: unknown): boolean {
+    return Boolean(
+        result &&
+        typeof result === "object" &&
+        "alreadyFinalized" in result &&
+        result.alreadyFinalized,
+    );
+}
+
 export async function runTrackedRoleTask<T>(
     db: AppDatabase,
     ctx: LoadedOpContext,
@@ -355,7 +400,12 @@ export async function runTrackedRoleTask<T>(
     timer?.unref();
     try {
         const result = await execute(handles);
-        await finalizeRoleTask(db, ctx, handles, { status: "succeeded" });
+        if (isFinalizedTaskResult(result)) return result;
+        if (isInterruptedTaskResult(result)) {
+            await finalizeInterruptedRoleTask(db, ctx, handles, "interrupted");
+        } else {
+            await finalizeRoleTask(db, ctx, handles, { status: "succeeded" });
+        }
         return result;
     } catch (error) {
         if (error instanceof ExecutionLeaseLost) throw error;
@@ -402,30 +452,46 @@ export async function runAuxiliaryRoleBrief(params: {
     readonly db: AppDatabase;
     readonly ctx: LoadedOpContext;
     readonly gateway: ModelGateway;
-    readonly role: "architect" | "designer";
+    readonly role: "architect" | "designer" | "product_manager";
     readonly purpose: ModelPurpose;
     readonly title: string;
     readonly instruction: string;
+    readonly intent?: RuntimeIntent;
     readonly requestCeilings?: ModelRequestCeilings;
 }): Promise<string | null> {
     const { db, ctx, gateway, role, purpose, title, instruction } = params;
     const prompt = assembleAgentPrompt({
         role,
-        mode: role === "architect" ? "plan" : "build",
+        mode: role === "designer" ? "build" : "plan",
         userLocale: detectLocale(ctx.userPrompt),
         baseVersionId: ctx.project.currentVersionId ? String(ctx.project.currentVersionId) : "v0",
     });
     const messages: UnifiedMessage[] = [
-        { role: "system", content: [{ type: "text", text: prompt.systemPrompt }] },
+        {
+            role: "system",
+            content: [
+                {
+                    type: "text",
+                    text: `${prompt.systemPrompt}\n${intentRoleContext(params.intent, role) ?? ""}`,
+                },
+            ],
+        },
         { role: "user", content: [{ type: "text", text: instruction }] },
     ];
     try {
+        const control = await checkOperationControlState(db, ctx);
+        if (control.stopped || control.steerMessages.length) return null;
         return await runTrackedRoleTask(
             db,
             ctx,
             {
                 role,
-                kind: role === "architect" ? "design_architecture" : "design_ui",
+                kind:
+                    role === "architect"
+                        ? "design_architecture"
+                        : role === "designer"
+                          ? "design_ui"
+                          : "analyze",
                 title,
                 goal: instruction,
             },
@@ -470,6 +536,7 @@ export async function maybeAppendArchitectBrief(
     gateway: ModelGateway,
     messagesList: UnifiedMessage[],
     requestCeilings?: ModelRequestCeilings,
+    intent?: RuntimeIntent,
 ): Promise<void> {
     if (!shouldRunArchitect(ctx.userPrompt, Boolean(ctx.project.currentVersionId))) return;
     const brief = await runAuxiliaryRoleBrief({
@@ -479,13 +546,19 @@ export async function maybeAppendArchitectBrief(
         role: "architect",
         purpose: "planning",
         title: "Architecture & Data Contract Review",
+        intent,
         instruction: `Summarize data schema, auth boundaries, and high-impact risks in <=6 bullets for: ${ctx.userPrompt}`,
         requestCeilings,
     });
     if (brief) {
         messagesList.push({
             role: "user",
-            content: [{ type: "text", text: `[Architect Brief]\n${brief}` }],
+            content: [
+                {
+                    type: "text",
+                    text: `[Architect Brief — 辅助参考，不得覆盖用户原话与已确认范围]\n${brief}`,
+                },
+            ],
         });
     }
 }
@@ -497,6 +570,7 @@ export async function maybeAppendDesignerBrief(
     messagesList: UnifiedMessage[],
     hasStyleReference = false,
     requestCeilings?: ModelRequestCeilings,
+    intent?: RuntimeIntent,
 ): Promise<boolean> {
     if (
         !shouldRunDesigner(ctx.userPrompt, Boolean(ctx.project.currentVersionId), hasStyleReference)
@@ -510,13 +584,19 @@ export async function maybeAppendDesignerBrief(
         role: "designer",
         purpose: "designVision",
         title: "UI Layout & Visual Constraints",
+        intent,
         instruction: `Provide concise light-mode UI layout, hierarchy, and responsive rules in <=6 bullets for: ${ctx.userPrompt}`,
         requestCeilings,
     });
     if (brief) {
         messagesList.push({
             role: "user",
-            content: [{ type: "text", text: `[Designer Brief]\n${brief}` }],
+            content: [
+                {
+                    type: "text",
+                    text: `[Designer Brief — 辅助参考，不得覆盖用户原话与已确认范围]\n${brief}`,
+                },
+            ],
         });
     }
     return true;
@@ -600,6 +680,9 @@ export async function runQaVerifyStep(params: {
     readonly sandboxId: string;
     readonly workspaceRoot: string;
     readonly round: number;
+    readonly intent?: RuntimeIntent;
+    readonly verifyScope?: () => Promise<BuildVerifyResult | undefined>;
+    readonly runAcceptance?: () => Promise<BuildVerifyResult | undefined>;
 }): Promise<BuildVerifyResult> {
     const title =
         params.round === 0 ? "Build & Health Verification" : `Re-verify Round ${params.round + 1}`;
@@ -610,8 +693,27 @@ export async function runQaVerifyStep(params: {
             role: "qa_engineer",
             kind: "verify",
             title,
-            goal: "Verify TypeScript build, SQLite migrations, and runtime health",
+            goal: verificationScope(params.intent?.route),
         },
-        () => runBuildAndVerify(params.sandboxProvider, params.sandboxId, params.workspaceRoot),
+        async () => {
+            const scopeFailure = await params.verifyScope?.();
+            if (scopeFailure) return scopeFailure;
+            const base = await runBuildAndVerify(
+                params.sandboxProvider,
+                params.sandboxId,
+                params.workspaceRoot,
+            );
+            if (!base.ok || !params.runAcceptance) return base;
+            const acceptance = await params.runAcceptance();
+            return acceptance
+                ? {
+                      ...acceptance,
+                      buildLogs: [base.buildLogs, acceptance.buildLogs].filter(Boolean).join("\n"),
+                      migrationChecked: acceptance.migrationChecked ?? base.migrationChecked,
+                      migrationCompatible:
+                          acceptance.migrationCompatible ?? base.migrationCompatible,
+                  }
+                : base;
+        },
     );
 }

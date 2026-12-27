@@ -27,7 +27,6 @@ import { armRunDeadline, currentRunBudget, newRunBudget } from "./run-budget.js"
 import { ensureRunBudgetAllowsUnconfirmedWork } from "./run-budget-guards.js";
 import {
     handleRepairCycleError,
-    enrichRepairFailureWithFirstVerify,
     recordInconclusiveBudgetAbort,
     asRunBudgetAbort,
 } from "./repair-cycle-errors.js";
@@ -62,6 +61,7 @@ import {
 } from "./context-assembly.js";
 import {
     checkAndPauseForDeliveryApproval,
+    deliveryApprovalMatchesCandidate,
     finalizePlanApproval,
     findReadyDeliveryCandidate,
     handoffApprovedPlanToBuild,
@@ -69,6 +69,7 @@ import {
     recordPostCommitArtifacts,
 } from "./delivery-approval-helper.js";
 import {
+    checkOperationControlState,
     loadOperationContext,
     loadWorkspaceSeedFiles,
     type LoadedOpContext,
@@ -96,9 +97,19 @@ import {
     releaseFinishedWorkspaceCheckpoints,
     saveWorkspaceCheckpoint,
 } from "./workspace-checkpoint.js";
-import { readRunUsage, type ModelRequestCeilings } from "./model-attempt-ledger.js";
+import type { ModelRequestCeilings } from "./model-attempt-ledger.js";
 import { redactSensitiveToolText } from "./tool-executor.js";
 import type { ToolExecutionContext } from "./tool-executor.js";
+import { prepareRuntimeIntent, type RuntimeIntent } from "./intent/runtime.js";
+import { isPendingInstructionConflict } from "../domains/delivery/delivery-gate-service.js";
+import {
+    intentRoleContext,
+    intentRoleSummary,
+    intentRouteContext,
+} from "./intent/runtime-prompts.js";
+import { verifyIntentScope } from "./intent/verification.js";
+import { runBehaviorAcceptance, shouldRunBehaviorAcceptance } from "./intent/acceptance.js";
+import type { SandboxFileEntry } from "../infrastructure/sandbox/sandbox-provider.js";
 
 export interface HandoverCommitContext {
     readonly projectId: bigint;
@@ -143,19 +154,59 @@ function setOpRunningPhase(
     });
 }
 
+async function assemblePlanWithBriefs(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+    gateway: ModelGateway,
+    intent: RuntimeIntent,
+): Promise<{
+    intent: RuntimeIntent;
+    assembled: Awaited<ReturnType<typeof assembleInitialContext>>;
+} | null> {
+    let activeIntent = intent;
+    while (true) {
+        const before = ctx.operation.inputRevision;
+        const assembled = await assembleInitialContext(
+            deps,
+            ctx,
+            "plan",
+            "product_manager",
+            activeIntent.ir,
+            activeIntent.visualEditRef,
+        );
+        await maybeAppendArchitectBrief(
+            deps.db,
+            ctx,
+            gateway,
+            assembled.messagesList,
+            modelRequestCeilings(deps.env),
+            activeIntent,
+        );
+        const control = await checkOperationControlState(deps.db, ctx);
+        if (control.stopped) return null;
+        if (ctx.operation.inputRevision === before && !control.steerMessages.length) {
+            return { intent: activeIntent, assembled };
+        }
+        const next = await prepareRuntimeIntent({
+            db: deps.db,
+            ctx,
+            env: deps.env,
+            gateway,
+            logger: deps.logger,
+            requestCeilings: modelRequestCeilings(deps.env),
+        });
+        if (!next) return null;
+        activeIntent = next;
+    }
+}
+
 async function runPlanOperation(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
     gateway: ModelGateway,
+    intent: RuntimeIntent,
 ): Promise<void> {
-    const claimed = await setOpRunningPhase(
-        deps.db,
-        ctx,
-        "planning",
-        !ctx.operation.startedAt,
-        ctx.operation.status as OperationStatus,
-    );
-    if (!claimed) return;
+    if (!(await setOpRunningPhase(deps.db, ctx, "planning"))) return;
     const memory = new InMemorySandboxProvider();
     const budget = currentRunBudget(ctx.operation.budgetSnapshot);
     const memProvider =
@@ -167,14 +218,9 @@ async function runPlanOperation(
     });
     const seed = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
     await prepareSandboxWorkspace(memProvider, sbx.id, seed, WORKSPACE_ROOT);
-    const assembled = await assembleInitialContext(deps, ctx, "plan", "product_manager");
-    await maybeAppendArchitectBrief(
-        deps.db,
-        ctx,
-        gateway,
-        assembled.messagesList,
-        modelRequestCeilings(deps.env),
-    );
+    const session = await assemblePlanWithBriefs(deps, ctx, gateway, intent);
+    if (!session) return;
+    const { assembled, intent: activeIntent } = session;
     const loopRes = await runTrackedRoleLoop(
         {
             role: "product_manager",
@@ -197,6 +243,7 @@ async function runPlanOperation(
             }),
             mode: "plan",
             role: "product_manager",
+            additionalSystemContext: intentRoleContext(activeIntent, "product_manager"),
             maxTurns: currentRunBudget(ctx.operation.budgetSnapshot)
                 ? undefined
                 : deps.env.AB_PLAN_MAX_MODEL_TURNS,
@@ -215,10 +262,15 @@ interface VerifyCycleResult {
     readonly durationMs: number;
     readonly errorCode?: string;
     readonly errorSummary?: string;
+    readonly summary?: string;
     readonly verifyResult?: BuildVerifyResult;
 }
 
 interface RepairCycleInput {
+    readonly acceptanceScript?: string;
+    readonly summary?: string;
+    readonly intent: RuntimeIntent;
+    readonly baseFiles: readonly SandboxFileEntry[];
     readonly unrecognizedPreviewConfigs?: readonly string[];
     readonly deps: OperationRunnerDeps;
     readonly ctx: LoadedOpContext;
@@ -231,13 +283,37 @@ interface RepairCycleInput {
     readonly saveWorkspace: (executionId: bigint) => Promise<void>;
 }
 
+type RepairLoopParams = Parameters<typeof runTrackedRoleLoop>[1];
+
+function repairLoopParams(input: RepairCycleInput & { readonly round: number }): RepairLoopParams {
+    return {
+        db: input.deps.db,
+        ctx: input.ctx,
+        gateway: input.gateway,
+        toolCtx: input.toolCtx,
+        mode: "build",
+        role: "engineer",
+        maxTurns: currentRunBudget(input.ctx.operation.budgetSnapshot)
+            ? undefined
+            : input.deps.env.AB_REPAIR_MAX_MODEL_TURNS,
+        requestCeilings: modelRequestCeilings(input.deps.env),
+        persistentSystemContext: intentRouteContext(input.intent, "engineer"),
+        additionalSystemContext: intentRoleSummary(input.intent),
+        messagesList: input.messagesList,
+        breaker: input.breaker,
+        contextWindowTokens: input.contextWindowTokens,
+        compactionState: input.compactionState,
+        saveWorkspace: input.saveWorkspace,
+    };
+}
+
 async function executeRepairRound(
     input: RepairCycleInput & {
         readonly round: number;
         readonly maxRounds: number;
         readonly errorLogs: string;
     },
-): Promise<boolean> {
+): Promise<{ summary: string; acceptanceScript?: string } | undefined> {
     await setOpRunningPhase(input.deps.db, input.ctx, "repairing");
     input.messagesList.push({
         role: "user",
@@ -255,35 +331,21 @@ async function executeRepairRound(
             title: `Repair Build Round ${input.round + 1}`,
             goal: input.errorLogs,
         },
-        {
-            db: input.deps.db,
-            ctx: input.ctx,
-            gateway: input.gateway,
-            toolCtx: input.toolCtx,
-            mode: "build",
-            role: "engineer",
-            maxTurns: currentRunBudget(input.ctx.operation.budgetSnapshot)
-                ? undefined
-                : input.deps.env.AB_REPAIR_MAX_MODEL_TURNS,
-            requestCeilings: modelRequestCeilings(input.deps.env),
-            messagesList: input.messagesList,
-            breaker: input.breaker,
-            contextWindowTokens: input.contextWindowTokens,
-            compactionState: input.compactionState,
-            saveWorkspace: input.saveWorkspace,
-        },
+        repairLoopParams(input),
     );
     if (
         await checkLoopHaltedOrClarified(input.deps.db, input.ctx, repairRes, "Repair loop aborted")
     ) {
-        return false;
+        return undefined;
     }
-    await ensureRunBudgetAllowsUnconfirmedWork(
-        input.deps.db,
-        input.ctx,
-        repairRes.finished?.kind === "build",
-    );
-    return repairRes.finished?.kind === "build";
+    const finished = repairRes.finished?.kind === "build" ? repairRes.finished : undefined;
+    await ensureRunBudgetAllowsUnconfirmedWork(input.deps.db, input.ctx, Boolean(finished));
+    return finished
+        ? {
+              summary: finished.summary,
+              ...(finished.acceptanceScript ? { acceptanceScript: finished.acceptanceScript } : {}),
+          }
+        : undefined;
 }
 
 function modelRequestCeilings(env: BackendEnv): ModelRequestCeilings {
@@ -358,6 +420,8 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
     let firstFailureLogs: string | undefined;
     let latestFailure: BuildVerifyResult | undefined;
     let inQaStep = false;
+    let currentScript = input.acceptanceScript;
+    let currentSummary = input.summary ?? "Build succeeded.";
 
     try {
         for (let round = 0; round <= maxRounds; round += 1) {
@@ -371,11 +435,30 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
                 sandboxId: input.toolCtx.sandboxId,
                 workspaceRoot: WORKSPACE_ROOT,
                 round,
+                intent: input.intent,
+                verifyScope: () =>
+                    verifyIntentScope({
+                        intent: input.intent,
+                        baseFiles: input.baseFiles,
+                        provider: input.deps.sandboxProvider,
+                        sandboxId: input.toolCtx.sandboxId,
+                        workspaceRoot: WORKSPACE_ROOT,
+                    }),
+                runAcceptance: shouldRunBehaviorAcceptance(input.intent)
+                    ? () =>
+                          runBehaviorAcceptance({
+                              provider: input.deps.sandboxProvider,
+                              sandboxId: input.toolCtx.sandboxId,
+                              workspaceRoot: WORKSPACE_ROOT,
+                              ...(currentScript ? { customScript: currentScript } : {}),
+                          })
+                    : undefined,
             });
             inQaStep = false;
             input.ctx.runSignal?.throwIfAborted();
             const durationMs = Date.now() - startedAt;
-            if (verifyRes.ok) return { ok: true, durationMs, verifyResult: verifyRes };
+            if (verifyRes.ok)
+                return { ok: true, durationMs, summary: currentSummary, verifyResult: verifyRes };
             if (verifyRes.platformFailure || round === maxRounds) {
                 const formatted = buildCycleFailureSummary(
                     verifyRes,
@@ -396,13 +479,15 @@ async function runBuildAndRepairCycle(input: RepairCycleInput): Promise<VerifyCy
             if (aborted) return aborted;
             latestFailure = verifyRes;
             firstFailureLogs ??= verifyRes.errorSummary ?? verifyRes.buildLogs;
-            const continued = await executeRepairRound({
+            const repaired = await executeRepairRound({
                 ...input,
                 round,
                 maxRounds,
                 errorLogs: verifyRes.errorSummary ?? verifyRes.buildLogs,
             });
-            if (!continued) return { ok: false, durationMs: Date.now() - startedAt };
+            if (!repaired) return { ok: false, durationMs: Date.now() - startedAt };
+            currentSummary = repaired.summary || currentSummary;
+            if (repaired.acceptanceScript) currentScript = repaired.acceptanceScript;
         }
     } catch (error) {
         return recordCycleBudgetException(input, {
@@ -549,10 +634,10 @@ async function commitSandboxBuildOutput(
 
 async function verifyAndCommitSandboxBuild(
     input: RepairCycleInput & { readonly summary: string },
-): Promise<void> {
+): Promise<{ readonly steerMessages?: string[] }> {
     const verifyOutcome = await runBuildAndRepairCycle(input);
     if (!verifyOutcome.ok) {
-        if (!verifyOutcome.errorCode) return;
+        if (!verifyOutcome.errorCode) return {};
         const summary = verifyOutcome.errorSummary ?? "Build verification failed";
         await recordFailedBuildVerification(input.deps.db, input.deps.logger, {
             ctx: input.ctx,
@@ -564,7 +649,7 @@ async function verifyAndCommitSandboxBuild(
         });
         throw Object.assign(new Error(summary), { errorCode: verifyOutcome.errorCode });
     }
-    await runTrackedRoleTask(
+    return runTrackedRoleTask(
         input.deps.db,
         input.ctx,
         {
@@ -577,15 +662,34 @@ async function verifyAndCommitSandboxBuild(
             if (handles.executionId === undefined) {
                 throw new Error("Could not initialize the delivery execution.");
             }
-            await commitSandboxBuildOutput(
-                input.deps,
-                input.ctx,
-                input.toolCtx.sandboxId,
-                input.summary,
-                verifyOutcome.durationMs,
-                verifyOutcome.verifyResult,
-                handles.executionId,
-            );
+            const save = () => input.saveWorkspace(handles.executionId!);
+            const control = await checkOperationControlState(input.deps.db, input.ctx, save, {
+                taskId: handles.taskId,
+                executionId: handles.executionId,
+                beforeScopeWait: save,
+            });
+            if (control.stopped || control.steerMessages.length)
+                return { ...control, interrupted: true };
+            try {
+                await commitSandboxBuildOutput(
+                    input.deps,
+                    input.ctx,
+                    input.toolCtx.sandboxId,
+                    verifyOutcome.summary ?? input.summary,
+                    verifyOutcome.durationMs,
+                    verifyOutcome.verifyResult,
+                    handles.executionId,
+                );
+            } catch (error) {
+                if (!isPendingInstructionConflict(error)) throw error;
+                const next = await checkOperationControlState(input.deps.db, input.ctx, save, {
+                    taskId: handles.taskId,
+                    executionId: handles.executionId,
+                    beforeScopeWait: save,
+                });
+                return { ...next, interrupted: true };
+            }
+            return {};
         },
     );
 }
@@ -614,29 +718,39 @@ async function withPreQaBudgetEvidence<T>(
     }
 }
 
+async function buildRoleBriefs(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+    gateway: ModelGateway,
+    intent: RuntimeIntent,
+): Promise<UnifiedMessage[]> {
+    if (intent.route === "micro_edit" || !intent.ir?.actions.length) return [];
+    const briefs: UnifiedMessage[] = [];
+    const ceilings = modelRequestCeilings(deps.env);
+    await maybeAppendArchitectBrief(deps.db, ctx, gateway, briefs, ceilings, intent);
+    await maybeAppendDesignerBrief(deps.db, ctx, gateway, briefs, false, ceilings, intent);
+    return briefs;
+}
+
 async function runBuildInSandbox(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
     gateway: ModelGateway,
     sandboxId: string,
+    intent: RuntimeIntent,
+    briefMessages: readonly UnifiedMessage[],
 ): Promise<void> {
-    const assembled = await assembleInitialContext(deps, ctx, "build", "engineer");
-    const briefOffset = assembled.messagesList.length;
-    if (
-        await maybeAppendDesignerBrief(
-            deps.db,
-            ctx,
-            gateway,
-            assembled.messagesList,
-            false,
-            modelRequestCeilings(deps.env),
-        )
-    ) {
-        await setOpRunningPhase(deps.db, ctx, "implementing");
-    }
-    const briefMessages = assembled.messagesList.slice(briefOffset);
+    const assembled = await assembleInitialContext(
+        deps,
+        ctx,
+        "build",
+        "engineer",
+        intent.ir,
+        intent.visualEditRef,
+    );
     const savedWorkspace = await loadWorkspaceCheckpoint(deps, ctx);
-    const seed = savedWorkspace?.files ?? (await loadWorkspaceSeedFiles(deps.env, deps.db, ctx));
+    const baseFiles = await loadWorkspaceSeedFiles(deps.env, deps.db, ctx);
+    const seed = savedWorkspace?.files ?? baseFiles;
     let initialMessages = assembled.messagesList;
     if (savedWorkspace) {
         const [recovered, mergedSteerTexts] = await Promise.all([
@@ -675,6 +789,8 @@ async function runBuildInSandbox(
     }
     const shared: RepairCycleInput = {
         unrecognizedPreviewConfigs,
+        intent,
+        baseFiles,
         deps,
         ctx,
         gateway,
@@ -703,12 +819,20 @@ async function runBuildInSandbox(
                 executionId,
             ),
     };
-    const loopRes = await withPreQaBudgetEvidence(deps, ctx, async () => {
+    await runEngineerAndDelivery(shared);
+}
+
+async function runEngineerModelLoop(shared: RepairCycleInput, intent: RuntimeIntent) {
+    const { deps, ctx } = shared;
+    return withPreQaBudgetEvidence(deps, ctx, async () => {
         const res = await runTrackedRoleLoop(
             {
                 role: "engineer",
                 kind: "implement",
-                title: "Implement Application Changes",
+                title:
+                    intent.route === "micro_edit"
+                        ? "Implement Targeted Edit"
+                        : "Implement Application Changes",
                 goal: ctx.userPrompt,
             },
             {
@@ -716,6 +840,8 @@ async function runBuildInSandbox(
                 ...shared,
                 mode: "build",
                 role: "engineer",
+                persistentSystemContext: intentRouteContext(intent, "engineer"),
+                additionalSystemContext: intentRoleSummary(intent),
                 maxTurns: currentRunBudget(ctx.operation.budgetSnapshot)
                     ? undefined
                     : deps.env.AB_BUILD_MAX_MODEL_TURNS,
@@ -726,31 +852,88 @@ async function runBuildInSandbox(
         await ensureRunBudgetAllowsUnconfirmedWork(deps.db, ctx, res.finished?.kind === "build");
         return res;
     });
-    if (!loopRes) return;
-    if (loopRes.finished?.kind !== "build") {
-        throw Object.assign(new Error("Engineer loop ended without confirming build completion."), {
-            errorCode: "BUILD_FAILED",
-        });
+}
+
+async function refreshIntentAfterSteer(shared: RepairCycleInput, texts: readonly string[]) {
+    const { deps, ctx } = shared;
+    for (const text of texts) {
+        shared.messagesList.push({ role: "user", content: [{ type: "text", text }] });
     }
-    await verifyAndCommitSandboxBuild({
-        ...shared,
-        summary: loopRes.finished?.summary || loopRes.finalText || "Build succeeded.",
+    return prepareRuntimeIntent({
+        db: deps.db,
+        ctx,
+        env: deps.env,
+        logger: deps.logger,
+        gateway: shared.gateway,
+        requestCeilings: modelRequestCeilings(deps.env),
     });
+}
+
+async function runEngineerAndDelivery(shared: RepairCycleInput): Promise<void> {
+    let activeIntent = shared.intent;
+    while (true) {
+        const loopRes = await runEngineerModelLoop(shared, activeIntent);
+        if (!loopRes) return;
+        if (loopRes.finished?.kind !== "build") {
+            throw Object.assign(
+                new Error("Engineer loop ended without confirming build completion."),
+                {
+                    errorCode: "BUILD_FAILED",
+                },
+            );
+        }
+        const outcome = await verifyAndCommitSandboxBuild({
+            ...shared,
+            intent: activeIntent,
+            summary: loopRes.finished.summary || loopRes.finalText || "Build succeeded.",
+            acceptanceScript: loopRes.finished.acceptanceScript,
+        });
+        if (!outcome.steerMessages?.length) return;
+        const refreshed = await refreshIntentAfterSteer(shared, outcome.steerMessages);
+        if (!refreshed) return;
+        activeIntent = refreshed;
+    }
+}
+
+async function prepareBriefsWithFreshIntent(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+    gateway: ModelGateway,
+    intent: RuntimeIntent,
+): Promise<{ intent: RuntimeIntent; briefs: UnifiedMessage[] } | null> {
+    let activeIntent = intent;
+    while (true) {
+        const before = ctx.operation.inputRevision;
+        const briefs = await buildRoleBriefs(deps, ctx, gateway, activeIntent);
+        const control = await checkOperationControlState(deps.db, ctx);
+        if (control.stopped) return null;
+        if (ctx.operation.inputRevision === before && !control.steerMessages.length) {
+            return { intent: activeIntent, briefs };
+        }
+        const next = await prepareRuntimeIntent({
+            db: deps.db,
+            ctx,
+            env: deps.env,
+            gateway,
+            logger: deps.logger,
+            requestCeilings: modelRequestCeilings(deps.env),
+        });
+        if (!next) return null;
+        activeIntent = next;
+    }
 }
 
 async function runBuildOperation(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
     gateway: ModelGateway,
+    intent: RuntimeIntent,
 ): Promise<void> {
-    const claimed = await setOpRunningPhase(
-        deps.db,
-        ctx,
-        "building",
-        !ctx.operation.startedAt,
-        ctx.operation.status as OperationStatus,
-    );
-    if (!claimed) return;
+    if (!(await setOpRunningPhase(deps.db, ctx, "building"))) return;
+    const prepared = await prepareBriefsWithFreshIntent(deps, ctx, gateway, intent);
+    if (!prepared) return;
+    const { briefs, intent: activeIntent } = prepared;
+    ctx.runSignal?.throwIfAborted();
     const sandbox = await deps.sandboxProvider.provision({
         name: `build-${ctx.operation.publicId}`,
         kind: "build",
@@ -760,7 +943,7 @@ async function runBuildOperation(
         labels: { projectId: ctx.project.publicId, operationId: ctx.operation.publicId },
     });
     try {
-        await runBuildInSandbox(deps, ctx, gateway, sandbox.id);
+        await runBuildInSandbox(deps, ctx, gateway, sandbox.id, activeIntent, briefs);
     } finally {
         await deps.sandboxProvider.terminate(sandbox.id).catch((err) => {
             deps.logger.warn({ err, sandboxId: sandbox.id }, "Failed to terminate build sandbox");
@@ -810,18 +993,54 @@ async function tryHandleInteractionResume(
     deps: OperationRunnerDeps,
     ctx: LoadedOpContext,
 ): Promise<boolean> {
-    const answered = await loadAnsweredInteractions(deps.db, ctx.operation.id);
-    const planApproval = answered.find((i) => i.kind === "plan_approval");
-    if (ctx.operation.kind === "plan" && planApproval) {
-        await handoffApprovedPlanToBuild(deps.db, ctx, planApproval);
-        return true;
+    if (ctx.operation.status !== "preparing") {
+        return tryHandleSettledInteractionResume(deps, ctx);
     }
-    const ans = answered.find(
-        (i) => i.kind === "delivery_confirmation" || i.kind === "delivery_approval",
+    let lastConflict: unknown;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+        ctx.runSignal?.throwIfAborted();
+        const control = await checkOperationControlState(deps.db, ctx);
+        if (control.stopped) return true;
+        if (control.steerMessages.length > 0) return false;
+        try {
+            return await tryHandleSettledInteractionResume(deps, ctx);
+        } catch (error) {
+            if (!isPendingInstructionConflict(error)) throw error;
+            lastConflict = error;
+        }
+    }
+    throw lastConflict;
+}
+
+async function tryHandleSettledInteractionResume(
+    deps: OperationRunnerDeps,
+    ctx: LoadedOpContext,
+): Promise<boolean> {
+    const answered = await loadAnsweredInteractions(deps.db, ctx.operation.id);
+    const planApproval = answered.find(
+        (item) =>
+            item.kind === "plan_approval" &&
+            (item.bindingSnapshot as { inputRevision?: unknown } | null)?.inputRevision ===
+                ctx.operation.inputRevision,
     );
-    if (ctx.operation.kind !== "build" || !ans) return false;
+    if (ctx.operation.kind === "plan" && planApproval) {
+        try {
+            await handoffApprovedPlanToBuild(deps.db, ctx, planApproval);
+            return true;
+        } catch (error) {
+            if ((error as { errorCode?: string })?.errorCode !== "INTERACTION_EXPIRED") throw error;
+            return false;
+        }
+    }
+    if (ctx.operation.kind !== "build") return false;
     const ready = await findReadyDeliveryCandidate(deps.db, ctx.project.id, ctx.operation.id);
     if (!ready) return false;
+    const ans = answered.find(
+        (item) =>
+            (item.kind === "delivery_confirmation" || item.kind === "delivery_approval") &&
+            deliveryApprovalMatchesCandidate(item, ready),
+    );
+    if (!ans) return false;
     const claimed = await setOpRunningPhase(
         deps.db,
         ctx,
@@ -872,9 +1091,32 @@ async function runClaimedOperation(
               }
             : deps;
         if (await tryHandleInteractionResume(runDeps, ctx)) return;
+        if (ctx.operation.kind !== "plan" && ctx.operation.kind !== "build") return;
+        const started = await setOpRunningPhase(
+            deps.db,
+            ctx,
+            "analyzing",
+            !ctx.operation.startedAt,
+            ctx.operation.status as OperationStatus,
+        );
+        if (!started) return;
+        const runningCtx = {
+            ...ctx,
+            operation: { ...ctx.operation, status: "running", phase: "analyzing" },
+        };
         const gateway = deps.modelGateway ?? createDefaultModelGateway(deps.env);
-        if (ctx.operation.kind === "plan") await runPlanOperation(runDeps, ctx, gateway);
-        else await runBuildOperation(runDeps, ctx, gateway);
+        const intent = await prepareRuntimeIntent({
+            db: deps.db,
+            ctx: runningCtx,
+            env: deps.env,
+            gateway,
+            logger: deps.logger,
+            requestCeilings: modelRequestCeilings(deps.env),
+        });
+        if (!intent) return;
+        if (ctx.operation.kind === "plan")
+            await runPlanOperation(runDeps, runningCtx, gateway, intent);
+        else await runBuildOperation(runDeps, runningCtx, gateway, intent);
     } finally {
         clearDeadline();
     }

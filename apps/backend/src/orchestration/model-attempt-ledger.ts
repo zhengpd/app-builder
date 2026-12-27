@@ -154,7 +154,7 @@ export function trackModelAttempt(scope: AttemptScope): AttemptTracker {
                     taskId: scope.taskId,
                     executionId: scope.executionId,
                     epochId: scope.epochId,
-                    purpose: scope.purpose,
+                    purpose: scope.purpose === "impactAnalysis" ? "impact_analysis" : scope.purpose,
                     provider: endpoint.provider,
                     endpointId: endpoint.id,
                     modelName: endpoint.modelName,

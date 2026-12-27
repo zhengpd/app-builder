@@ -1,3 +1,4 @@
+import { cancelUnresolvedInstructions } from "./instruction-revisions.js";
 import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
 import { closeRunClock } from "./run-budget.js";
 import { AppError } from "../domains/errors.js";
@@ -21,6 +22,7 @@ import { appendOperationEvent } from "../domains/operations/operation-service.js
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
     acceptanceSets,
+    agentRuns,
     applicationDataGenerations,
     applicationEnvironments,
     conversations,
@@ -102,7 +104,7 @@ export function createDefaultModelGateway(env: BackendEnv): ModelGateway {
 }
 
 export async function transitionOperationStatus(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: {
         readonly projectId: bigint;
         readonly projectPublicId: string;
@@ -120,6 +122,18 @@ export async function transitionOperationStatus(
 ): Promise<boolean> {
     const now = new Date();
     return db.transaction(async (tx) => {
+        const [run] = await tx
+            .select({ conversationId: agentRuns.conversationId })
+            .from(agentRuns)
+            .where(eq(agentRuns.operationId, input.operationId))
+            .limit(1);
+        if (run) {
+            await tx
+                .select({ id: conversations.id })
+                .from(conversations)
+                .where(eq(conversations.id, run.conversationId))
+                .for("update");
+        }
         const [updated] = await tx
             .update(projectOperations)
             .set({
@@ -151,6 +165,9 @@ export async function transitionOperationStatus(
             )
             .returning({ id: projectOperations.id });
         if (!updated) return false;
+        if (input.status === "failed" || input.status === "cancelled") {
+            await cancelUnresolvedInstructions(tx, input.operationId, now);
+        }
         await appendOperationEvent(tx, {
             projectId: input.projectId,
             projectPublicId: input.projectPublicId,
@@ -184,7 +201,7 @@ export interface AppendAssistantMessageInput {
 }
 
 export async function appendAssistantMessage(
-    db: AppDatabase,
+    db: DatabaseExecutor,
     input: AppendAssistantMessageInput,
 ): Promise<string> {
     const now = new Date();

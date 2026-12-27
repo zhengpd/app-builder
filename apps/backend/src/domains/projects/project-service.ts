@@ -1,9 +1,10 @@
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     auditEvents,
+    operationInstructions,
     operationInteractions,
     projectOperations,
     projectRemixGrants,
@@ -81,6 +82,19 @@ async function cascadeTrashSideEffects(
                 eq(projectOperations.projectId, projectId),
                 isNull(projectOperations.finishedAt),
                 ne(projectOperations.status, "cancelling"),
+            ),
+        );
+    await tx
+        .update(operationInstructions)
+        .set({ status: "cancelled", updatedAt: now })
+        .where(
+            and(
+                eq(operationInstructions.projectId, projectId),
+                inArray(operationInstructions.status, [
+                    "pending",
+                    "evaluating",
+                    "awaiting_confirmation",
+                ]),
             ),
         );
     await tx

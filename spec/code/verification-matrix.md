@@ -21,6 +21,19 @@
 | P43, P48–P52 | 版本切换旧页 409 禁写保草稿、高影响/分享合并审批、容量不足与迁移失败保原库、新版写后禁回退旧副本、历史预览隔离演示库 | `DB`, `C`, `E2E`, `FD` | `application-runtime`, `preview-gateway`, `domains/delivery` | 100% 本地可验 |
 | P54, P55 | 泛域名独立 Origin 隔离、`/data/uploads` 白名单/交接保活/导出排除、匿名服务端限流与修复耗尽 | `DB`, `C`, `E2E`, `FD`, `LIVE` | `preview-gateway`, `project-templates`, `api`, `agent-runtime` | 本地 `*.localhost` 全验；Linux 泛域名 TLS 上线复验 |
 
+### 请求理解专项（补充 P01–P57）
+
+按[产品专项场景](../product/acceptance.md)验证实际分支及用户结果，按[意图契约](intent-recognition.md)核对内部守卫。
+
+| 场景编号 | 必需测试层 | 责任模块与证据 |
+|---|---|---|
+| INT-P01–P06、INT-P14 | U、E2E、LIVE | 编排与模型网关验证复合动作、否定、选中目标、局部与常规分支、保留回归及双语一致性。真实模型单列 |
+| INT-P07–P11、INT-P13 | U、DB、C、E2E | 编排与交互验证跨项目、过期及伪造引用拒绝，冲突不放行；含否定/谓词反例、保留缺失、部分候选、已答归属与实质歧义守卫。两种模式纯咨询均不建沙箱、不写应用、不交付，迟到指令不产生虚假交付回执 |
+| INT-P12 及故障注入 | U、DB、FD | Worker 验证暂停、取消、修订失效、继续任务被改写 `input_revision` 后的旧路由拒绝、旧 Plan 批准及 Approved Plan 上下文失效、只读同事务提交与锁顺序并发。核对正常额外调用至多一次、预算记账、日志脱敏、无迁移及存量字段语义不变 |
+| 拒绝后重算、交互发布与 Revalidate、沙箱行为验收 | U、DB、C、沙箱、E2E | 拒绝 IR 的 goal/目标/约束/歧义与 `forbid` 守卫；只展示有 `interaction.requested` 的卡片、未发布行不占唯一位置、Revalidate 重建绑定且 SSE 通过契约；干净 SQLite 迁移、业务 HTTP 读写、`deepStrictEqual`、假资源/外链拒绝与修复脚本替换/省略重跑 |
+
+V1 口径补充：`INT-P04` 局部路径覆盖颜色与纯静态文案（间距走 `feature_iteration`）；`feature_iteration` 的回归证据须包含隔离沙箱内的可执行行为检查；P57 中流内 Steer 硬中止适用[实体状态机](state-machines.md)第 5 节 V1 豁免，V1 验证安全点合并与过期回复不消费。
+
 ## 2. 强制自动化验证命令与完成标准
 
 工程实施后根 `package.json` 必须提供并维持以下脚本全部通过：
