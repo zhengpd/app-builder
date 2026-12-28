@@ -1,18 +1,31 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { ModelGateway } from "../../agents/model-gateway.js";
 import type { VisualEditSourceRef } from "../../agents/prompt-assembler.js";
 import type { BackendEnv } from "../../config/env.js";
 import { AppError } from "../../domains/errors.js";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
-import { projectVersions } from "../../infrastructure/db/schema/index.js";
+import {
+    agentRuns,
+    artifacts,
+    messages,
+    operationInstructions,
+    projects,
+    projectVersions,
+} from "../../infrastructure/db/schema/index.js";
 import { resolveRepoDir } from "../../infrastructure/git/repo-paths.js";
 import { loadIntentContext } from "../context-assembly.js";
 import type { ModelRequestCeilings } from "../model-attempt-ledger.js";
 import { checkOperationControlState, type LoadedOpContext } from "../operation-loop.js";
 import { ensureRunBudgetAllowsUnconfirmedWork } from "../run-budget-guards.js";
 import { isLiteralMicroEditText } from "./literal-rules.js";
+import {
+    isDesignApprovalRequest,
+    isDesignPreviewRequest,
+    isDesignRevisionRequest,
+} from "./design-intent.js";
+import { designLogicalKey } from "../design-preview-runner.js";
 import { recognizeIntent } from "./recognition.js";
 import { answerReadOnly } from "./read-only.js";
 import { readIntentSourceSnippets } from "./source-snippets.js";
@@ -39,6 +52,8 @@ export interface RuntimeIntent {
     readonly verifiedSourcePath?: string;
     readonly verifiedEditRequest?: string;
     readonly targetLocations?: readonly string[];
+    readonly approvedDesignArtifactId?: bigint;
+    readonly parentDesignArtifactId?: string;
 }
 
 interface IntentRunInput {
@@ -52,6 +67,180 @@ interface IntentRunInput {
 
 type RuntimeRecognized = Awaited<ReturnType<typeof recognizeRuntimeInput>>;
 
+async function loadActiveConversationDesign(db: AppDatabase, ctx: LoadedOpContext) {
+    const [[design], [lastAssistant]] = await Promise.all([
+        db
+            .select({
+                id: artifacts.id,
+                publicId: artifacts.publicId,
+                baseVersionId: artifacts.baseVersionId,
+            })
+            .from(artifacts)
+            .where(
+                and(
+                    eq(artifacts.projectId, ctx.project.id),
+                    eq(artifacts.logicalKey, designLogicalKey(ctx.conversation.publicId)),
+                    eq(artifacts.kind, "design"),
+                ),
+            )
+            .orderBy(desc(artifacts.revision))
+            .limit(1),
+        db
+            .select({ type: messages.type })
+            .from(messages)
+            .where(
+                and(
+                    eq(messages.projectId, ctx.project.id),
+                    eq(messages.conversationId, ctx.conversation.id),
+                    inArray(messages.type, ["design_card", "delivery_result", "plan_card"]),
+                ),
+            )
+            .orderBy(desc(messages.sequence))
+            .limit(1),
+    ]);
+    if (!design) return null;
+    // Implicit natural-language revision/approval stays active across intervening Q&A, error notices,
+    // or Plan-mode guidance until a delivery_result/plan_card supersedes it or baseVersionId advances.
+    const isActiveReview =
+        lastAssistant?.type === "design_card" &&
+        design.baseVersionId === ctx.operation.baseVersionId;
+    return isActiveReview ? design : null;
+}
+
+async function hasVisualEditOrMergedSteer(db: AppDatabase, ctx: LoadedOpContext) {
+    const [[inputMsg], [mergedSteer]] = await Promise.all([
+        db
+            .select({ metadata: messages.metadata })
+            .from(messages)
+            .where(eq(messages.id, ctx.run.inputMessageId))
+            .limit(1),
+        db
+            .select({ id: operationInstructions.id })
+            .from(operationInstructions)
+            .where(
+                and(
+                    eq(operationInstructions.operationId, ctx.operation.id),
+                    eq(operationInstructions.status, "merged"),
+                ),
+            )
+            .limit(1),
+    ]);
+    const meta = (inputMsg?.metadata ?? {}) as { visualEditRef?: unknown };
+    return {
+        hasVisualEdit: meta.visualEditRef !== undefined,
+        hasMergedSteer: Boolean(mergedSteer),
+    };
+}
+
+function buildApprovedDesignIr(prompt: string, hasBase: boolean): IntentIR {
+    const goal = prompt.trim().slice(0, 600) || "Implement approved design";
+    return {
+        goal,
+        actions: [
+            {
+                kind: hasBase ? "modify" : "create",
+                description: goal,
+                targetIds: [],
+                source: "explicit",
+                quote: goal,
+            },
+        ],
+        targets: [],
+        constraints: [],
+        ambiguities: [],
+    };
+}
+
+async function resolveExplicitOrNaturalDesignIntent(
+    db: AppDatabase,
+    ctx: LoadedOpContext,
+): Promise<{ intent: RuntimeIntent | null; handled: boolean }> {
+    const { hasVisualEdit, hasMergedSteer } = await hasVisualEditOrMergedSteer(db, ctx);
+    if (ctx.run.approvedDesignArtifactId !== null && ctx.operation.kind === "build") {
+        // When a steer instruction was merged mid-build, fall through to full intent recognition
+        // while preserving approvedDesignArtifactId on the returned RuntimeIntent.
+        if (hasMergedSteer) return { intent: null, handled: false };
+        const hasBase = ctx.operation.baseVersionId !== null;
+        return {
+            handled: true,
+            intent: {
+                route: hasBase ? "feature_iteration" : "greenfield_fullstack",
+                ir: buildApprovedDesignIr(ctx.userPrompt, hasBase),
+                visualEditRef: null,
+                approvedDesignArtifactId: ctx.run.approvedDesignArtifactId,
+            },
+        };
+    }
+    const strategy = (ctx.run.strategySnapshot ?? {}) as { parentDesignArtifactId?: unknown };
+    if (
+        typeof strategy.parentDesignArtifactId === "string" &&
+        strategy.parentDesignArtifactId.length > 0
+    ) {
+        return {
+            handled: true,
+            intent: {
+                route: "design_preview",
+                visualEditRef: null,
+                parentDesignArtifactId: strategy.parentDesignArtifactId,
+            },
+        };
+    }
+    if (hasVisualEdit || ctx.run.approvedPlanArtifactId !== null) {
+        return { intent: null, handled: false };
+    }
+    const activeDesign = await loadActiveConversationDesign(db, ctx);
+    const prompt = ctx.userPrompt;
+    if (isDesignPreviewRequest(prompt) || isDesignRevisionRequest(prompt, activeDesign !== null)) {
+        return {
+            handled: true,
+            intent: {
+                route: "design_preview",
+                visualEditRef: null,
+                ...(activeDesign ? { parentDesignArtifactId: activeDesign.publicId } : {}),
+            },
+        };
+    }
+    if (activeDesign && isDesignApprovalRequest(prompt, true)) {
+        if (ctx.operation.kind === "plan") {
+            const guidance = /[\u4e00-\u9fff]/.test(prompt)
+                ? "当前处于 Plan 只读模式，无法直接编写代码。请点击上方设计图卡片中的「可以，按这个实现」按钮，或切换到 Build 模式开始按该设计稿实现。"
+                : "You are currently in read-only Plan mode. Click 'Looks good, implement this' on the design preview card above or switch to Build mode to start implementing this design.";
+            await completeReadOnlyAnswer(db, ctx, guidance);
+            return { handled: true, intent: null };
+        }
+        await db.transaction(async (tx) => {
+            await assertIntentCurrent(tx, ctx);
+            const [proj] = await tx
+                .select({ currentVersionId: projects.currentVersionId })
+                .from(projects)
+                .where(eq(projects.id, ctx.project.id))
+                .limit(1);
+            if (!proj || activeDesign.baseVersionId !== proj.currentVersionId) {
+                throw new AppError({
+                    statusCode: 409,
+                    code: "BASE_VERSION_STALE",
+                    message: "The project version changed after this design preview was generated.",
+                });
+            }
+            await tx
+                .update(agentRuns)
+                .set({ approvedDesignArtifactId: activeDesign.id })
+                .where(eq(agentRuns.operationId, ctx.operation.id));
+        });
+        const hasBase = ctx.operation.baseVersionId !== null;
+        return {
+            handled: true,
+            intent: {
+                route: hasBase ? "feature_iteration" : "greenfield_fullstack",
+                ir: buildApprovedDesignIr(prompt, hasBase),
+                visualEditRef: null,
+                approvedDesignArtifactId: activeDesign.id,
+            },
+        };
+    }
+    return { intent: null, handled: false };
+}
+
 export async function prepareRuntimeIntent(input: IntentRunInput): Promise<RuntimeIntent | null> {
     const { db, ctx } = input;
     const control = await checkOperationControlState(db, ctx);
@@ -60,8 +249,22 @@ export async function prepareRuntimeIntent(input: IntentRunInput): Promise<Runti
     await db.transaction((tx) => assertIntentCurrent(tx, ctx));
     const resumed = await loadStartedRoute(db, ctx);
     if (resumed && resumed !== "explain_only" && resumed !== "micro_edit") {
-        return { route: resumed, visualEditRef: null };
+        const strategy = (ctx.run.strategySnapshot ?? {}) as { parentDesignArtifactId?: unknown };
+        const parentDesignArtifactId =
+            resumed === "design_preview" && typeof strategy.parentDesignArtifactId === "string"
+                ? strategy.parentDesignArtifactId
+                : undefined;
+        return {
+            route: resumed,
+            visualEditRef: null,
+            ...(parentDesignArtifactId ? { parentDesignArtifactId } : {}),
+            ...(ctx.run.approvedDesignArtifactId !== null
+                ? { approvedDesignArtifactId: ctx.run.approvedDesignArtifactId }
+                : {}),
+        };
     }
+    const designOutcome = await resolveExplicitOrNaturalDesignIntent(db, ctx);
+    if (designOutcome.handled) return designOutcome.intent;
     while (true) {
         const revision = ctx.operation.inputRevision;
         const startedAt = Date.now();
@@ -73,6 +276,12 @@ export async function prepareRuntimeIntent(input: IntentRunInput): Promise<Runti
         await db.transaction((tx) => assertIntentCurrent(tx, ctx));
         const outcome = await applyLoopOutcome(input, result, revision);
         if (outcome.retry) continue;
+        if (outcome.intent && ctx.run.approvedDesignArtifactId !== null) {
+            return {
+                ...outcome.intent,
+                approvedDesignArtifactId: ctx.run.approvedDesignArtifactId,
+            };
+        }
         return outcome.intent ?? null;
     }
 }

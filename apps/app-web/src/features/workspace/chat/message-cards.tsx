@@ -13,6 +13,10 @@ export interface MessageCardActions {
     startBuildDisabled?: boolean;
     activePlanRef?: string | null;
     activePlanMode?: "build" | "plan";
+    onImplementDesign?: (artifactId: string) => void;
+    onRedesign?: (parentArtifactId: string, feedback: string) => Promise<boolean> | void;
+    implementDesignDisabled?: boolean;
+    redesignDisabled?: boolean;
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
     onOpenQuality?: (target?: { candidateId?: string | null }) => void;

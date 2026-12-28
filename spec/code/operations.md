@@ -35,7 +35,7 @@
 
 | 记录 | 字段与关系 |
 |---|---|
-| agent_runs | Plan、Build 使用。conversation_id 和 input_message_id 为非空 bigint，必须在同一会话及项目。approved_plan_artifact_id 为可空 bigint，绑定实际批准的修订。编排、角色和模型策略版本随操作配置持久化。多个手动重试可引用同一输入 |
+| agent_runs | Plan、Build 使用。conversation_id 和 input_message_id 为非空 bigint，必须在同一会话及项目。approved_plan_artifact_id 与 approved_design_artifact_id 为可空 bigint，分别绑定实际批准的计划修订与设计修订。编排、角色和模型策略版本随操作配置持久化。多个手动重试可引用同一输入 |
 | project_restores | Restore 使用。source_version_id 为非空 bigint，须与本项目 base_version_id 相同且存在。compatibility_report_id 为可空 bigint，引用实际检查报告。不要求会话、消息或 Agent 执行 |
 | operation_interactions / operation_checkpoints | 非空 operation_id，关联任务时必须属于本操作。承载[用户交互](agents.md)和[候选确认](delivery.md)的绑定与恢复引用 |
 | operation_events | 非空 operation_id 与 bigint sequence 联合唯一，按操作补读。Agent 细节可另关联 Task 和 Execution，Restore 无需构造虚假 Task |

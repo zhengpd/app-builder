@@ -4,6 +4,8 @@ import type { Logger } from "pino";
 import { nanoid } from "nanoid";
 import type { OperationPhase, OperationStatus } from "@app-builder/contracts";
 import { ModelGateway, type UnifiedMessage } from "../agents/model-gateway.js";
+import type { ImageGateway } from "../agents/image-gateway.js";
+import { runDesignPreviewOperation } from "./design-preview-runner.js";
 import { CircuitBreakerTracker } from "../agents/runtime-engine.js";
 import type { BackendEnv } from "../config/env.js";
 import { AppError } from "../domains/errors.js";
@@ -125,6 +127,7 @@ export interface OperationRunnerDeps {
     readonly logger: Logger;
     readonly sandboxProvider: SandboxProvider;
     readonly modelGateway?: ModelGateway;
+    readonly imageGateway?: ImageGateway;
     readonly rawSandboxProvider?: SandboxProvider;
     readonly objectStore?: ObjectStore;
     readonly onHandoverCommit?: (ctx: HandoverCommitContext) => Promise<void>;
@@ -728,7 +731,9 @@ async function buildRoleBriefs(
     const briefs: UnifiedMessage[] = [];
     const ceilings = modelRequestCeilings(deps.env);
     await maybeAppendArchitectBrief(deps.db, ctx, gateway, briefs, ceilings, intent);
-    await maybeAppendDesignerBrief(deps.db, ctx, gateway, briefs, false, ceilings, intent);
+    if (!ctx.run.approvedDesignArtifactId) {
+        await maybeAppendDesignerBrief(deps.db, ctx, gateway, briefs, false, ceilings, intent);
+    }
     return briefs;
 }
 
@@ -1114,9 +1119,29 @@ async function runClaimedOperation(
             requestCeilings: modelRequestCeilings(deps.env),
         });
         if (!intent) return;
+        const effectiveCtx: LoadedOpContext =
+            intent.approvedDesignArtifactId !== undefined
+                ? {
+                      ...runningCtx,
+                      run: {
+                          ...runningCtx.run,
+                          approvedDesignArtifactId: intent.approvedDesignArtifactId,
+                      },
+                  }
+                : runningCtx;
+        if (intent.route === "design_preview") {
+            await runDesignPreviewOperation(
+                runDeps,
+                effectiveCtx,
+                gateway,
+                intent,
+                modelRequestCeilings(deps.env),
+            );
+            return;
+        }
         if (ctx.operation.kind === "plan")
-            await runPlanOperation(runDeps, runningCtx, gateway, intent);
-        else await runBuildOperation(runDeps, runningCtx, gateway, intent);
+            await runPlanOperation(runDeps, effectiveCtx, gateway, intent);
+        else await runBuildOperation(runDeps, effectiveCtx, gateway, intent);
     } finally {
         clearDeadline();
     }

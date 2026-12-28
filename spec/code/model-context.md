@@ -31,7 +31,8 @@
    - 供应商返回缺失、非非负安全整数或跨字段矛盾的 token 用量（如同时给出的 `hit` 与 `miss` 之和与 `prompt_tokens` 不等、超出 `prompt_tokens`），或出现非零 `cache_write_tokens` 但未配置 `cache_write_per_million_usd`：按 `usage_source = 'unknown'` 归一化，预留保持 `pending_reconciliation`，不得按已确认零费用结算。单边给出 `hit` 或 `miss` 时可推导补集，但必须保证 `cache_read + uncached = total_input`。
    - 预留结清与幂等以 `usage_reservations.status` 为准（同事务 `FOR UPDATE` 锁定预留行）：`reserved` 或 `pending_reconciliation` 的预留可被真实 `reported` 用量结清为 `settled` 并补记真实成本与 token；已 `settled`/`released` 的预留再次收到 settle 直接幂等返回，不重复累加台账或汇总。从 `pending_reconciliation` 补记不重复增加请求计数，`has_pending_reconciliation` 按是否仍存在未决预留重算。
    - Worker 退出或 Run 终态收口前，必须清扫该 Operation 仍为 `in_flight` 的残留请求，在同一事务内将其迁移到中断状态并将 `reserved` 预留转 `pending_reconciliation`、累加一次 `request_count`/`failed_request_count`（不依赖 `agent_executions` 仍处于 `running`），使其后续仍可被迟到真实用量结清。
-   - 网关对 settle 的数据库写入做有限次短退避重试（只重试 DB 事务，绝不重发模型 HTTP 请求）；若模型已成功后 settle 仍失败，不得进入 fallback 端点重发该模型请求。
+      - 网关对 settle 的数据库写入做有限次短退避重试（只重试 DB 事务，绝不重发模型 HTTP 请求）；若模型已成功后 settle 仍失败，不得进入 fallback 端点重发该模型请求。
+   - **图片生成预留与结算**：生图调用通过 `ImageGateway` 复用同一 `model_requests`（`purpose = 'image_generation'`）、`usage_reservations`（`reserved_tokens = 0`）与 `operation_usage_summaries` 账本，按配置单价（USD/张）在调用前原子预留并受 `AB_DEFAULT_RUN_MAX_COST_USD` 限制。未派发释放预留，成功返回按实际生成张数结算；超时或网络不确定结果记 `pending_reconciliation`，严禁对已派发外部生图自动静默重放。
 
 ### DeepSeek 字段映射（防重复累加）
 
@@ -60,6 +61,7 @@
 组装多模态 `image` 块前服务端强制核验资产来源：
 - `user_upload`（用户主动上传的参考图/素材）：允许附带。
 - `verification_evidence`（隔离验证环境截图）：仅 `qa_engineer`、`designer`、`repair` 任务允许自动附带。
+- `generated_asset`（本操作或会话已批准的设计图）：仅当编码模型端点 `supportsVision = true` 且关联已批准 `design` Artifact 时附带图片块；当 `supportsVision = false` 时不报错，直接向模型注入已批准 `DesignSpec` 结构化视觉契约。
 - `preview_screenshot`（真实预览框选截图）：**必须核对同操作存在 `operation_interactions(kind = 'screenshot_confirmation', status = 'answered')` 且 `binding_snapshot.screenshot_digest` 与资产 `sha256` 匹配**，否则拒绝附带并报错。
 
 ## 4. 两级上下文压缩与冷恢复算法

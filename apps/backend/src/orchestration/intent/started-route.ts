@@ -79,12 +79,20 @@ export async function loadStartedRoute(
                     isNotNull(agentTasks.startedAt),
                     eq(agentTasks.inputRevision, ctx.operation.inputRevision),
                     inArray(agentTasks.status, ["running", "succeeded", "cancelled"]),
-                    inArray(agentTasks.kind, ["plan", "analyze", "implement", "verify", "deliver"]),
+                    inArray(agentTasks.kind, [
+                        "plan",
+                        "design_preview",
+                        "analyze",
+                        "implement",
+                        "verify",
+                        "deliver",
+                    ]),
                 ),
             ),
     ]);
     const fresh = cutoff ? rows.filter((row) => row.createdAt.getTime() > cutoff.getTime()) : rows;
     if (!fresh.length) return;
+    if (fresh.some((row) => row.kind === "design_preview")) return "design_preview";
     if (fresh.some((row) => row.kind === "plan")) return "plan_only";
     const implemented = fresh.some((row) => row.kind === "implement");
     if (fresh.some((row) => row.kind === "implement" && row.title === "Implement Targeted Edit")) {

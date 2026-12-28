@@ -195,7 +195,7 @@ export interface AppendAssistantMessageInput {
     readonly conversationPublicId: string;
     readonly operationId: bigint;
     readonly operationPublicId: string;
-    readonly type: "chat" | "plan_card" | "delivery_result" | "error_notice";
+    readonly type: "chat" | "plan_card" | "design_card" | "delivery_result" | "error_notice";
     readonly content: string;
     readonly metadata?: Record<string, unknown>;
 }
@@ -503,11 +503,14 @@ export function classifyOperationError(error: unknown): {
         return { errorCode: error.code, userMessage: error.message, detail };
     }
     if (error instanceof ProviderRequestError) {
-        return {
-            errorCode: error.operationErrorCode ?? "MODEL_UNAVAILABLE",
-            userMessage: "Model service is temporarily unavailable. Please retry later.",
-            detail,
-        };
+        const errorCode = error.operationErrorCode ?? "MODEL_UNAVAILABLE";
+        const userMessage =
+            errorCode === "IMAGE_GENERATION_UNCONFIGURED"
+                ? "Image generation service is not configured. Configure an image provider before requesting a design preview."
+                : errorCode === "IMAGE_GENERATION_FAILED"
+                  ? "Design image generation failed. Adjust the prompt or retry later."
+                  : "Model service is temporarily unavailable. Please retry later.";
+        return { errorCode, userMessage, detail };
     }
     if (error && typeof error === "object" && "errorCode" in error) {
         return {

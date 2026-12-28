@@ -226,6 +226,7 @@ interface OperationProps {
     streamSteps?: readonly ChatStep[];
     stepStartedAt?: Record<string, number>;
     hasDeliveryMessage?: boolean;
+    hasDesignCardMessage?: boolean;
     onOperationCreated: (id: string) => void;
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
@@ -345,6 +346,7 @@ function OperationResult(props: OperationProps) {
         return <p className="text-xs text-[var(--text-muted)]">{t.workspace.statusCancelled}</p>;
     }
     if (operation.status === "succeeded") {
+        if (props.hasDesignCardMessage) return null;
         if (operation.kind === "plan") {
             return (
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-3 py-2 text-xs text-[var(--text-primary)]">
@@ -478,7 +480,9 @@ export function ChatOperation(props: OperationProps) {
     }
     return (
         <div className="space-y-2">
-            <OperationHeaderStatus operation={operation} elapsedSec={elapsedSec} />
+            {!(operation.status === "succeeded" && props.hasDesignCardMessage) ? (
+                <OperationHeaderStatus operation={operation} elapsedSec={elapsedSec} />
+            ) : null}
             <OperationResult {...props} />
             {operation.kind !== "restore" ? (
                 <StepDetails

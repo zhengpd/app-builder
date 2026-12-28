@@ -166,6 +166,7 @@ export const intentDecisionSchema = z.discriminatedUnion("outcome", [
             route: z.enum([
                 "explain_only",
                 "plan_only",
+                "design_preview",
                 "micro_edit",
                 "feature_iteration",
                 "greenfield_fullstack",

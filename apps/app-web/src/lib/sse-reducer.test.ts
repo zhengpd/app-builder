@@ -204,4 +204,35 @@ describe("message.completed metadata", () => {
             budgetDiagnostic: { reason: "RUN_COST_LIMIT" },
         });
     });
+
+    it("preserves design_card messageType and metadata from live SSE message.completed", () => {
+        const event = {
+            protocolVersion: 1,
+            type: "message.completed",
+            timestamp: ts,
+            conversationId: "conv_1",
+            messageId: "design_msg_1",
+            role: "assistant",
+            messageType: "design_card",
+            sequence: 2,
+            content: "Light minimal kanban design",
+            status: "completed",
+            metadata: {
+                designArtifactId: "art_design_1",
+                revision: 1,
+                assetId: "asset_1",
+                baseVersionId: null,
+                summary: "Light minimal kanban design",
+                designTokensPreview: { primary: "#2563EB" },
+                promptDigest: "abcd1234",
+            },
+        } as SseEvent;
+        const state = reduceSseEvent(createChatStreamState("conv_1"), event);
+        expect(state.messages[0]?.type).toBe("design_card");
+        expect(state.messages[0]?.metadata).toMatchObject({
+            designArtifactId: "art_design_1",
+            assetId: "asset_1",
+            revision: 1,
+        });
+    });
 });

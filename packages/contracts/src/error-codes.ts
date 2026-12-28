@@ -28,6 +28,8 @@ export const operationErrorCodes = [
     "REPAIR_BUDGET_EXHAUSTED",
     "PLATFORM_INSTRUMENTATION_FAILED",
     "STREAM_INTERRUPTED",
+    "IMAGE_GENERATION_UNCONFIGURED",
+    "IMAGE_GENERATION_FAILED",
 ] as const;
 
 export const allErrorCodes = [...apiErrorCodes, ...operationErrorCodes] as const;

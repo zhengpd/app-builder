@@ -6,6 +6,7 @@ import type { DatabaseExecutor, DatabaseTransaction } from "../../infrastructure
 import {
     agentRuns,
     agentTasks,
+    artifacts,
     assets,
     conversations,
     messageAssets,
@@ -16,6 +17,7 @@ import {
     projects,
 } from "../../infrastructure/db/schema/index.js";
 import { scheduleConversationSummary } from "./summary-scheduling.js";
+import { designLogicalKey } from "../../orchestration/design-preview-runner.js";
 import { AppError } from "../errors.js";
 import { appendOperationEvent } from "../operations/operation-service.js";
 import {
@@ -87,6 +89,92 @@ async function resolveBaseVersionId(
     return version.id;
 }
 
+interface ResolvedDesignBindings {
+    readonly approvedDesignArtifactId: bigint | null;
+    readonly approvedDesignPublicId?: string;
+    readonly parentDesignPublicId?: string;
+}
+
+async function resolveDesignArtifactBindings(
+    tx: DatabaseTransaction,
+    project: ProjectRow,
+    conversation: ConversationRow,
+    input: CreateMessageRequest,
+    resolvedBaseVersionId: bigint | null,
+): Promise<ResolvedDesignBindings> {
+    if (input.approvedDesignArtifactId) {
+        if (input.mode === "plan") {
+            throw new AppError({
+                statusCode: 400,
+                code: "VALIDATION_ERROR",
+                message: "Implementing from an approved design requires build mode.",
+            });
+        }
+        const [artifact] = await tx
+            .select({
+                id: artifacts.id,
+                publicId: artifacts.publicId,
+                baseVersionId: artifacts.baseVersionId,
+            })
+            .from(artifacts)
+            .where(
+                and(
+                    eq(artifacts.publicId, input.approvedDesignArtifactId),
+                    eq(artifacts.projectId, project.id),
+                    eq(artifacts.kind, "design"),
+                ),
+            )
+            .limit(1);
+        if (!artifact) {
+            throw new AppError({
+                statusCode: 404,
+                code: "NOT_FOUND",
+                message: "Approved design artifact not found",
+            });
+        }
+        if (
+            artifact.baseVersionId !== project.currentVersionId ||
+            artifact.baseVersionId !== resolvedBaseVersionId
+        ) {
+            throw new AppError({
+                statusCode: 409,
+                code: "BASE_VERSION_STALE",
+                message: "The project version changed after this design preview was generated.",
+            });
+        }
+        return {
+            approvedDesignArtifactId: artifact.id,
+            approvedDesignPublicId: artifact.publicId,
+        };
+    }
+    if (input.parentDesignArtifactId) {
+        const [parent] = await tx
+            .select({ publicId: artifacts.publicId })
+            .from(artifacts)
+            .where(
+                and(
+                    eq(artifacts.publicId, input.parentDesignArtifactId),
+                    eq(artifacts.projectId, project.id),
+                    eq(artifacts.logicalKey, designLogicalKey(conversation.publicId)),
+                    eq(artifacts.kind, "design"),
+                ),
+            )
+            .limit(1);
+        if (!parent) {
+            throw new AppError({
+                statusCode: 404,
+                code: "NOT_FOUND",
+                message: "Parent design artifact not found",
+            });
+        }
+        return {
+            approvedDesignArtifactId: null,
+            parentDesignPublicId: parent.publicId,
+        };
+    }
+    return { approvedDesignArtifactId: null };
+}
+
 async function insertFollowUpOperation(
     tx: DatabaseTransaction,
     project: ProjectRow,
@@ -95,6 +183,7 @@ async function insertFollowUpOperation(
     userId: bigint,
     input: CreateMessageRequest,
     baseVersionId: bigint | null,
+    designBindings: ResolvedDesignBindings,
 ) {
     const [op] = await tx
         .insert(projectOperations)
@@ -115,8 +204,14 @@ async function insertFollowUpOperation(
         projectId: project.id,
         conversationId: conversation.id,
         inputMessageId: message.id,
+        approvedDesignArtifactId: designBindings.approvedDesignArtifactId,
         orchestratorVersion: "v1",
         runtimeVersion: "v1",
+        strategySnapshot: {
+            ...(designBindings.parentDesignPublicId
+                ? { parentDesignArtifactId: designBindings.parentDesignPublicId }
+                : {}),
+        },
     });
     await tx.insert(agentTasks).values({
         publicId: nanoid(21),
@@ -300,6 +395,12 @@ async function insertUserMessage(
                 ...(body.approvedPlanArtifactId
                     ? { approvedPlanArtifactId: body.approvedPlanArtifactId }
                     : {}),
+                ...(body.approvedDesignArtifactId
+                    ? { approvedDesignArtifactId: body.approvedDesignArtifactId }
+                    : {}),
+                ...(body.parentDesignArtifactId
+                    ? { parentDesignArtifactId: body.parentDesignArtifactId }
+                    : {}),
             },
         })
         .returning();
@@ -336,6 +437,13 @@ export async function createFollowUpMessage(
         await assertBaseVersionFresh(tx, project, input.body.expectedCurrentVersionId);
         await assertNoActiveWriter(tx, project.id, input.body.mode);
         const baseVersionId = await resolveBaseVersionId(tx, project, input.body.baseVersionId);
+        const designBindings = await resolveDesignArtifactBindings(
+            tx,
+            project,
+            conversation,
+            input.body,
+            baseVersionId,
+        );
         const message = await insertUserMessage(tx, project, conversation, input.body, now);
         await scheduleConversationSummary(tx, conversation, project.publicId, message.sequence);
         const assetDtos = await bindMessageAssets(
@@ -353,6 +461,7 @@ export async function createFollowUpMessage(
             input.userId,
             input.body,
             baseVersionId,
+            designBindings,
         );
         await enqueueFollowUpOperation(tx, project, op);
         await tx

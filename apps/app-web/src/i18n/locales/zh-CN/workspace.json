@@ -180,5 +180,17 @@
     "modelServiceUnavailable": "模型服务暂不可用，请检查模型配置或稍后重试。",
     "errorDetailToggle": "查看诊断详情",
     "tabChat": "会话",
-    "failureCardNoProgressTitle": "编码无进展已中止"
+    "failureCardNoProgressTitle": "编码无进展已中止",
+    "designCardTitle": "设计图预览",
+    "designCardImplement": "可以，按这个实现",
+    "designCardRedesign": "不够好，重新设计",
+    "designCardRedesignPlaceholder": "描述哪里不够好或希望怎么调整（例如：改浅色极简风、左侧导航）",
+    "designCardRedesignSubmit": "提交重新设计",
+    "designCardCancelRedesign": "取消",
+    "designCardZoomImage": "查看大图",
+    "designCardCloseLightbox": "关闭预览",
+    "designCardImplementPrompt": "可以，按这个设计稿实现。",
+    "designCardDefaultRedesignPrompt": "不够好，请基于这版重新设计一个更好的视觉方案。",
+    "designCardApprovedBadge": "已按设计稿构建",
+    "designCardRevisionTag": "设计修订"
 }

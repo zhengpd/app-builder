@@ -2,6 +2,7 @@ import {
     cancelUnresolvedInstructions,
     lockInstructionConversations,
 } from "./instruction-revisions.js";
+import { hasDispatchedImageGeneration } from "./image-attempt-ledger.js";
 import { closeRunClock } from "./run-budget.js";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
@@ -503,6 +504,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
                     ),
                 )
                 .limit(1);
+            const dispatchedImage = await hasDispatchedImageGeneration(tx, operation.id);
             const readOnlyBuild =
                 operation.kind === "build"
                     ? await hasReadOnlyExecutionFacts(tx, operation.id)
@@ -510,6 +512,7 @@ export async function recoverExpiredExecutions(db: AppDatabase, now = new Date()
             const retry =
                 !unknown &&
                 !external &&
+                !dispatchedImage &&
                 (operation.kind === "plan" || readOnlyBuild || (!!saved && snapshotCoversWrites));
             const status = retry ? "preparing" : "failed";
             const errorCode = retry ? null : "INTERNAL_ERROR";
@@ -756,12 +759,14 @@ export async function recoverOrphanedRunningOperations(
                     ),
                 )
                 .limit(1);
+            const dispatchedImage = await hasDispatchedImageGeneration(tx, operation.id);
             const readOnlyBuild =
                 operation.kind === "build"
                     ? await hasReadOnlyExecutionFacts(tx, operation.id)
                     : false;
             const canResume =
                 !unresolved &&
+                !dispatchedImage &&
                 (operation.kind === "plan" ||
                     readOnlyBuild ||
                     (Boolean(savedWorkspace) && snapshotCoversWrites));

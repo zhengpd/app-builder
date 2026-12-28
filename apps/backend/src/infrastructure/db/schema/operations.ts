@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+    type AnyPgColumn,
     bigint,
     boolean,
     check,
@@ -16,6 +17,7 @@ import {
 import { users } from "./identity.js";
 import { projects } from "./projects.js";
 import { messages } from "./conversations.js";
+import { artifacts } from "./context-and-models.js";
 
 export const projectOperations = pgTable(
     "project_operations",
@@ -85,6 +87,9 @@ export const agentRuns = pgTable(
         conversationId: bigint("conversation_id", { mode: "bigint" }).notNull(),
         inputMessageId: bigint("input_message_id", { mode: "bigint" }).notNull(),
         approvedPlanArtifactId: bigint("approved_plan_artifact_id", { mode: "bigint" }),
+        approvedDesignArtifactId: bigint("approved_design_artifact_id", {
+            mode: "bigint",
+        }).references((): AnyPgColumn => artifacts.id, { onDelete: "set null" }),
         orchestratorVersion: text("orchestrator_version").notNull(),
         runtimeVersion: text("runtime_version").notNull(),
         strategySnapshot: jsonb("strategy_snapshot")
@@ -98,6 +103,9 @@ export const agentRuns = pgTable(
             columns: [t.projectId, t.conversationId, t.inputMessageId],
             foreignColumns: [messages.projectId, messages.conversationId, messages.id],
         }),
+        index("idx_agent_runs_approved_design_artifact")
+            .on(t.approvedDesignArtifactId)
+            .where(sql`${t.approvedDesignArtifactId} IS NOT NULL`),
     ],
 );
 

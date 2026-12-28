@@ -31,6 +31,7 @@ Worker 接收 Task 或 Run 唤醒 Job 后按以下固定顺序推进，严禁无
 | 路由类型 | 适用场景 | 任务图结构 | 说明 |
 |---|---|---|---|
 | `explain_only` | Plan 或 Build 明确的纯咨询或代码解释 | `engineer(read_only)` | 不写源码、不建沙箱 |
+| `design_preview` | Plan 或 Build 明确要求先出设计图预览或基于既有设计稿重新设计 | `designer(read_only)` → `ImageGateway` | 不写源码、不建沙箱；产出 `design` Artifact（结构化 `DesignSpec` + `generated_asset` 预览图）与 `design_card` 后立即 `succeeded` 收口释放写入锁；生图失败明确报错不降级 |
 | `plan_only` | Plan 需求规划与修订 | `product_manager` → (`architect` ∥ `designer`，按需) | 仅写 `plan` Artifact，不改 `project_requirements` |
 | `micro_edit` | V1：单点颜色与纯静态文案（间距除外）；完整目标另含间距等单点调整 | `engineer` → `qa_engineer(targeted)` | 跳过上游规划与架构角色 |
 | `feature_iteration` | 已有版本新增功能、接口或兼容字段 | `product_manager(delta)` → `engineer` → `qa_engineer(regression)` | 含需求增量与跨版本业务回归 |
@@ -48,7 +49,7 @@ V1 角色参与边界：Build 内不为每个增量请求固定追加纯文本 P
 |---|---|---|---|
 | Product Manager | 用户原话、参考图摘要、历史需求、当前版本摘要 | `plan` | `goal`、`target_language`、`auth_required`（`none` / `required` / `needs_clarification`）、`external_api_deps[]`、`requirements[]`、`acceptance_criteria[]`、`clarifications[]`、`scope_summary` |
 | Architect | `plan` Artifact、项目文件树、`src/database/schema/` | `architecture` | `schema_changes[]`、`migration_compatibility`（`compatible` / `incompatible` / `none`）、`api_endpoints[]`、`auth_and_permission_rules[]`、`upload_rules`、`requested_packages[]`、`file_plan[]` |
-| Designer | `plan` Artifact、授权参考图/截图、现有样式 | `design` | `design_tokens`、`layout_structure`、`pages[]`、`component_states[]`、`asset_bindings[]`（区分 `web_asset` 与 `style_reference`） |
+| Designer | `plan` Artifact、授权参考图/截图、现有样式 | `design` | 规划/设计简报含 `design_tokens`、`layout_structure`、`pages[]`、`component_states[]`、`asset_bindings[]`（区分 `web_asset` 与 `style_reference`）；`design_preview` 路由产出结构化 `DesignSpec`（`summary`、`layoutStructure`、`designTokens`、`pages[]`、`componentStates[]`、`mockupPrompt`）并绑定 `assetPublicId` 与生图元信息 |
 | Engineer | 批准范围、`architecture`/`design` Artifact、按需源码、失败证据 | `handoff` | `changed_files[]`、`migrations_added[]`、`packages_added[]`、`local_checks_run[]`、`external_api_degradations[]`、`summary` |
 | QA Engineer | `acceptance_set`、`delivery_candidate`、`handoff`、旧版清单 | `verification_report` 与 `impact_assessment` | 逐项 `criteria_results[]`、`auth_isolation_checked`、`migration_compat_verified`、`impact_level`（`low` / `high` / `unknown`）、`impact_reasons[]`、`affected_roles_and_data[]`、`blocking_failures[]` |
 

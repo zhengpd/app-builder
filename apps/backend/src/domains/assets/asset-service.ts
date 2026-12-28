@@ -4,6 +4,8 @@ import type { AppDatabase } from "../../infrastructure/db/client.js";
 import { assets, projects } from "../../infrastructure/db/schema/index.js";
 import { detectAllowedImageMime, sha256Hex } from "../../infrastructure/crypto.js";
 import type { ObjectStore } from "../../infrastructure/storage/local-object-store.js";
+import { ProviderRequestError } from "../../agents/model-gateway.js";
+import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import { AppError } from "../errors.js";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -100,4 +102,67 @@ export async function readOwnedAsset(
     }
     const data = await objectStore.get(asset.storageKey);
     return { mimeType: asset.mimeType, data };
+}
+
+export interface InsertGeneratedAssetInput {
+    readonly workspaceId: bigint;
+    readonly projectId: bigint;
+    readonly createdByUserId: bigint;
+    readonly originalFilename: string;
+    readonly storageKey: string;
+    readonly data: Buffer;
+}
+
+export function validateGeneratedImageBuffer(data: Buffer): string {
+    if (data.length === 0 || data.length > MAX_UPLOAD_BYTES) {
+        throw new ProviderRequestError({
+            retryable: false,
+            requestDispatched: true,
+            operationErrorCode: "IMAGE_GENERATION_FAILED",
+            message: "Generated image size must be between 1 byte and 10 MB",
+        });
+    }
+    const detectedMime = detectAllowedImageMime(data);
+    if (!detectedMime) {
+        throw new ProviderRequestError({
+            retryable: false,
+            requestDispatched: true,
+            operationErrorCode: "IMAGE_GENERATION_FAILED",
+            message: "Generated image failed format validation",
+        });
+    }
+    return detectedMime;
+}
+
+export async function insertGeneratedAssetTx(
+    tx: DatabaseTransaction,
+    input: InsertGeneratedAssetInput,
+) {
+    const detectedMime = validateGeneratedImageBuffer(input.data);
+    const digest = sha256Hex(input.data);
+    const [asset] = await tx
+        .insert(assets)
+        .values({
+            publicId: nanoid(21),
+            workspaceId: input.workspaceId,
+            projectId: input.projectId,
+            uploadedByUserId: input.createdByUserId,
+            source: "generated_asset",
+            mimeType: detectedMime,
+            originalFilename: input.originalFilename.slice(0, 200),
+            sizeBytes: BigInt(input.data.length),
+            sha256: digest,
+            storageKey: input.storageKey,
+            status: "ready",
+        })
+        .returning();
+
+    return {
+        id: asset!.id,
+        publicId: asset!.publicId,
+        mimeType: asset!.mimeType,
+        sizeBytes: Number(asset!.sizeBytes),
+        sha256: digest,
+        storageKey: input.storageKey,
+    };
 }

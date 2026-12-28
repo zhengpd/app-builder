@@ -1,0 +1,3 @@
+ALTER TABLE "agent_runs" ADD COLUMN "approved_design_artifact_id" bigint;--> statement-breakpoint
+ALTER TABLE "agent_runs" ADD CONSTRAINT "agent_runs_approved_design_artifact_id_artifacts_id_fk" FOREIGN KEY ("approved_design_artifact_id") REFERENCES "public"."artifacts"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "idx_agent_runs_approved_design_artifact" ON "agent_runs" USING btree ("approved_design_artifact_id") WHERE "agent_runs"."approved_design_artifact_id" IS NOT NULL;

@@ -23,6 +23,8 @@
     "PLATFORM_INSTRUMENTATION_FAILED": "平台预览构建失败，请查看诊断详情后重试。",
     "REPAIR_BUDGET_EXHAUSTED": "自动修复已达次数上限，可查看失败详情后手动重试。",
     "STREAM_INTERRUPTED": "模型输出连接中断，请重试。",
+    "IMAGE_GENERATION_UNCONFIGURED": "尚未配置设计图生成服务，请先配置生图供应商与凭据后重试。",
+    "IMAGE_GENERATION_FAILED": "设计图生成失败，请调整描述或稍后重试。",
     "BUILD_FAILED": "应用构建或验证失败，请查看诊断详情与质量报告后重试。",
     "MODEL_UNAVAILABLE": "模型服务暂不可用，请检查模型配置或稍后重试。"
 }

@@ -64,6 +64,7 @@ export interface ContextAssemblyOpInput {
     readonly run: {
         readonly inputMessageId: bigint;
         readonly approvedPlanArtifactId?: bigint | null;
+        readonly approvedDesignArtifactId?: bigint | null;
     };
     readonly conversation: { readonly id: bigint };
     readonly userPrompt: string;
@@ -470,6 +471,7 @@ async function loadRecentVisibleMessages(
                     eq(messages.role, "user"),
                     eq(messages.operationId, ctx.operation.id),
                     and(eq(projectOperations.kind, "plan"), basedOnLineage),
+                    and(eq(messages.type, "design_card"), basedOnLineage),
                     deliveredInLineage,
                 ),
             ),
@@ -484,60 +486,88 @@ async function loadInitialDbRecords(
     lineageIds: readonly string[],
 ) {
     const approvedPlanId = ctx.run.approvedPlanArtifactId;
-    const [baselines, summaryRows, answeredInteractions, approvedPlans] = await Promise.all([
-        loadProjectBaselines(db, ctx.project.id, lineageIds),
-        db
-            .select()
-            .from(conversationSummaries)
-            .where(
-                and(
-                    eq(conversationSummaries.conversationId, ctx.conversation.id),
-                    isEffectiveSummary(),
-                    lineageIds.length > 0
-                        ? or(
-                              isNull(conversationSummaries.boundVersionId),
-                              inArray(conversationSummaries.boundVersionId, lineageIds.map(BigInt)),
-                          )
-                        : isNull(conversationSummaries.boundVersionId),
-                ),
-            )
-            .orderBy(
-                desc(conversationSummaries.coveredThroughMessageSeq),
-                desc(conversationSummaries.id),
-            )
-            .limit(1),
-        db
-            .select()
-            .from(operationInteractions)
-            .where(
-                and(
-                    eq(operationInteractions.operationId, ctx.operation.id),
-                    eq(operationInteractions.status, "answered"),
-                ),
-            )
-            .orderBy(asc(operationInteractions.createdAt)),
-        approvedPlanId
-            ? db
-                  .select()
-                  .from(artifacts)
-                  .where(
-                      and(
-                          eq(artifacts.id, approvedPlanId),
-                          eq(artifacts.projectId, ctx.project.id),
-                          eq(artifacts.kind, "plan"),
-                          ctx.operation.baseVersionId === null
-                              ? isNull(artifacts.baseVersionId)
-                              : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
-                      ),
-                  )
-                  .limit(1)
-            : [],
-    ]);
+    const approvedDesignId = ctx.run.approvedDesignArtifactId;
+    const [baselines, summaryRows, answeredInteractions, approvedPlans, approvedDesigns] =
+        await Promise.all([
+            loadProjectBaselines(db, ctx.project.id, lineageIds),
+            db
+                .select()
+                .from(conversationSummaries)
+                .where(
+                    and(
+                        eq(conversationSummaries.conversationId, ctx.conversation.id),
+                        isEffectiveSummary(),
+                        lineageIds.length > 0
+                            ? or(
+                                  isNull(conversationSummaries.boundVersionId),
+                                  inArray(
+                                      conversationSummaries.boundVersionId,
+                                      lineageIds.map(BigInt),
+                                  ),
+                              )
+                            : isNull(conversationSummaries.boundVersionId),
+                    ),
+                )
+                .orderBy(
+                    desc(conversationSummaries.coveredThroughMessageSeq),
+                    desc(conversationSummaries.id),
+                )
+                .limit(1),
+            db
+                .select()
+                .from(operationInteractions)
+                .where(
+                    and(
+                        eq(operationInteractions.operationId, ctx.operation.id),
+                        eq(operationInteractions.status, "answered"),
+                    ),
+                )
+                .orderBy(asc(operationInteractions.createdAt)),
+            approvedPlanId
+                ? db
+                      .select()
+                      .from(artifacts)
+                      .where(
+                          and(
+                              eq(artifacts.id, approvedPlanId),
+                              eq(artifacts.projectId, ctx.project.id),
+                              eq(artifacts.kind, "plan"),
+                              ctx.operation.baseVersionId === null
+                                  ? isNull(artifacts.baseVersionId)
+                                  : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
+                          ),
+                      )
+                      .limit(1)
+                : [],
+            approvedDesignId
+                ? db
+                      .select()
+                      .from(artifacts)
+                      .where(
+                          and(
+                              eq(artifacts.id, approvedDesignId),
+                              eq(artifacts.projectId, ctx.project.id),
+                              eq(artifacts.kind, "design"),
+                              ctx.operation.baseVersionId === null
+                                  ? isNull(artifacts.baseVersionId)
+                                  : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
+                          ),
+                      )
+                      .limit(1)
+                : [],
+        ]);
     if (approvedPlanId && !approvedPlans[0]) {
         throw new AppError({
             statusCode: 409,
             code: "BASE_VERSION_STALE",
             message: "The approved plan does not apply to the operation base version.",
+        });
+    }
+    if (approvedDesignId && !approvedDesigns[0]) {
+        throw new AppError({
+            statusCode: 409,
+            code: "BASE_VERSION_STALE",
+            message: "The approved design does not apply to the operation base version.",
         });
     }
     const recentRows = await loadRecentVisibleMessages(
@@ -555,6 +585,7 @@ async function loadInitialDbRecords(
             approvedPlans[0]?.inputRevision !== ctx.operation.inputRevision
                 ? undefined
                 : approvedPlans[0],
+        approvedDesign: approvedDesigns[0],
         recentMessages: recentRows.reverse(),
     };
 }
@@ -851,6 +882,11 @@ function buildPromptForLoadedContext(
         activeRequirements: cold.activeRequirements.map((r) => r.title),
         acceptanceCriteria: cold.acceptanceCriteria.map((c) => c.description),
         upstreamSummaries: [
+            ...(loaded.approvedDesign
+                ? [
+                      `[Approved Design Contract ${loaded.approvedDesign.publicId} (rev ${loaded.approvedDesign.revision}) — follow this approved layout, color palette, typography, and component hierarchy faithfully] ${JSON.stringify(loaded.approvedDesign.contentJson)}`,
+                  ]
+                : []),
             ...(loaded.approvedPlan
                 ? [
                       `[Approved Plan ${loaded.approvedPlan.publicId}] ${JSON.stringify(loaded.approvedPlan.contentJson)}`,
@@ -913,6 +949,44 @@ export async function assembleInitialContext(
             ]),
         },
     );
+    if (supportsVision && loaded.approvedDesign) {
+        const assetPubId = (loaded.approvedDesign.contentJson as { assetPublicId?: unknown } | null)
+            ?.assetPublicId;
+        if (typeof assetPubId === "string" && assetPubId.length > 0) {
+            const [assetRow] = await deps.db
+                .select({
+                    publicId: assets.publicId,
+                    mimeType: assets.mimeType,
+                    storageKey: assets.storageKey,
+                })
+                .from(assets)
+                .where(
+                    and(
+                        eq(assets.publicId, assetPubId),
+                        eq(assets.projectId, ctx.project.id),
+                        ctx.project.workspaceId === undefined
+                            ? undefined
+                            : eq(assets.workspaceId, ctx.project.workspaceId),
+                        eq(assets.source, "generated_asset"),
+                        eq(assets.status, "ready"),
+                    ),
+                )
+                .limit(1);
+            if (assetRow) {
+                const bytes = await objectStore.get(assetRow.storageKey).catch(() => null);
+                if (bytes) {
+                    const existing = partsByMessageId.get(ctx.run.inputMessageId) ?? [];
+                    existing.push({
+                        type: "image",
+                        imageUrl: `data:${assetRow.mimeType};base64,${bytes.toString("base64")}`,
+                        mimeType: assetRow.mimeType,
+                        assetId: assetRow.publicId,
+                    });
+                    partsByMessageId.set(ctx.run.inputMessageId, existing);
+                }
+            }
+        }
+    }
     const assembled = buildPromptForLoadedContext(
         ctx,
         cold,

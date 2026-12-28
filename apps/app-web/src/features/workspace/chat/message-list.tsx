@@ -5,6 +5,8 @@ import { MarkdownContent } from "../../../components/ui/markdown-content.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import type { DisplayMessage } from "./chat-data.js";
 import { StepDetails } from "./chat-operation.js";
+import { DesignMessageCard, parseDesignCardMetadata } from "./design-message-card.js";
+import type { DesignCardMetadata } from "@app-builder/contracts";
 import {
     DeliveryResultCard,
     ErrorNoticeCard,
@@ -36,12 +38,19 @@ function MessageHeader({ message }: { message: DisplayMessage }) {
         typeof message.metadata.approvedPlanArtifactId === "string"
             ? message.metadata.approvedPlanArtifactId
             : null;
+    const designRef =
+        typeof message.metadata.approvedDesignArtifactId === "string"
+            ? message.metadata.approvedDesignArtifactId
+            : null;
     const time = formatTimestamp(message.createdAt, locale);
     return (
         <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5 font-medium">
                 <span>{roleLabel}</span>
                 {planRef ? <Badge tone="accent">{t.workspace.planRefAttached}</Badge> : null}
+                {designRef ? (
+                    <Badge tone="accent">{t.workspace.designCardApprovedBadge}</Badge>
+                ) : null}
             </span>
             {time ? <time dateTime={message.createdAt}>{time}</time> : null}
         </div>
@@ -65,19 +74,50 @@ function findLatestPlanMessageId(messages: readonly DisplayMessage[]): string | 
     return latestId;
 }
 
+function collectDesignRevisions(messages: readonly DisplayMessage[]): {
+    latestId: string | null;
+    revisions: DesignCardMetadata[];
+} {
+    const revisions: DesignCardMetadata[] = [];
+    let latestId: string | null = null;
+    let maxRevision = -Infinity;
+    for (const msg of messages) {
+        const parsed = parseDesignCardMetadata(msg);
+        if (!parsed) continue;
+        revisions.push(parsed);
+        if (parsed.revision >= maxRevision) {
+            maxRevision = parsed.revision;
+            latestId = msg.id;
+        }
+    }
+    revisions.sort((a, b) => a.revision - b.revision);
+    return { latestId, revisions };
+}
+
 function StructuredCard({
     message,
     actions,
     superseded,
+    designRevisions,
     footer,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
+    designRevisions?: readonly DesignCardMetadata[];
     footer?: ReactNode;
 }) {
     if (message.type === "plan_card")
         return <PlanMessageCard message={message} actions={actions} superseded={superseded} />;
+    if (message.type === "design_card")
+        return (
+            <DesignMessageCard
+                message={message}
+                actions={actions}
+                superseded={superseded}
+                revisions={designRevisions}
+            />
+        );
     if (message.type === "delivery_result")
         return <DeliveryResultCard message={message} actions={actions} footer={footer} />;
     if (message.type === "instruction_followup")
@@ -89,10 +129,11 @@ function StructuredMessageBlock(props: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
+    designRevisions?: readonly DesignCardMetadata[];
     projectId?: string;
     footerOperationId?: string | null;
 }) {
-    const { message, actions, superseded, projectId, footerOperationId } = props;
+    const { message, actions, superseded, designRevisions, projectId, footerOperationId } = props;
     const showHistorySteps = Boolean(
         projectId &&
         message.operationId &&
@@ -114,6 +155,7 @@ function StructuredMessageBlock(props: {
                 message={message}
                 actions={actions}
                 superseded={superseded}
+                designRevisions={designRevisions}
                 footer={stepsFooter}
             />
         </div>
@@ -124,6 +166,7 @@ function MessageItem(props: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
+    designRevisions?: readonly DesignCardMetadata[];
     projectId?: string;
     footerOperationId?: string | null;
 }) {
@@ -230,6 +273,8 @@ export function MessageList(props: MessageListProps) {
     const actions = props.actions ?? {};
     const scroll = useAutoScroll(messages, loadingEarlier, props.footerKey);
     const latestPlanId = findLatestPlanMessageId(messages);
+    const { latestId: latestDesignId, revisions: designRevisions } =
+        collectDesignRevisions(messages);
     const showEarlier = () => {
         scroll.preserveBeforeLoad();
         void loadEarlier();
@@ -258,10 +303,14 @@ export function MessageList(props: MessageListProps) {
                         actions={actions}
                         projectId={props.projectId}
                         footerOperationId={props.footerOperationId}
+                        designRevisions={designRevisions}
                         superseded={
-                            message.type === "plan_card" &&
-                            latestPlanId !== null &&
-                            message.id !== latestPlanId
+                            (message.type === "plan_card" &&
+                                latestPlanId !== null &&
+                                message.id !== latestPlanId) ||
+                            (message.type === "design_card" &&
+                                latestDesignId !== null &&
+                                message.id !== latestDesignId)
                         }
                     />
                 ))}

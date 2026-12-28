@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { createMessageRequestSchema, createMessageResponseSchema } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { ApiClientError } from "../../../lib/api-client.js";
 import { errorCode, errorMessage } from "../../../lib/error-messages.js";
 import { queryKeys } from "../../../lib/query-keys.js";
+import { randomUuid } from "../../../lib/uuid.js";
 import type { VisualEditLocator } from "../types/workspace-model.js";
 import { ChatComposer } from "./chat-composer.js";
 import {
+    projectChatPath,
     useConversations,
     useMessages,
     useOperation,
@@ -235,6 +238,9 @@ function TimelineFooter({
     const hasDeliveryMessage = chat.displayed.some(
         (m) => m.type === "delivery_result" && m.operationId === operation.data?.id,
     );
+    const hasDesignCardMessage = chat.displayed.some(
+        (m) => m.type === "design_card" && m.operationId === operation.data?.id,
+    );
     return (
         <div className="space-y-3 pt-1">
             <ChatOperation
@@ -244,6 +250,7 @@ function TimelineFooter({
                 streamSteps={chat.stream.steps}
                 stepStartedAt={chat.stepStartedAt}
                 hasDeliveryMessage={hasDeliveryMessage}
+                hasDesignCardMessage={hasDesignCardMessage}
                 onOperationCreated={chat.setCreatedOperation}
             />
             {operation.data.interactions?.map((interaction) => (
@@ -303,6 +310,7 @@ function ChatMessagesSection({
     chat: WorkspaceChat;
     ui: PanelFocus;
 }) {
+    const { t } = useI18n();
     if (chat.messages.isError) {
         return (
             <QueryError error={chat.messages.error} retry={() => void chat.messages.refetch()} />
@@ -312,6 +320,34 @@ function ChatMessagesSection({
     const footerKey = op
         ? `${op.id}:${op.status}:${op.phase ?? ""}:${op.interactions?.length ?? 0}:${chat.stream.steps.length}`
         : "";
+    const submitDesignAction = async (payload: {
+        content: string;
+        mode: "build" | "plan";
+        approvedDesignArtifactId?: string;
+        parentDesignArtifactId?: string;
+    }): Promise<boolean> => {
+        const convId = chat.selected?.id;
+        if (!convId) return false;
+        const clientMessageId = randomUuid();
+        // Both implementing and redesigning anchor to currentVersionId (not a historical viewingVersionId)
+        // so server-side BASE_VERSION_STALE validation aligns with the live build base.
+        const baseVersionId = props.currentVersionId ?? undefined;
+        const parsed = createMessageRequestSchema.safeParse({
+            ...payload,
+            clientMessageId,
+            baseVersionId,
+            expectedCurrentVersionId: props.currentVersionId ?? null,
+        });
+        if (!parsed.success) return false;
+        const path = `${projectChatPath(props.projectId)}/conversations/${encodeURIComponent(convId)}/messages`;
+        const res = await chat.mutation.submit({ path, body: parsed.data, key: clientMessageId });
+        const response = createMessageResponseSchema.safeParse(res);
+        if (response.success && response.data.operationId) {
+            chat.setCreatedOperation(response.data.operationId);
+            return true;
+        }
+        return false;
+    };
     return (
         <MessageList
             key={chat.selected?.id}
@@ -331,6 +367,21 @@ function ChatMessagesSection({
                 startBuildDisabled: chat.planGates.startBuildDisabled,
                 activePlanRef: ui.planArtifactRef,
                 activePlanMode: ui.composerMode,
+                onImplementDesign: (artifactId) =>
+                    void submitDesignAction({
+                        content: t.workspace.designCardImplementPrompt,
+                        mode: "build",
+                        approvedDesignArtifactId: artifactId,
+                    }),
+                onRedesign: (parentArtifactId, feedback) =>
+                    submitDesignAction({
+                        content: feedback,
+                        // Read-only design preview uses plan mode so it never acquires or collides with build write locks.
+                        mode: "plan",
+                        parentDesignArtifactId: parentArtifactId,
+                    }),
+                implementDesignDisabled: chat.planGates.startBuildDisabled,
+                redesignDisabled: chat.planGates.reviseDisabled,
                 onOpenPreview: props.onOpenPreview,
                 onOpenChanges: props.onOpenChanges,
                 onOpenQuality: props.onOpenQuality,

@@ -95,4 +95,26 @@ describe("backend env loader", () => {
             expect(() => loadBackendEnv({ AB_PREVIEW_MAX_CONCURRENT_BUILDS: bad })).toThrow();
         }
     });
+
+    it("loads and validates image generation configuration defaults and overrides", () => {
+        const defaults = loadBackendEnv({});
+        expect(defaults.AB_IMAGE_PROVIDER).toBe("none");
+        expect(defaults.AB_IMAGE_BASE_URL).toBe("https://ark.cn-beijing.volces.com/api/v3");
+        expect(defaults.AB_IMAGE_PRICE_USD).toBe(0.04);
+        expect(defaults.AB_IMAGE_TIMEOUT_MS).toBe(60_000);
+
+        const custom = loadBackendEnv({
+            AB_IMAGE_PROVIDER: "volcengine_seedream",
+            VOLCENGINE_ARK_API_KEY: "ark-key",
+            AB_IMAGE_MODEL: "doubao-seedream-5-0-pro-260628",
+            AB_IMAGE_PRICE_USD: "0.08",
+            AB_IMAGE_TIMEOUT_MS: "45000",
+        });
+        expect(custom.AB_IMAGE_PROVIDER).toBe("volcengine_seedream");
+        expect(custom.AB_IMAGE_MODEL).toBe("doubao-seedream-5-0-pro-260628");
+        expect(custom.AB_IMAGE_PRICE_USD).toBe(0.08);
+        expect(custom.AB_IMAGE_TIMEOUT_MS).toBe(45_000);
+        expect(() => loadBackendEnv({ AB_IMAGE_PROVIDER: "invalid_provider" })).toThrow();
+        expect(() => loadBackendEnv({ AB_IMAGE_PRICE_USD: "-0.01" })).toThrow();
+    });
 });

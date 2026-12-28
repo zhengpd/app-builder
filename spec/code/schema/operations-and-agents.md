@@ -8,7 +8,7 @@
 
 - 沿用[项目操作](../operations.md)定义；`project_operations` 增设 `detail_purged_at timestamptz`（终态 30 天内部明细清理标记）及部分索引 `INDEX idx_operations_detail_purge ON project_operations (finished_at, id) WHERE finished_at IS NOT NULL AND detail_purged_at IS NULL`。
 - 写入互斥索引：`CREATE UNIQUE INDEX uq_project_operations_active_writer ON project_operations (project_id) WHERE kind IN ('build', 'restore') AND finished_at IS NULL`；`CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (finished_at IS NOT NULL))`。
-- `agent_runs` 共享主键 `operation_id`（另含 `project_id`、`conversation_id`、`input_message_id`、`approved_plan_artifact_id`、`orchestrator_version`、`runtime_version`、`strategy_snapshot`），复合 FK `(project_id, conversation_id, input_message_id) -> messages(project_id, conversation_id, id)`。
+- `agent_runs` 共享主键 `operation_id`（另含 `project_id`、`conversation_id`、`input_message_id`、`approved_plan_artifact_id`、`approved_design_artifact_id`、`orchestrator_version`、`runtime_version`、`strategy_snapshot`），复合 FK `(project_id, conversation_id, input_message_id) -> messages(project_id, conversation_id, id)`，单列 FK `approved_design_artifact_id -> artifacts(id) ON DELETE SET NULL` 与部分索引 `INDEX idx_agent_runs_approved_design_artifact ON agent_runs (approved_design_artifact_id) WHERE approved_design_artifact_id IS NOT NULL`。
 - `project_restores` 共享主键 `operation_id`（另含 `project_id`、`source_version_id`、`compatibility_report_id`、`created_at`），不依赖会话与消息。
 
 ### 24. `operation_instructions`
@@ -31,7 +31,7 @@
 |---|---|---|
 | `id` / `public_id` | bigint identity / text | PK / 唯一 NanoID |
 | `project_id` / `run_id` | bigint | NOT NULL，`run_id` FK `agent_runs(operation_id) ON DELETE CASCADE` |
-| `role` / `kind` | text | `product_manager`/`architect`/`designer`/`engineer`/`qa_engineer`；`analyze`/`plan`/`design`/`architect`/`implement`/`verify`/`repair` |
+| `role` / `kind` | text | `product_manager`/`architect`/`designer`/`engineer`/`qa_engineer`；`analyze`/`plan`/`design`/`design_preview`/`architect`/`implement`/`verify`/`repair` |
 | `title` / `goal` | text | NOT NULL |
 | `status` | text | NOT NULL DEFAULT `'pending'`（`pending`、`blocked`、`ready`、`running`、`waiting_for_user`、`succeeded`、`failed`、`skipped`、`cancelled`） |
 | `input_revision` | integer | NOT NULL |
@@ -145,7 +145,7 @@
 
 ### 40. `model_requests`
 
-- 列：`id bigint PK`、`public_id text NOT NULL UNIQUE`、`workspace_id bigint NOT NULL FK workspaces(id)`、`project_id bigint NOT NULL FK projects(id) ON DELETE CASCADE`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`task_id bigint FK agent_tasks(id) ON DELETE SET NULL`、`execution_id bigint FK agent_executions(id) ON DELETE SET NULL`、`epoch_id bigint FK agent_context_epochs(id) ON DELETE SET NULL`、`purpose text NOT NULL`（`planning`、`coding`、`design`、`verification`、`repair`、`summarization`、`impact_analysis`）、`provider text NOT NULL`、`endpoint_id text NOT NULL`、`model_name text NOT NULL`、`provider_request_id text`、`status text NOT NULL DEFAULT 'in_flight'`（`in_flight`、`succeeded`、`failed`、`cancelled`、`timeout`）、`usage_source text NOT NULL DEFAULT 'unknown'`（`reported`、`estimated`、`unknown`）、`total_input_tokens bigint`、`uncached_input_tokens bigint`、`cache_read_tokens bigint`、`cache_write_tokens bigint`、`output_tokens bigint`、`reasoning_tokens bigint`、`provider_usage_raw jsonb`、`pricing_snapshot jsonb NOT NULL`、`cost_amount numeric(18, 8)`、`cost_currency text NOT NULL DEFAULT 'USD'`、`ttft_ms bigint`、`duration_ms bigint`、`error_code text`、`started_at timestamptz NOT NULL DEFAULT now()`、`finished_at timestamptz`。
+- 列：`id bigint PK`、`public_id text NOT NULL UNIQUE`、`workspace_id bigint NOT NULL FK workspaces(id)`、`project_id bigint NOT NULL FK projects(id) ON DELETE CASCADE`、`operation_id bigint NOT NULL FK project_operations(id) ON DELETE CASCADE`、`task_id bigint FK agent_tasks(id) ON DELETE SET NULL`、`execution_id bigint FK agent_executions(id) ON DELETE SET NULL`、`epoch_id bigint FK agent_context_epochs(id) ON DELETE SET NULL`、`purpose text NOT NULL`（`planning`、`coding`、`design`、`image_generation`、`verification`、`repair`、`summarization`、`impact_analysis`）、`provider text NOT NULL`、`endpoint_id text NOT NULL`、`model_name text NOT NULL`、`provider_request_id text`、`status text NOT NULL DEFAULT 'in_flight'`（`in_flight`、`succeeded`、`failed`、`cancelled`、`timeout`）、`usage_source text NOT NULL DEFAULT 'unknown'`（`reported`、`estimated`、`unknown`）、`total_input_tokens bigint`、`uncached_input_tokens bigint`、`cache_read_tokens bigint`、`cache_write_tokens bigint`、`output_tokens bigint`、`reasoning_tokens bigint`、`provider_usage_raw jsonb`、`pricing_snapshot jsonb NOT NULL`、`cost_amount numeric(18, 8)`、`cost_currency text NOT NULL DEFAULT 'USD'`、`ttft_ms bigint`、`duration_ms bigint`、`error_code text`、`started_at timestamptz NOT NULL DEFAULT now()`、`finished_at timestamptz`。
 - 索引：`INDEX (operation_id, created_at)`、`INDEX (workspace_id, created_at DESC)`、`INDEX (provider, model_name, created_at DESC)`。
 
 ### 41. `usage_reservations`

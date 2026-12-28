@@ -22,6 +22,7 @@ import {
     projectVersions,
     projects,
 } from "../../infrastructure/db/schema/index.js";
+import { hasDispatchedImageGeneration } from "../../orchestration/image-attempt-ledger.js";
 import { AppError } from "../errors.js";
 import { canTransitionOperation, isTerminalOperationStatus } from "./state-machine.js";
 import { publicVersionId } from "./operation-detail-service.js";
@@ -181,6 +182,14 @@ async function assertCanResume(
             statusCode: 409,
             code: "VALIDATION_ERROR",
             message: "Unresolved tool calls must be reconciled before resuming",
+        });
+    }
+    if (await hasDispatchedImageGeneration(tx, op.id)) {
+        throw new AppError({
+            statusCode: 409,
+            code: "VALIDATION_ERROR",
+            message:
+                "A dispatched external image generation cannot be automatically resumed; stop and submit a new request.",
         });
     }
 }

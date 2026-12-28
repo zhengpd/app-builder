@@ -180,5 +180,17 @@
     "modelServiceUnavailable": "Model service is temporarily unavailable. Check model configuration or retry later.",
     "errorDetailToggle": "View diagnostic details",
     "tabChat": "Chat",
-    "failureCardNoProgressTitle": "Build stopped for no progress"
+    "failureCardNoProgressTitle": "Build stopped for no progress",
+    "designCardTitle": "Design Preview",
+    "designCardImplement": "Looks good, implement this",
+    "designCardRedesign": "Not good enough, redesign",
+    "designCardRedesignPlaceholder": "Describe what to change (e.g. lighter minimalist style, left sidebar navigation)",
+    "designCardRedesignSubmit": "Regenerate Design",
+    "designCardCancelRedesign": "Cancel",
+    "designCardZoomImage": "View full image",
+    "designCardCloseLightbox": "Close preview",
+    "designCardImplementPrompt": "Looks good, implement the application following this design.",
+    "designCardDefaultRedesignPrompt": "Not good enough, please redesign this with an improved visual direction.",
+    "designCardApprovedBadge": "Building from design",
+    "designCardRevisionTag": "Design revision"
 }

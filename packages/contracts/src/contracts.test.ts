@@ -5,9 +5,12 @@ import {
     apiErrorEnvelopeSchema,
     appendInstructionRequestSchema,
     createErrorEnvelope,
+    createMessageRequestSchema,
     createSuccessEnvelopeSchema,
+    designCardMetadataSchema,
     formatEventCursor,
     healthLiveSchema,
+    messageTypes,
     operationStatuses,
     parseEventCursor,
     sseEventSchema,
@@ -73,5 +76,39 @@ describe("packages/contracts", () => {
             reason: "user_steer",
         });
         expect(event.type).toBe("execution.interrupted");
+    });
+
+    it("validates design card contract and mutually exclusive design artifact bindings", () => {
+        expect(messageTypes).toContain("design_card");
+        expect(allErrorCodes).toContain("IMAGE_GENERATION_UNCONFIGURED");
+        expect(allErrorCodes).toContain("IMAGE_GENERATION_FAILED");
+
+        const approved = createMessageRequestSchema.parse({
+            content: "可以，按这个实现",
+            mode: "build",
+            clientMessageId: "msg-design-approve",
+            approvedDesignArtifactId: "art_design_1",
+        });
+        expect(approved.approvedDesignArtifactId).toBe("art_design_1");
+
+        const invalidBoth = createMessageRequestSchema.safeParse({
+            content: "conflict",
+            mode: "build",
+            clientMessageId: "msg-design-conflict",
+            approvedDesignArtifactId: "art_1",
+            parentDesignArtifactId: "art_2",
+        });
+        expect(invalidBoth.success).toBe(false);
+
+        const card = designCardMetadataSchema.parse({
+            designArtifactId: "art_design_1",
+            revision: 1,
+            assetId: "asset_1",
+            baseVersionId: null,
+            summary: "Minimalist task board design",
+            designTokensPreview: { primary: "#2563eb" },
+            promptDigest: "abc123",
+        });
+        expect(card.revision).toBe(1);
     });
 });

@@ -41,9 +41,10 @@ interface AttemptScope {
     readonly requestCeilings?: ModelRequestCeilings;
 }
 
-const totalCost = sql`coalesce(sum(case when ${usageReservations.status} = 'settled'
+export const runCostSql = sql`coalesce(sum(case when ${usageReservations.status} = 'settled'
                 then ${usageReservations.settledCost} when ${usageReservations.status} in ('reserved', 'pending_reconciliation')
                 then ${usageReservations.reservedCost} else ${modelRequests.costAmount} end), 0)`;
+const totalCost = runCostSql;
 
 export async function readRunUsage(db: AppDatabase, operationId: bigint) {
     const [usage] = await db
@@ -59,7 +60,7 @@ export async function readRunUsage(db: AppDatabase, operationId: bigint) {
     return { cost: Number(usage?.total ?? "0"), requests: usage?.count ?? 0 };
 }
 
-function ensureRunBudget(
+export function ensureRunBudget(
     cap: unknown,
     kind: string,
     used: { count: number; total: string; costExceeded: boolean } | undefined,

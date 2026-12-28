@@ -27,16 +27,35 @@ export const visualEditRefSchema = z.object({
     versionId: z.string().min(1),
 });
 
-export const createMessageRequestSchema = z.object({
-    content: z.string().trim().min(1).max(20000),
-    mode: submitModeSchema.default("build"),
-    clientMessageId: z.string().min(1).max(128),
-    assets: z.array(messageAssetInputSchema).max(12).default([]),
-    baseVersionId: z.string().min(1).optional(),
-    expectedCurrentVersionId: z.string().min(1).nullable().optional(),
-    approvedPlanArtifactId: z.string().min(1).optional(),
-    visualEditRef: visualEditRefSchema.optional(),
+export const createMessageRequestSchema = z
+    .object({
+        content: z.string().trim().min(1).max(20000),
+        mode: submitModeSchema.default("build"),
+        clientMessageId: z.string().min(1).max(128),
+        assets: z.array(messageAssetInputSchema).max(12).default([]),
+        baseVersionId: z.string().min(1).optional(),
+        expectedCurrentVersionId: z.string().min(1).nullable().optional(),
+        approvedPlanArtifactId: z.string().min(1).optional(),
+        approvedDesignArtifactId: z.string().min(1).optional(),
+        parentDesignArtifactId: z.string().min(1).optional(),
+        visualEditRef: visualEditRefSchema.optional(),
+    })
+    .refine(
+        (value) => !(value.approvedDesignArtifactId && value.parentDesignArtifactId),
+        "approvedDesignArtifactId and parentDesignArtifactId cannot both be set",
+    );
+
+export const designCardMetadataSchema = z.object({
+    designArtifactId: z.string().min(1),
+    revision: z.number().int().positive(),
+    assetId: z.string().min(1),
+    baseVersionId: z.string().min(1).nullable(),
+    summary: z.string().min(1),
+    designTokensPreview: z.record(z.string()).default({}),
+    promptDigest: z.string().min(1),
+    parentDesignArtifactId: z.string().min(1).nullable().optional(),
 });
+export type DesignCardMetadata = z.infer<typeof designCardMetadataSchema>;
 
 export const messageDtoSchema = z.object({
     id: z.string().min(1),

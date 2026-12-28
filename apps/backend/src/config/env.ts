@@ -69,6 +69,13 @@ const backendEnvSchema = z.object({
             return modelBudgetSettings.safeParse(JSON.parse(raw)).success;
         }, "Model endpoints require a valid context window, output limit and USD rates per million tokens"),
     AB_MODEL_ROUTING_JSON: jsonStringSchema("{}"),
+    AB_IMAGE_PROVIDER: z.enum(["none", "volcengine_seedream", "mock"]).default("none"),
+    VOLCENGINE_ARK_API_KEY: z.string().default(""),
+    AB_IMAGE_BASE_URL: z.string().url().default("https://ark.cn-beijing.volces.com/api/v3"),
+    AB_IMAGE_MODEL: z.string().min(1).default("doubao-seedream-4-5-251128"),
+    AB_IMAGE_DEFAULT_SIZE: z.string().min(1).default("2K"),
+    AB_IMAGE_PRICE_USD: z.coerce.number().finite().nonnegative().default(0.04),
+    AB_IMAGE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300_000).default(60_000),
     AB_SANDBOX_PROVIDER: z.enum(["opensandbox", "local-docker"]).default("local-docker"),
     AB_OPENSANDBOX_URL: z.string().url().default("http://127.0.0.1:8080"),
     AB_OPENSANDBOX_TOKEN: z.string().default(""),

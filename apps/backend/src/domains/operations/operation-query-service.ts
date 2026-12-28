@@ -228,6 +228,16 @@ async function assertRetryPreconditions(
             message: "Operation has no agent run to retry",
         });
     }
+    if (
+        sourceRun.approvedDesignArtifactId !== null &&
+        sourceOp.baseVersionId !== project.currentVersionId
+    ) {
+        throw new AppError({
+            statusCode: 409,
+            code: "BASE_VERSION_STALE",
+            message: "The project version changed after this design preview was generated.",
+        });
+    }
     return sourceRun;
 }
 
@@ -238,6 +248,9 @@ async function insertRetryOperation(
     sourceRun: typeof agentRuns.$inferSelect,
     userId: bigint,
 ) {
+    const preservesArtifactBase = Boolean(
+        sourceRun.approvedPlanArtifactId || sourceRun.approvedDesignArtifactId,
+    );
     const [op] = await tx
         .insert(projectOperations)
         .values({
@@ -247,7 +260,7 @@ async function insertRetryOperation(
             kind: sourceOp.kind,
             status: "queued",
             phase: "analyzing",
-            baseVersionId: sourceRun.approvedPlanArtifactId
+            baseVersionId: preservesArtifactBase
                 ? sourceOp.baseVersionId
                 : (sourceOp.baseVersionId ?? project.currentVersionId),
             expectedCurrentVersionId: project.currentVersionId,
@@ -260,8 +273,10 @@ async function insertRetryOperation(
         conversationId: sourceRun.conversationId,
         inputMessageId: sourceRun.inputMessageId,
         approvedPlanArtifactId: sourceRun.approvedPlanArtifactId,
+        approvedDesignArtifactId: sourceRun.approvedDesignArtifactId,
         orchestratorVersion: sourceRun.orchestratorVersion,
         runtimeVersion: sourceRun.runtimeVersion,
+        strategySnapshot: sourceRun.strategySnapshot ?? {},
     });
     const [sourceMessage] = await tx
         .select()

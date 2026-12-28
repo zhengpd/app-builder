@@ -442,7 +442,7 @@ async function loadProgrammaticCheckpointFacts(
     scope: ContextEpochScope,
     request: RequestView,
 ): Promise<ProgrammaticCheckpointFacts> {
-    const [plan, writeCalls, sideEffects] = await Promise.all([
+    const [plan, design, writeCalls, sideEffects] = await Promise.all([
         scope.ctx.run.approvedPlanArtifactId
             ? scope.db
                   .select({
@@ -454,6 +454,24 @@ async function loadProgrammaticCheckpointFacts(
                       and(
                           eq(artifacts.id, scope.ctx.run.approvedPlanArtifactId),
                           eq(artifacts.projectId, scope.ctx.project.id),
+                      ),
+                  )
+                  .limit(1)
+                  .then((rows) => rows[0])
+            : Promise.resolve(undefined),
+        scope.ctx.run.approvedDesignArtifactId
+            ? scope.db
+                  .select({
+                      publicId: artifacts.publicId,
+                      revision: artifacts.revision,
+                      contentJson: artifacts.contentJson,
+                  })
+                  .from(artifacts)
+                  .where(
+                      and(
+                          eq(artifacts.id, scope.ctx.run.approvedDesignArtifactId),
+                          eq(artifacts.projectId, scope.ctx.project.id),
+                          eq(artifacts.kind, "design"),
                       ),
                   )
                   .limit(1)
@@ -499,6 +517,21 @@ async function loadProgrammaticCheckpointFacts(
             }
         }
     }
+    if (design) {
+        const content = design.contentJson as {
+            summary?: unknown;
+            layoutStructure?: unknown;
+            designTokens?: unknown;
+        } | null;
+        if (typeof content?.summary === "string") {
+            approvedScope.push(
+                `[Approved Design rev ${design.revision}] ${truncateSummaryText(content.summary, 600)}`,
+            );
+        }
+        if (typeof content?.layoutStructure === "string") {
+            approvedScope.push(truncateSummaryText(content.layoutStructure, 600));
+        }
+    }
     const modifiedFiles = new Set<string>();
     for (const call of writeCalls) {
         const args = call.sanitizedArgs as { path?: unknown } | null;
@@ -511,6 +544,7 @@ async function loadProgrammaticCheckpointFacts(
         }
     }
     if (plan) referencedArtifactIds.add(plan.publicId);
+    if (design) referencedArtifactIds.add(design.publicId);
     return {
         originalGoal: scope.ctx.userPrompt,
         approvedScope: [...new Set(approvedScope)],

@@ -23,6 +23,8 @@
     "PLATFORM_INSTRUMENTATION_FAILED": "Platform preview compilation failed. Review the diagnostic details before retrying.",
     "REPAIR_BUDGET_EXHAUSTED": "Automated repair limit reached. Review the failure details and retry manually.",
     "STREAM_INTERRUPTED": "Model stream disconnected unexpectedly. Please retry.",
+    "IMAGE_GENERATION_UNCONFIGURED": "Image generation service is not configured. Configure an image provider and credentials before retrying.",
+    "IMAGE_GENERATION_FAILED": "Design image generation failed. Adjust the prompt or retry later.",
     "BUILD_FAILED": "Application build or verification failed. Review diagnostic details and quality report before retrying.",
     "MODEL_UNAVAILABLE": "Model service is temporarily unavailable. Check model configuration or retry later."
 }

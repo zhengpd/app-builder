@@ -23,7 +23,7 @@
 | 422 | `MODEL_CAPABILITY_MISSING_VISION` / `BUDGET_EXCEEDED` | 含图片输入但端点不支持视觉能力；或 Run 模型成本、有效执行时间、内部异常请求保护达到上限（预算 `AppError` 统一 `422`） |
 | 429 | `RATE_LIMIT_EXCEEDED` | 提交或访问频率超限 |
 | 507 | `INSUFFICIENT_DISK_SPACE` | 磁盘容量不足 |
-| *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` | 落库于 `project_operations.error_code`、`agent_executions.error_code` 与 `agent_tasks.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
+| *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` / `IMAGE_GENERATION_UNCONFIGURED` / `IMAGE_GENERATION_FAILED` | 落库于 `project_operations.error_code`、`agent_executions.error_code` 与 `agent_tasks.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
 
 ## 2. `/api/v1` 端点契约（61 个业务端点 + 2 个健康探针）
 
@@ -61,7 +61,7 @@
 | `POST /api/v1/projects/:projectId/conversations` | - | 新建会话，共享项目版本与有效约束 |
 | `PATCH /api/v1/projects/:projectId/conversations/:conversationId` | - | 重命名会话标题或切换归档状态（`active` / `archived`） |
 | `GET /api/v1/projects/:projectId/conversations/:conversationId/messages` | - | 按 `sequence` 游标分页读取用户可见消息与附件，显式回传 `clientMessageId?` 供前端断网重发精准去重 |
-| `POST /api/v1/projects/:projectId/conversations/:conversationId/messages` | 必带 | `{ content, mode, clientMessageId, assets[], baseVersionId?, expectedCurrentVersionId?, approvedPlanArtifactId?, visualEditRef? }`；旧版或旧计划指针漂移返回 `409 BASE_VERSION_STALE` |
+| `POST /api/v1/projects/:projectId/conversations/:conversationId/messages` | 必带 | `{ content, mode, clientMessageId, assets[], baseVersionId?, expectedCurrentVersionId?, approvedPlanArtifactId?, approvedDesignArtifactId?, parentDesignArtifactId?, visualEditRef? }`（`approvedDesignArtifactId` 与 `parentDesignArtifactId` 互斥，前者限 Build 且须匹配当前版本）；旧版、旧计划或旧设计稿指针漂移返回 `409 BASE_VERSION_STALE`；支持产出 `design_card` 助手消息 |
 | `GET /api/v1/projects/:projectId/plans` | - | 查询 `plan` Artifact 修订列表 |
 
 ### 操作控制、产物与步骤明细、转向指令与 HITL（11 个）

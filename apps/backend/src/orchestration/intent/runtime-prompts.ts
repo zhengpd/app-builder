@@ -22,6 +22,8 @@ function routeInstruction(route: Route): string {
             return "Answer the question from the available facts.";
         case "plan_only":
             return "Plan the requested change without altering application source.";
+        case "design_preview":
+            return "Generate a structured DesignSpec and preview mockup image without modifying source code.";
         case "micro_edit":
             return "Apply only the requested literal color (inline style) or static text label change to the verified JSX element. Leave surrounding formatting, attributes and all other source unchanged.";
         case "feature_iteration":
