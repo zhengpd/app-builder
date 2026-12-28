@@ -195,6 +195,30 @@ function attachSseLifecycle(request: FastifyRequest, reply: FastifyReply, redisU
     };
 }
 
+function formatMediaJobSseFrame(rawMessage: string): string | null {
+    try {
+        const parsed = JSON.parse(rawMessage) as {
+            eventType?: string;
+            data?: Record<string, unknown>;
+        };
+        if (parsed.eventType !== "media_job.updated" || !parsed.data) return null;
+        const ts =
+            typeof parsed.data.timestamp === "string"
+                ? parsed.data.timestamp
+                : new Date().toISOString();
+        const envelope = {
+            ...parsed.data,
+            type: "media_job.updated",
+            protocolVersion: 1,
+            timestamp: ts,
+        };
+        // Omit `id:` so media_job frames never overwrite Last-Event-ID for operation_events cursors.
+        return `event: media_job.updated\ndata: ${JSON.stringify(envelope)}\n\n`;
+    } catch {
+        return null;
+    }
+}
+
 async function handleLiveSseStream(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -223,7 +247,12 @@ async function handleLiveSseStream(
         stream.writeFrame(formatHeartbeatFrame());
         if (stream.isClosed()) return;
 
-        stream.subscriber.on("message", () => {
+        stream.subscriber.on("message", (_channel, rawMessage) => {
+            const mediaFrame = formatMediaJobSseFrame(rawMessage);
+            if (mediaFrame) {
+                stream.writeFrame(mediaFrame);
+                return;
+            }
             void flusher.flush();
         });
         await stream.subscriber.subscribe(getProjectEventsChannel(project.publicId));

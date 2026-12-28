@@ -6,6 +6,7 @@ import {
     instructionStatusSchema,
     interactionKindSchema,
     interactionStatusSchema,
+    mediaJobStatusSchema,
     messageRoleSchema,
     messageStatusSchema,
     messageTypeSchema,
@@ -15,6 +16,8 @@ import {
     scopeDecisionSchema,
     submitModeSchema,
     toolCallStatusSchema,
+    videoAspectRatioSchema,
+    videoResolutionSchema,
 } from "./enums.js";
 import { messageAssetInputSchema } from "./session-and-projects.js";
 
@@ -56,6 +59,65 @@ export const designCardMetadataSchema = z.object({
     parentDesignArtifactId: z.string().min(1).nullable().optional(),
 });
 export type DesignCardMetadata = z.infer<typeof designCardMetadataSchema>;
+
+export const createVideoJobRequestSchema = z.object({
+    prompt: z.string().trim().min(1).max(4000),
+    durationSec: z.number().int().min(4).max(10).default(5),
+    resolution: videoResolutionSchema.default("720p"),
+    aspectRatio: videoAspectRatioSchema.default("16:9"),
+    outputFormat: z.literal("mp4").default("mp4"),
+    generateAudio: z.boolean().default(false),
+    firstFrameAssetId: z.string().min(1).optional(),
+    parentJobId: z.string().min(1).optional(),
+    clientRequestId: z.string().min(1).max(128).optional(),
+});
+export type CreateVideoJobRequest = z.infer<typeof createVideoJobRequestSchema>;
+
+export const videoCardMetadataSchema = z.object({
+    videoJobId: z.string().min(1),
+    logicalKey: z.string().min(1),
+    revision: z.number().int().positive(),
+    status: mediaJobStatusSchema,
+    prompt: z.string().min(1),
+    durationSec: z.number().int().min(4).max(10),
+    resolution: videoResolutionSchema,
+    aspectRatio: videoAspectRatioSchema,
+    generateAudio: z.boolean().default(false),
+    assetId: z.string().min(1).nullable().optional(),
+    posterAssetId: z.string().min(1).nullable().optional(),
+    sizeBytes: z.number().int().nonnegative().nullable().optional(),
+    softSizeWarning: z.boolean().optional(),
+    errorCode: z.string().nullable().optional(),
+    errorMessage: z.string().nullable().optional(),
+    parentVideoJobId: z.string().min(1).nullable().optional(),
+});
+export type VideoCardMetadata = z.infer<typeof videoCardMetadataSchema>;
+
+export const videoJobDtoSchema = z.object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    conversationId: z.string().min(1),
+    messageId: z.string().min(1),
+    logicalKey: z.string().min(1),
+    revision: z.number().int().positive(),
+    status: mediaJobStatusSchema,
+    prompt: z.string().min(1),
+    durationSec: z.number().int().positive(),
+    resolution: videoResolutionSchema,
+    aspectRatio: videoAspectRatioSchema,
+    outputFormat: z.literal("mp4"),
+    generateAudio: z.boolean(),
+    assetId: z.string().min(1).nullable(),
+    posterAssetId: z.string().min(1).nullable(),
+    sizeBytes: z.number().int().nonnegative().nullable(),
+    softSizeWarning: z.boolean(),
+    errorCode: z.string().nullable(),
+    errorMessage: z.string().nullable(),
+    parentJobId: z.string().min(1).nullable(),
+    createdAt: z.string().datetime(),
+    finishedAt: z.string().datetime().nullable(),
+});
+export type VideoJobDto = z.infer<typeof videoJobDtoSchema>;
 
 export const messageDtoSchema = z.object({
     id: z.string().min(1),

@@ -17,6 +17,8 @@ export const apiErrorCodes = [
     "MODEL_CAPABILITY_MISSING_VISION",
     "RATE_LIMIT_EXCEEDED",
     "BUDGET_EXCEEDED",
+    "VIDEO_GENERATION_UNCONFIGURED",
+    "VIDEO_GENERATION_QUOTA_EXCEEDED",
     "INSUFFICIENT_DISK_SPACE",
     "INTERNAL_ERROR",
 ] as const;
@@ -30,6 +32,8 @@ export const operationErrorCodes = [
     "STREAM_INTERRUPTED",
     "IMAGE_GENERATION_UNCONFIGURED",
     "IMAGE_GENERATION_FAILED",
+    "VIDEO_GENERATION_FAILED",
+    "VIDEO_RESULT_SAFETY_LIMIT_EXCEEDED",
 ] as const;
 
 export const allErrorCodes = [...apiErrorCodes, ...operationErrorCodes] as const;

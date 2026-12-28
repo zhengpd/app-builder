@@ -202,6 +202,7 @@ export function registerVersionRoutes(app: AppServer, deps: ApiDependencies): vo
                         userId: ctx.userId,
                         projectPublicId: request.params.projectId,
                         sourceVersionPublicId: body.sourceVersionId,
+                        objectStore: deps.objectStore,
                     });
                     return { statusCode: 201, payload: { data: created } };
                 },

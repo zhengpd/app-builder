@@ -51,6 +51,7 @@ Skill 仅在当前 Task 确实涉及对应能力时由编排器注入段 1 稳�
 | `playwright-regression` | QA 验证或修复回归任务 | 隔离测试账号初始化、表单/刷新持久化断言、服务端接口直接越权探测、证据截图与 trace 规范 |
 | `external-api-degrade` | 检测到外部 API 依赖或预览受限 | 明确声明受限范围、发起降级同意交互、隔离示例数据并显著标注「示例数据」 |
 | `controlled-uploads` | 业务需求包含用户文件/图片上传 | 接入 `src/server/uploads/guard.ts`、MIME/大小错误处理与 `/data/uploads` 引用规范 |
+| `video-generation` | 本次 Build 携带已批准的生成视频资产（`web_asset` / `public/media/`） | 规范 `<video autoplay muted loop playsInline preload="metadata">` 与 `prefers-reduced-motion` 降级写法；严禁用文件写工具伪造或覆写视频二进制；后续无关修改时保留既有 `/media/...` 引用 |
 
 ### 提示词版本化与评估联动
 

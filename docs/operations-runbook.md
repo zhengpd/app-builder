@@ -11,7 +11,7 @@
    docker build -t app-builder/sandbox-base:v1 -f infra/Dockerfile.sandbox-base .
    docker compose -f infra/docker-compose.dev.yml up -d --wait
    ```
-3. 执行数据库迁移（58 张表 + 后置延迟外键）：
+3. 执行数据库迁移（59 张表 + 后置延迟外键）：
    ```bash
    pnpm --filter @app-builder/backend db:migrate
    ```
@@ -104,3 +104,9 @@
 - 预算终止查看关联 `error_notice` 消息的 `metadata.errorDetail` 与 `metadata.budgetDiagnostic`，用 `operation_id` 对照 Worker 日志。请求数和已结算费用可查 `model_requests`，活动和待对账预留可查 `usage_reservations`。费用不足时应把下一次请求预留纳入判断。
 - `PLATFORM_INSTRUMENTATION_FAILED` 表示正常预览注入构建失败且关闭注入的对照构建成功。此时保留 QA 失败证据并结束自动源码修复，对照产物不会作为通过交付的证据。验证详情保存在 `verification_runs.summary.controlBuild`。
 - **暂停/取消即时中断排障**：`interrupt`（暂停）与 `stop`（取消）请求在 API 事务内将 `status` 写为 `pausing` / `cancelling` 并立即关闭预算时钟，同事务写入 outbox 主题 `pubsub:operation-control`，经 dispatcher 发布到 Redis `ab:operation:control` 频道。Worker 启动独立订阅连接（`enableReadyCheck: false`）订阅该频道并 abort 活跃模型流与沙箱命令。若用户看到任务长时间停在 `pausing` 但预算 `elapsed_ms` 已不再增长，属 Worker 未收到或未处理中断消息：检查 outbox 中 `topic = 'pubsub:operation-control'` 行是否 `published`、Worker 日志 `operation_control_listener_redis_error` 告警；Worker 仍会在下一个 turn 边界通过 DB 状态兜底收口到 `paused`。暂停/取消收口状态为 `paused`/`cancelled`（非 `failed`），首次 QA 前或 QA 中因预算到期终止会写入一条 `inconclusive` 验证记录（未执行项为 `not_executed`），工作台 Quality 页直接展示该失败候选报告。
+
+## 5. 异步视频生成（Seedance 2.6）配置与迁移
+
+- **增量迁移 `0005`**：新增 `media_generation_jobs` 表（物理表 58 → 59），并在 `model_requests`、`usage_reservations` 与 `operation_usage_summaries` 上新增可空 `media_job_id` 外键及 `operation_id IS NOT NULL OR media_job_id IS NOT NULL` 校验约束。不改写历史数据，先执行 `pnpm --filter @app-builder/backend db:migrate` 再重启 API 与 Worker。
+- **Demo 部署开关与配额**：代码默认 `AB_VIDEO_PROVIDER=none` 关闭视频生成。启用时配置 `VOLCENGINE_ARK_API_KEY`、`AB_VIDEO_PROVIDER=volcengine_seedance` 与 `AB_VIDEO_MODEL=doubao-seedance-2-6-261215`（或方舟推理接入点 `ep-...`）；发起层默认 `720p`、`5s`、`mp4`、`generate_audio=false`、单工作空间并发 `1`、单项目最多 `3` 条；下载层保留 `200 MB` 安全熔断与 `> 25 MB` 软提示。本地离线测试与 CI 可设 `AB_VIDEO_PROVIDER=mock`。
+- **回滚边界**：优先将 `AB_VIDEO_PROVIDER` 切回 `none` 并回滚应用代码，保留新增表与可空列，不执行破坏性 `DROP`。

@@ -2,7 +2,11 @@ import { and, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { AppDatabase } from "../../infrastructure/db/client.js";
 import { assets, projects } from "../../infrastructure/db/schema/index.js";
-import { detectAllowedImageMime, sha256Hex } from "../../infrastructure/crypto.js";
+import {
+    detectAllowedImageMime,
+    detectAllowedVideoMime,
+    sha256Hex,
+} from "../../infrastructure/crypto.js";
 import type { ObjectStore } from "../../infrastructure/storage/local-object-store.js";
 import { ProviderRequestError } from "../../agents/model-gateway.js";
 import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
@@ -91,6 +95,16 @@ export async function readOwnedAsset(
     workspaceId: bigint,
     assetPublicId: string,
 ): Promise<{ mimeType: string; data: Buffer }> {
+    const asset = await findOwnedReadyAsset(db, workspaceId, assetPublicId);
+    const data = await objectStore.get(asset.storageKey);
+    return { mimeType: asset.mimeType, data };
+}
+
+export async function findOwnedReadyAsset(
+    db: AppDatabase,
+    workspaceId: bigint,
+    assetPublicId: string,
+) {
     const [asset] = await db
         .select()
         .from(assets)
@@ -100,8 +114,71 @@ export async function readOwnedAsset(
     if (!asset || asset.status !== "ready") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Asset not found" });
     }
-    const data = await objectStore.get(asset.storageKey);
-    return { mimeType: asset.mimeType, data };
+    return asset;
+}
+
+export interface InsertGeneratedVideoAssetInput {
+    readonly workspaceId: bigint;
+    readonly projectId: bigint;
+    readonly createdByUserId: bigint;
+    readonly originalFilename: string;
+    readonly storageKey: string;
+    readonly sizeBytes: number;
+    readonly sha256: string;
+    readonly headerBytes: Buffer;
+}
+
+export function validateVideoHeaderBytes(headerBytes: Buffer): "video/mp4" | "video/webm" {
+    const mime = detectAllowedVideoMime(headerBytes);
+    if (!mime) {
+        throw new ProviderRequestError({
+            retryable: false,
+            requestDispatched: true,
+            operationErrorCode: "VIDEO_GENERATION_FAILED",
+            message: "Generated video failed magic-byte format validation.",
+        });
+    }
+    return mime;
+}
+
+export async function insertGeneratedVideoAssetTx(
+    tx: DatabaseTransaction,
+    input: InsertGeneratedVideoAssetInput,
+) {
+    const detectedMime = validateVideoHeaderBytes(input.headerBytes);
+    if (input.sizeBytes <= 0) {
+        throw new ProviderRequestError({
+            retryable: false,
+            requestDispatched: true,
+            operationErrorCode: "VIDEO_GENERATION_FAILED",
+            message: "Generated video payload is empty.",
+        });
+    }
+    const [asset] = await tx
+        .insert(assets)
+        .values({
+            publicId: nanoid(21),
+            workspaceId: input.workspaceId,
+            projectId: input.projectId,
+            uploadedByUserId: input.createdByUserId,
+            source: "generated_asset",
+            mimeType: detectedMime,
+            originalFilename: input.originalFilename.slice(0, 200),
+            sizeBytes: BigInt(input.sizeBytes),
+            sha256: input.sha256,
+            storageKey: input.storageKey,
+            status: "ready",
+        })
+        .returning();
+
+    return {
+        id: asset!.id,
+        publicId: asset!.publicId,
+        mimeType: asset!.mimeType,
+        sizeBytes: Number(asset!.sizeBytes),
+        sha256: input.sha256,
+        storageKey: input.storageKey,
+    };
 }
 
 export interface InsertGeneratedAssetInput {

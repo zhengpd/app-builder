@@ -134,6 +134,7 @@ export async function verifyIntentScope(input: {
     const valid =
         baseFiles.length === files.length &&
         baseFiles.every(({ path, content }) => {
+            if (typeof content !== "string") return true;
             const candidate = byPath.get(path);
             if (path !== intent.verifiedSourcePath) {
                 return resolvePreviewTemplateConfig(path, content).content === candidate;

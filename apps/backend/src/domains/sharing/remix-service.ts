@@ -14,6 +14,7 @@ import {
     projects,
 } from "../../infrastructure/db/schema/index.js";
 import { sha256Hex } from "../../infrastructure/crypto.js";
+import type { ObjectStore } from "../../infrastructure/storage/local-object-store.js";
 import { AppError } from "../errors.js";
 
 export interface AssetGrantInput {
@@ -36,6 +37,7 @@ export interface RemixPublicInput {
     expectedVersionId: string;
     targetWorkspaceId: bigint;
     targetUserId: bigint;
+    objectStore?: ObjectStore;
 }
 
 async function revokeAssetAndRemixGrants(
@@ -282,7 +284,80 @@ interface RemixSourceBundle {
     ver: typeof projectVersions.$inferSelect;
 }
 
-export async function cloneVersionIntoNewProject(
+interface CloneAssetsParams {
+    sourceProjectId: bigint;
+    sourceVersionId: bigint;
+    copyProjectId: bigint;
+    copyVersionId: bigint;
+    targetWorkspaceId: bigint;
+    targetUserId: bigint;
+    objectStore?: ObjectStore;
+}
+
+async function copySingleRuntimeAssetTx(
+    tx: DatabaseTransaction,
+    params: CloneAssetsParams,
+    link: typeof projectVersionAssets.$inferSelect,
+    asset: typeof assets.$inferSelect,
+    copiedKeys: string[],
+): Promise<void> {
+    let nextStorageKey = `remix-copy/${nanoid(24)}`;
+    if (params.objectStore?.copy) {
+        nextStorageKey = await params.objectStore.copy(asset.storageKey, "remix-copy");
+        copiedKeys.push(nextStorageKey);
+    } else if (params.objectStore) {
+        const blob = await params.objectStore.get(asset.storageKey);
+        nextStorageKey = await params.objectStore.put(blob, "remix-copy");
+        copiedKeys.push(nextStorageKey);
+    }
+    const [copiedAsset] = await tx
+        .insert(assets)
+        .values({
+            publicId: nanoid(21),
+            workspaceId: params.targetWorkspaceId,
+            projectId: params.copyProjectId,
+            uploadedByUserId: params.targetUserId,
+            source: "remix_copy",
+            mimeType: asset.mimeType,
+            originalFilename: asset.originalFilename,
+            sizeBytes: asset.sizeBytes,
+            sha256: asset.sha256,
+            storageKey: nextStorageKey,
+            status: asset.status,
+        })
+        .returning();
+    await tx.insert(projectVersionAssets).values({
+        projectId: params.copyProjectId,
+        versionId: params.copyVersionId,
+        assetId: copiedAsset!.id,
+        usageKind: link.usageKind,
+        isRequiredForRuntime: link.isRequiredForRuntime,
+        appPath: link.appPath,
+    });
+}
+
+async function cloneRuntimeVersionAssetsTx(
+    tx: DatabaseTransaction,
+    params: CloneAssetsParams,
+    copiedKeys: string[],
+): Promise<void> {
+    const sourceLinks = await tx
+        .select({ link: projectVersionAssets, asset: assets })
+        .from(projectVersionAssets)
+        .innerJoin(assets, eq(assets.id, projectVersionAssets.assetId))
+        .where(
+            and(
+                eq(projectVersionAssets.projectId, params.sourceProjectId),
+                eq(projectVersionAssets.versionId, params.sourceVersionId),
+                eq(projectVersionAssets.isRequiredForRuntime, true),
+            ),
+        );
+    for (const { link, asset } of sourceLinks) {
+        await copySingleRuntimeAssetTx(tx, params, link, asset, copiedKeys);
+    }
+}
+
+async function insertClonedProjectRecordsTx(
     tx: DatabaseTransaction,
     source: RemixSourceBundle,
     input: RemixPublicInput,
@@ -327,7 +402,38 @@ export async function cloneVersionIntoNewProject(
         sourceVersionNumber: source.ver.versionNumber,
         copiedAt: now,
     });
-    return { projectId: copyProject!.publicId, versionId: copyVer!.publicId };
+    return { copyProject: copyProject!, copyVer: copyVer! };
+}
+
+export async function cloneVersionIntoNewProject(
+    tx: DatabaseTransaction,
+    source: RemixSourceBundle,
+    input: RemixPublicInput,
+    now: Date,
+) {
+    const { copyProject, copyVer } = await insertClonedProjectRecordsTx(tx, source, input, now);
+    const copiedKeys: string[] = [];
+    try {
+        await cloneRuntimeVersionAssetsTx(
+            tx,
+            {
+                sourceProjectId: source.sourceProject.id,
+                sourceVersionId: source.ver.id,
+                copyProjectId: copyProject.id,
+                copyVersionId: copyVer.id,
+                targetWorkspaceId: input.targetWorkspaceId,
+                targetUserId: input.targetUserId,
+                objectStore: input.objectStore,
+            },
+            copiedKeys,
+        );
+    } catch (error) {
+        for (const key of copiedKeys) {
+            await input.objectStore?.remove(key).catch(() => {});
+        }
+        throw error;
+    }
+    return { projectId: copyProject.publicId, versionId: copyVer.publicId };
 }
 
 export async function remixPublicShare(db: AppDatabase, input: RemixPublicInput) {
@@ -348,6 +454,7 @@ export interface RemixOwnInput {
     userId: bigint;
     projectPublicId: string;
     sourceVersionPublicId: string;
+    objectStore?: ObjectStore;
 }
 
 async function loadOwnRemixSource(tx: DatabaseTransaction, input: RemixOwnInput) {
@@ -402,6 +509,7 @@ export async function remixOwnProject(db: DatabaseExecutor, input: RemixOwnInput
                 expectedVersionId: source.ver.publicId,
                 targetWorkspaceId: input.workspaceId,
                 targetUserId: input.userId,
+                objectStore: input.objectStore,
             },
             now,
         );

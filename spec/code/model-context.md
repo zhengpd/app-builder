@@ -33,6 +33,7 @@
    - Worker 退出或 Run 终态收口前，必须清扫该 Operation 仍为 `in_flight` 的残留请求，在同一事务内将其迁移到中断状态并将 `reserved` 预留转 `pending_reconciliation`、累加一次 `request_count`/`failed_request_count`（不依赖 `agent_executions` 仍处于 `running`），使其后续仍可被迟到真实用量结清。
       - 网关对 settle 的数据库写入做有限次短退避重试（只重试 DB 事务，绝不重发模型 HTTP 请求）；若模型已成功后 settle 仍失败，不得进入 fallback 端点重发该模型请求。
    - **图片生成预留与结算**：生图调用通过 `ImageGateway` 复用同一 `model_requests`（`purpose = 'image_generation'`）、`usage_reservations`（`reserved_tokens = 0`）与 `operation_usage_summaries` 账本，按配置单价（USD/张）在调用前原子预留并受 `AB_DEFAULT_RUN_MAX_COST_USD` 限制。未派发释放预留，成功返回按实际生成张数结算；超时或网络不确定结果记 `pending_reconciliation`，严禁对已派发外部生图自动静默重放。
+   - **异步视频生成预留与结算**：视频任务通过 `VideoGateway` 关联独立 `media_generation_jobs`，复用同一 `model_requests`（`purpose = 'video_generation'`、`media_job_id` 非空、`operation_id` 可空）、`usage_reservations`（`reserved_tokens = 0`、`media_job_id` 非空）与 `operation_usage_summaries`（`media_job_id` 唯一可空、`operation_kind = 'video_generation'`，项目彻底清理后仍去关联保留平台成本审计）。提交成功获取外部 `provider_task_id` 后立刻短事务落库；连接前失败释放预留，完成后按单价快照结算；提交超时、轮询超时、取消后计费不明或安全熔断中止均置 `pending_reconciliation`，严禁自动重放二次提交。
 
 ### DeepSeek 字段映射（防重复累加）
 

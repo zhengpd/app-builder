@@ -25,6 +25,10 @@
     "STREAM_INTERRUPTED": "Model stream disconnected unexpectedly. Please retry.",
     "IMAGE_GENERATION_UNCONFIGURED": "Image generation service is not configured. Configure an image provider and credentials before retrying.",
     "IMAGE_GENERATION_FAILED": "Design image generation failed. Adjust the prompt or retry later.",
+    "VIDEO_GENERATION_UNCONFIGURED": "Video generation is not enabled in this environment. You can use a static hero image or upload your own asset instead.",
+    "VIDEO_GENERATION_FAILED": "Video generation failed. Adjust the prompt or retry later.",
+    "VIDEO_GENERATION_QUOTA_EXCEEDED": "Workspace concurrency or project video limit reached. Wait for the active task, cancel it, or reuse an existing video.",
+    "VIDEO_RESULT_SAFETY_LIMIT_EXCEEDED": "The generated video exceeded the server safety limit and download was aborted. Adjust parameters or retry later.",
     "BUILD_FAILED": "Application build or verification failed. Review diagnostic details and quality report before retrying.",
     "MODEL_UNAVAILABLE": "Model service is temporarily unavailable. Check model configuration or retry later."
 }

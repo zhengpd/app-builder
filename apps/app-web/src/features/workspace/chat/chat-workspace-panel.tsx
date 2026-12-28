@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createMessageRequestSchema, createMessageResponseSchema } from "@app-builder/contracts";
+import {
+    createMessageRequestSchema,
+    createMessageResponseSchema,
+    type CreateVideoJobRequest,
+} from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
 import { useI18n } from "../../../i18n/i18n-context.js";
 import { ApiClientError } from "../../../lib/api-client.js";
@@ -23,6 +27,7 @@ import { ChatOperation, isTerminal } from "./chat-operation.js";
 import { ConversationSelector } from "./conversation-selector.js";
 import { MessageList } from "./message-list.js";
 import { PlanHistoryModal } from "./plan-history-modal.js";
+import { VideoJobModal } from "./video-job-modal.js";
 
 interface ChatWorkspacePanelProps {
     projectId: string;
@@ -348,6 +353,64 @@ function ChatMessagesSection({
         }
         return false;
     };
+    const embedVideo = async (assetId: string) => {
+        const convId = chat.selected?.id;
+        if (!convId) return;
+        const clientMessageId = randomUuid();
+        const parsed = createMessageRequestSchema.safeParse({
+            content: t.workspace.videoCardEmbedPrompt,
+            mode: "build",
+            clientMessageId,
+            assets: [{ assetId, usageKind: "web_asset" }],
+            baseVersionId: props.currentVersionId ?? undefined,
+            expectedCurrentVersionId: props.currentVersionId ?? null,
+        });
+        if (!parsed.success) return;
+        const path = `${projectChatPath(props.projectId)}/conversations/${encodeURIComponent(convId)}/messages`;
+        const res = await chat.mutation.submit({ path, body: parsed.data, key: clientMessageId });
+        const response = createMessageResponseSchema.safeParse(res);
+        if (response.success && response.data.operationId) {
+            chat.setCreatedOperation(response.data.operationId);
+        }
+    };
+    const cancelVideoJob = async (jobId: string) => {
+        const path = `${projectChatPath(props.projectId)}/video-jobs/${encodeURIComponent(jobId)}/cancel`;
+        await chat.mutation.submit({ path, body: {}, key: randomUuid() });
+    };
+    const reviseVideoJob = async (
+        parentJobId: string,
+        prompt: string,
+        options?: {
+            durationSec: number;
+            resolution: "720p" | "1080p";
+            aspectRatio: "16:9" | "9:16" | "1:1";
+            generateAudio: boolean;
+            firstFrameAssetId?: string | null;
+        },
+    ): Promise<boolean> => {
+        const convId = chat.selected?.id;
+        if (!convId) return false;
+        const key = randomUuid();
+        const path = `${projectChatPath(props.projectId)}/conversations/${encodeURIComponent(convId)}/video-jobs`;
+        const res = await chat.mutation.submit({
+            path,
+            body: {
+                prompt,
+                durationSec: options?.durationSec ?? 5,
+                resolution: options?.resolution ?? "720p",
+                aspectRatio: options?.aspectRatio ?? "16:9",
+                outputFormat: "mp4",
+                generateAudio: options?.generateAudio ?? false,
+                ...(options?.firstFrameAssetId
+                    ? { firstFrameAssetId: options.firstFrameAssetId }
+                    : {}),
+                parentJobId,
+                clientRequestId: key,
+            },
+            key,
+        });
+        return Boolean(res);
+    };
     return (
         <MessageList
             key={chat.selected?.id}
@@ -382,6 +445,12 @@ function ChatMessagesSection({
                     }),
                 implementDesignDisabled: chat.planGates.startBuildDisabled,
                 redesignDisabled: chat.planGates.reviseDisabled,
+                onCancelVideoJob: cancelVideoJob,
+                onEmbedVideo: embedVideo,
+                onReviseVideo: reviseVideoJob,
+                embedVideoDisabled: chat.planGates.startBuildDisabled,
+                videoActionDisabled:
+                    chat.mutation.busy || !chat.selected || chat.selected.status === "archived",
                 onOpenPreview: props.onOpenPreview,
                 onOpenChanges: props.onOpenChanges,
                 onOpenQuality: props.onOpenQuality,
@@ -395,6 +464,11 @@ function usePanelFocus() {
     const [composerMode, setComposerMode] = useState<"build" | "plan">("build");
     const [planArtifactRef, setPlanArtifactRef] = useState<string | null>(null);
     const [plansOpen, setPlansOpen] = useState(false);
+    const [videoModal, setVideoModal] = useState<{
+        open: boolean;
+        prompt: string;
+        firstFrameAssetId?: string;
+    }>({ open: false, prompt: "" });
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const focusWithPlan = (mode: "plan" | "build", artifactId: string | null) => {
         setComposerMode(mode);
@@ -408,6 +482,8 @@ function usePanelFocus() {
         setPlanArtifactRef,
         plansOpen,
         setPlansOpen,
+        videoModal,
+        setVideoModal,
         inputRef,
         focusWithPlan,
     };
@@ -442,6 +518,23 @@ export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
         chat.select(id);
         ui.setPlanArtifactRef(null);
     };
+    const submitVideoJob = async (
+        request: CreateVideoJobRequest,
+        idempotencyKey?: string,
+    ): Promise<boolean> => {
+        const convId = chat.selected?.id;
+        if (!convId) return false;
+        const key = idempotencyKey ?? randomUuid();
+        const path = `${projectChatPath(props.projectId)}/conversations/${encodeURIComponent(convId)}/video-jobs`;
+        const res = await chat.mutation.submit({
+            path,
+            body: { ...request, clientRequestId: key },
+            key,
+        });
+        return Boolean(res);
+    };
+    const videoDisabled =
+        !chat.selected || chat.selected.status === "archived" || chat.messages.isPending;
     return (
         <section
             className="flex h-full min-h-0 flex-1 flex-col gap-2.5 border-r border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
@@ -467,7 +560,21 @@ export function ChatWorkspacePanel(props: ChatWorkspacePanelProps) {
                 mutation={chat.mutation}
                 inputRef={ui.inputRef}
                 onOperationCreated={chat.setCreatedOperation}
+                onOpenVideoModal={(prompt, firstFrameAssetId) =>
+                    ui.setVideoModal({ open: true, prompt, firstFrameAssetId })
+                }
+                onQuickVideoJob={submitVideoJob}
+                videoDisabled={videoDisabled}
                 blocked={chat.blocked}
+            />
+            <VideoJobModal
+                open={ui.videoModal.open}
+                initialPrompt={ui.videoModal.prompt}
+                firstFrameAssetId={ui.videoModal.firstFrameAssetId}
+                busy={chat.mutation.busy}
+                error={chat.mutation.error}
+                onClose={() => ui.setVideoModal({ open: false, prompt: "" })}
+                onSubmit={submitVideoJob}
             />
             <PlanHistoryModal
                 projectId={props.projectId}

@@ -1,6 +1,6 @@
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { estimateOpenAiInputTokens } from "./model-adapters.js";
-import type { OperationErrorCode } from "@app-builder/contracts";
+import type { AllErrorCode } from "@app-builder/contracts";
 import { AppError } from "../domains/errors.js";
 import {
     normalizeModelUsage,
@@ -143,7 +143,7 @@ export class ProviderRequestError extends Error {
     readonly retryable: boolean;
     readonly retryAfterMs?: number;
     readonly contextOverflow: boolean;
-    readonly operationErrorCode?: OperationErrorCode;
+    readonly operationErrorCode?: AllErrorCode;
     readonly requestDispatched?: boolean;
     readonly rawUsage?: RawDeepSeekUsage;
     endpointId?: string;
@@ -155,7 +155,7 @@ export class ProviderRequestError extends Error {
         retryable: boolean;
         retryAfterMs?: number;
         contextOverflow?: boolean;
-        operationErrorCode?: OperationErrorCode;
+        operationErrorCode?: AllErrorCode;
         requestDispatched?: boolean;
         rawUsage?: RawDeepSeekUsage;
         endpointId?: string;

@@ -19,6 +19,7 @@ import {
 import { queryKeys } from "../../../lib/query-keys.js";
 import {
     createChatStreamState,
+    isMediaStatusProgression,
     reduceSseEvent,
     type ChatMessage,
     type ChatStreamState,
@@ -130,7 +131,8 @@ export function useArtifactDetail(projectId: string, artifactId: string | null) 
 function shouldRefresh(event: SseEvent): boolean {
     return (
         /^(operation|interaction|execution|instruction|version)\./.test(event.type) ||
-        event.type === "message.completed"
+        event.type === "message.completed" ||
+        event.type === "media_job.updated"
     );
 }
 
@@ -236,8 +238,18 @@ export function mergeMessages(
     for (const message of stream) {
         if (message.conversationId !== conversationId) continue;
         const saved = byId.get(message.id);
+        if (saved && saved.type === "video_card" && message.metadata) {
+            if (isMediaStatusProgression(saved.metadata.status, message.metadata.status)) {
+                byId.set(message.id, {
+                    ...saved,
+                    metadata: { ...saved.metadata, ...message.metadata },
+                });
+            }
+            continue;
+        }
         if (saved && (!message.streaming || message.content.length < saved.content.length))
             continue;
+        if (!saved && message.type === "video_card" && !message.content) continue;
         if (!saved && message.clientMessageId && persistedClients.has(message.clientMessageId))
             continue;
         byId.set(message.id, {

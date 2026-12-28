@@ -6,7 +6,8 @@ import { useI18n } from "../../../i18n/i18n-context.js";
 import type { DisplayMessage } from "./chat-data.js";
 import { StepDetails } from "./chat-operation.js";
 import { DesignMessageCard, parseDesignCardMetadata } from "./design-message-card.js";
-import type { DesignCardMetadata } from "@app-builder/contracts";
+import { VideoMessageCard, parseVideoCardMetadata } from "./video-message-card.js";
+import type { DesignCardMetadata, VideoCardMetadata } from "@app-builder/contracts";
 import {
     DeliveryResultCard,
     ErrorNoticeCard,
@@ -94,17 +95,36 @@ function collectDesignRevisions(messages: readonly DisplayMessage[]): {
     return { latestId, revisions };
 }
 
+function collectVideoRevisions(
+    messages: readonly DisplayMessage[],
+): Map<string, VideoCardMetadata[]> {
+    const map = new Map<string, VideoCardMetadata[]>();
+    for (const msg of messages) {
+        const parsed = parseVideoCardMetadata(msg);
+        if (!parsed) continue;
+        const list = map.get(parsed.logicalKey) ?? [];
+        list.push(parsed);
+        map.set(parsed.logicalKey, list);
+    }
+    for (const list of map.values()) {
+        list.sort((a, b) => a.revision - b.revision);
+    }
+    return map;
+}
+
 function StructuredCard({
     message,
     actions,
     superseded,
     designRevisions,
+    videoRevisions,
     footer,
 }: {
     message: DisplayMessage;
     actions: MessageCardActions;
     superseded: boolean;
     designRevisions?: readonly DesignCardMetadata[];
+    videoRevisions?: readonly VideoCardMetadata[];
     footer?: ReactNode;
 }) {
     if (message.type === "plan_card")
@@ -118,6 +138,8 @@ function StructuredCard({
                 revisions={designRevisions}
             />
         );
+    if (message.type === "video_card")
+        return <VideoMessageCard message={message} actions={actions} revisions={videoRevisions} />;
     if (message.type === "delivery_result")
         return <DeliveryResultCard message={message} actions={actions} footer={footer} />;
     if (message.type === "instruction_followup")
@@ -130,10 +152,19 @@ function StructuredMessageBlock(props: {
     actions: MessageCardActions;
     superseded: boolean;
     designRevisions?: readonly DesignCardMetadata[];
+    videoRevisions?: readonly VideoCardMetadata[];
     projectId?: string;
     footerOperationId?: string | null;
 }) {
-    const { message, actions, superseded, designRevisions, projectId, footerOperationId } = props;
+    const {
+        message,
+        actions,
+        superseded,
+        designRevisions,
+        videoRevisions,
+        projectId,
+        footerOperationId,
+    } = props;
     const showHistorySteps = Boolean(
         projectId &&
         message.operationId &&
@@ -156,6 +187,7 @@ function StructuredMessageBlock(props: {
                 actions={actions}
                 superseded={superseded}
                 designRevisions={designRevisions}
+                videoRevisions={videoRevisions}
                 footer={stepsFooter}
             />
         </div>
@@ -167,6 +199,7 @@ function MessageItem(props: {
     actions: MessageCardActions;
     superseded: boolean;
     designRevisions?: readonly DesignCardMetadata[];
+    videoRevisions?: readonly VideoCardMetadata[];
     projectId?: string;
     footerOperationId?: string | null;
 }) {
@@ -275,6 +308,7 @@ export function MessageList(props: MessageListProps) {
     const latestPlanId = findLatestPlanMessageId(messages);
     const { latestId: latestDesignId, revisions: designRevisions } =
         collectDesignRevisions(messages);
+    const videoRevisionMap = collectVideoRevisions(messages);
     const showEarlier = () => {
         scroll.preserveBeforeLoad();
         void loadEarlier();
@@ -296,24 +330,32 @@ export function MessageList(props: MessageListProps) {
                     loading={loadingInitial}
                     empty={messages.length === 0 && !props.footer}
                 />
-                {messages.map((message) => (
-                    <MessageItem
-                        key={message.id}
-                        message={message}
-                        actions={actions}
-                        projectId={props.projectId}
-                        footerOperationId={props.footerOperationId}
-                        designRevisions={designRevisions}
-                        superseded={
-                            (message.type === "plan_card" &&
-                                latestPlanId !== null &&
-                                message.id !== latestPlanId) ||
-                            (message.type === "design_card" &&
-                                latestDesignId !== null &&
-                                message.id !== latestDesignId)
-                        }
-                    />
-                ))}
+                {messages.map((message) => {
+                    const parsedVideo = parseVideoCardMetadata(message);
+                    return (
+                        <MessageItem
+                            key={message.id}
+                            message={message}
+                            actions={actions}
+                            projectId={props.projectId}
+                            footerOperationId={props.footerOperationId}
+                            designRevisions={designRevisions}
+                            videoRevisions={
+                                parsedVideo
+                                    ? videoRevisionMap.get(parsedVideo.logicalKey)
+                                    : undefined
+                            }
+                            superseded={
+                                (message.type === "plan_card" &&
+                                    latestPlanId !== null &&
+                                    message.id !== latestPlanId) ||
+                                (message.type === "design_card" &&
+                                    latestDesignId !== null &&
+                                    message.id !== latestDesignId)
+                            }
+                        />
+                    );
+                })}
                 {props.footer}
             </div>
             {!scroll.follow ? <BackToBottomButton onClick={() => scroll.setFollow(true)} /> : null}

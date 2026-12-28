@@ -23,6 +23,7 @@ function resolveGitBinary(): string {
 const GIT_BIN = resolveGitBinary();
 
 const SQLITE_FILE_RE = /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3|db-wal|db-shm|db-journal)$/i;
+const MEDIA_VIDEO_RE = /^public\/media\/[^/]+\.(?:mp4|webm|mov)$/i;
 const ENV_SECRET_RE = /(?:^|\/)\.env(?:\.[^/]+)?$/i;
 const CODE_EXT_RE = /\.(?:tsx|jsx|ts|js|mts|cts|mjs|cjs)$/i;
 const HTML_EXT_RE = /\.html?$/i;
@@ -92,7 +93,7 @@ export function isExcludedProjectPath(rawPath: string): boolean {
     if (rel.includes("/data/uploads/") || rel.endsWith("/data/uploads")) {
         return true;
     }
-    if (SQLITE_FILE_RE.test(rel)) {
+    if (SQLITE_FILE_RE.test(rel) || MEDIA_VIDEO_RE.test(rel)) {
         return true;
     }
     if (ENV_SECRET_RE.test(rel) && !rel.endsWith(".env.example")) {

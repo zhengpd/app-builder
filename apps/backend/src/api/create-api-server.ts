@@ -13,6 +13,7 @@ import { registerAppAdminRoutes } from "./routes/app-admin-routes.js";
 import { registerOperationRoutes } from "./routes/operation-routes.js";
 import { registerSseRoutes } from "./routes/sse-routes.js";
 import { registerSharingRoutes } from "./routes/sharing-routes.js";
+import { registerVideoJobRoutes } from "./routes/video-job-routes.js";
 
 export function createApiServer(options: {
     logger: Logger;
@@ -36,6 +37,7 @@ export function createApiServer(options: {
         registerVersionRoutes(app, options.deps);
         registerPreviewRoutes(app, options.deps);
         registerAppAdminRoutes(app, options.deps);
+        registerVideoJobRoutes(app, options.deps);
         const { db, env } = options.deps;
         app.get("/health/diagnostics", async () => inspectSystemDiagnostics(db, env.REDIS_URL));
     }

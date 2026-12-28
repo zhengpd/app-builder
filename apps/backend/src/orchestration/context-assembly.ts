@@ -212,10 +212,22 @@ async function buildAttachmentPart(
     if (row.usageKind === "web_asset") {
         const safeName = sanitizeAssetFilename(row.originalFilename, row.publicId);
         const bytes = await objectStore.get(row.storageKey).catch(() => null);
+        if (row.mimeType.startsWith("video/")) {
+            if (bytes) {
+                webAssetFiles.push({
+                    path: `public/media/${safeName}`,
+                    content: bytes,
+                });
+            }
+            return {
+                type: "text",
+                text: `[Approved video asset materialized at public/media/${safeName} (served at /media/${safeName}, ${row.mimeType}). Embed via <video src="/media/${safeName}" autoplay muted loop playsInline preload="metadata">. Do not overwrite this binary file.]`,
+            };
+        }
         if (bytes) {
             webAssetFiles.push({
                 path: `public/assets/${safeName}`,
-                content: bytes.toString("utf8"),
+                content: bytes,
             });
         }
         return {

@@ -62,7 +62,7 @@ export interface SandboxExecOptions {
 }
 export interface SandboxFileEntry {
     readonly path: string;
-    readonly content: string;
+    readonly content: string | Buffer;
 }
 
 export interface SandboxExecResult {
@@ -388,7 +388,7 @@ type InMemoryExecHandler = (
 
 export class InMemorySandboxProvider implements SandboxProvider {
     private readonly instances = new Map<string, SandboxInstance>();
-    private readonly fileStore = new Map<string, Map<string, string>>();
+    private readonly fileStore = new Map<string, Map<string, string | Buffer>>();
     private readonly execHandler?: InMemoryExecHandler;
     readonly execHistory: Array<{ instanceId: string; command: readonly string[] }> = [];
 
@@ -476,7 +476,13 @@ export class InMemorySandboxProvider implements SandboxProvider {
         if (content === undefined) {
             throw new Error(`File not found in sandbox ${instanceId}: ${filePath}`);
         }
-        return content;
+        return Buffer.isBuffer(content) ? content.toString("utf8") : content;
+    }
+
+    readBinaryFile(instanceId: string, filePath: string): Buffer | undefined {
+        const content = this.fileStore.get(instanceId)?.get(filePath);
+        if (content === undefined) return undefined;
+        return Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
     }
 
     async listFiles(instanceId: string, rootPath: string): Promise<readonly string[]> {

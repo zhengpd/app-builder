@@ -4,7 +4,7 @@
 
 业务表达需求，Agent Runtime 组织模型与工具循环。Context Builder 选择输入。Model Gateway 根据 ModelProfile 匹配必需能力、预留预算并执行路由。Provider 适配请求、流式片段、工具参数、用量、错误和取消。适配器接口、DeepSeek 用量归一化、缓存稳定化与两级压缩算法见[Model Gateway 与上下文压缩契约](model-context.md)。
 
-- 模型、厂商、端点和协议独立。文本/编码默认支持 DeepSeek，图片生成通过独立的 `ImageGenerationAdapter` / `ImageGateway` 抽象接入（首期实现 Volcengine Ark Seedream 适配与离线 Mock 适配）。端点、模型、单价与凭据均由服务端配置，不暴露给沙箱或前端。用真实请求验证所选模型的图片、工具、流式输出与生图能力，使用替身验证相同契约。
+- 模型、厂商、端点和协议独立。文本/编码默认支持 DeepSeek，图片生成通过独立的 `ImageGenerationAdapter` / `ImageGateway` 抽象接入（首期实现 Volcengine Ark Seedream 适配与离线 Mock 适配），异步视频生成通过独立的 `VideoGenerationAdapter` / `VideoGateway` 抽象接入（首期实现 Volcengine Ark Seedance 2.6 默认 `doubao-seedance-2-6-261215` 适配与离线 `MockVideoAdapter`）。端点、模型、单价与凭据均由服务端配置，不暴露给沙箱或前端。视频业务约束在发起层执行（`mp4`、`720p`/`1080p`、`4–10s`、默认 `generate_audio=false`、并发与项目条数配额），下载层仅做 `https:` SSRF 防护、魔数校验与系统安全熔断上限（默认 `200 MB`），超过软告警阈值（默认 `25 MB`）仍保留已付费产物并标注提示。用真实请求验证所选模型的图片、工具、流式输出、生图与生视频能力，使用替身验证相同契约。
 - `ModelProfile` 按任务与必需能力路由：支持单一多模态模型覆盖全部任务，也支持将纯文本/编码与视觉理解分别配置到不同模型。收到图片输入但当前无可用视觉能力配置时明确报错拒绝，禁止静默丢弃图片。上游限流或故障执行有上限的指数退避重试，仍失败则结束操作保留旧版待用户手动重试；配置结构预留备用兼容端点字段供后续启用。
 - 统一消息块支持文本、图片、文件、工具请求与结果、结构化产物引用。供应商专属续传信息单独保存，切换协议时仅复用可兼容数据。
 - 区分模型原始流、Agent 活动和用户 SSE。工具参数收齐并验证后才能执行。中途断流不自动重复已执行的工具。

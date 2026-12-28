@@ -17,6 +17,21 @@ export interface MessageCardActions {
     onRedesign?: (parentArtifactId: string, feedback: string) => Promise<boolean> | void;
     implementDesignDisabled?: boolean;
     redesignDisabled?: boolean;
+    onCancelVideoJob?: (jobId: string) => Promise<void> | void;
+    onEmbedVideo?: (assetId: string) => Promise<void> | void;
+    onReviseVideo?: (
+        parentJobId: string,
+        prompt: string,
+        options?: {
+            durationSec: number;
+            resolution: "720p" | "1080p";
+            aspectRatio: "16:9" | "9:16" | "1:1";
+            generateAudio: boolean;
+            firstFrameAssetId?: string | null;
+        },
+    ) => Promise<boolean> | void;
+    embedVideoDisabled?: boolean;
+    videoActionDisabled?: boolean;
     onOpenPreview?: () => void;
     onOpenChanges?: () => void;
     onOpenQuality?: (target?: { candidateId?: string | null }) => void;

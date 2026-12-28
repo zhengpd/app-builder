@@ -55,13 +55,13 @@ function centralHeader(entry: ZipEntry): Buffer {
     return header;
 }
 
-export function createZipArchive(files: Readonly<Record<string, string>>): Buffer {
+export function createZipArchive(files: Readonly<Record<string, string | Buffer>>): Buffer {
     const chunks: Buffer[] = [];
     const entries: ZipEntry[] = [];
     let offset = 0;
     for (const [name, content] of Object.entries(files)) {
         const nameBuf = Buffer.from(name, "utf8");
-        const data = Buffer.from(content, "utf8");
+        const data = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
         const entry: ZipEntry = { nameBuf, data, crc: crc32(data), offset };
         const local = localHeader(entry);
         chunks.push(local, nameBuf, data);

@@ -20,6 +20,7 @@ import {
 import { executeAgentOperation } from "../orchestration/operation-runner.js";
 import { executeRestoreOperation } from "../orchestration/restore-runner.js";
 import { runOwnerEnvSqliteHandover } from "../orchestration/sqlite-handover-runner.js";
+import { processVideoGenerationJob } from "../orchestration/video-job-runner.js";
 import { PREVIEW_INVALIDATION_CHANNEL } from "../preview-proxy/create-preview-proxy-server.js";
 import { runServer } from "./run-server.js";
 
@@ -96,6 +97,8 @@ const runtime = await startWorkerRuntime({
         processConversationSummaryJob({ db: dbClient.db, logger }, payload),
     onCaptureThumbnail: (payload) =>
         processThumbnailCaptureJob({ env, db: dbClient.db, objectStore, logger }, payload),
+    onProcessVideoJob: (payload) =>
+        processVideoGenerationJob({ env, db: dbClient.db, objectStore, logger }, payload),
 });
 
 const app = createWorkerHealthServer({

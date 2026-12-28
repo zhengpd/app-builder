@@ -138,6 +138,9 @@ function getEventDedupKey(event: SseEvent, frameId?: string): string {
     if (frameId) {
         return frameId;
     }
+    if (event.type === "media_job.updated") {
+        return `${event.type}:${event.jobId}:${event.status}:${event.timestamp}`;
+    }
     return `${event.type}:${event.timestamp}`;
 }
 

@@ -73,3 +73,31 @@ export function detectAllowedImageMime(buf: Buffer): string | null {
     }
     return null;
 }
+
+const ALLOWED_MP4_BRANDS = new Set([
+    "isom",
+    "iso2",
+    "iso5",
+    "iso6",
+    "mp41",
+    "mp42",
+    "avc1",
+    "M4V ",
+    "MSNV",
+    "dash",
+    "f4v ",
+]);
+
+export function detectAllowedVideoMime(buf: Buffer): "video/mp4" | "video/webm" | null {
+    if (buf.length < 12) {
+        return null;
+    }
+    if (buf.subarray(4, 8).toString("ascii") === "ftyp") {
+        const majorBrand = buf.subarray(8, 12).toString("ascii");
+        return ALLOWED_MP4_BRANDS.has(majorBrand) ? "video/mp4" : null;
+    }
+    if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+        return "video/webm";
+    }
+    return null;
+}

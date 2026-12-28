@@ -10,6 +10,7 @@ import {
     verificationResults,
     verificationRuns,
 } from "../../infrastructure/db/schema/index.js";
+import { attachRuntimeAssetsToExport } from "./version-runtime-assets.js";
 import {
     diffRefs,
     exportCleanProject,
@@ -371,9 +372,16 @@ export async function exportVersionZip(
         versionPublicId,
     );
     const exported = await exportCleanProject({ repoDir, ref });
+    const zipFiles = await attachRuntimeAssetsToExport(
+        db,
+        dataRoot,
+        project.id,
+        ver.id,
+        exported.files,
+    );
     const safeName = project.name.replace(/[^\w\u4e00-\u9fff-]+/g, "-").slice(0, 40) || "project";
     return {
-        zip: createZipArchive(exported.files),
+        zip: createZipArchive(zipFiles),
         filename: `${safeName}-v${ver.versionNumber.toString()}.zip`,
         excludedPaths: exported.excludedPaths,
         strippedPaths: exported.strippedPaths,
@@ -420,6 +428,7 @@ type QualityCandidateStatus =
     | "superseded"
     | "discarded"
     | "committed";
+type QualityImpactLevel = "unassessed" | "low" | "high" | "unknown";
 
 function summarizeQuality(
     candidate: typeof deliveryCandidates.$inferSelect | null,
@@ -432,11 +441,7 @@ function summarizeQuality(
         verificationRunId: run?.publicId ?? null,
         executionStatus: (run?.executionStatus ?? null) as QualityExecStatus | null,
         verdict: (run?.verdict ?? null) as "pending" | "passed" | "failed" | "inconclusive" | null,
-        impactLevel: (candidate?.impactLevel ?? "unassessed") as
-            | "unassessed"
-            | "low"
-            | "high"
-            | "unknown",
+        impactLevel: (candidate?.impactLevel ?? "unassessed") as QualityImpactLevel,
         requiresConfirmation: candidate?.requiresConfirmation ?? false,
         candidateStatus: (candidate?.status ?? null) as QualityCandidateStatus | null,
         items,

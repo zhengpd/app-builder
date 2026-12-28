@@ -1,9 +1,10 @@
 import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { Crosshair, FileText, History, Send, X } from "lucide-react";
+import { Clapperboard, Crosshair, FileText, History, Send, X } from "lucide-react";
 import {
     appendInstructionRequestSchema,
     createMessageRequestSchema,
     createMessageResponseSchema,
+    type CreateVideoJobRequest,
     type OperationDetailResponse,
 } from "@app-builder/contracts";
 import { Button } from "../../../components/ui/button.js";
@@ -32,6 +33,9 @@ export interface ComposerProps {
     onClearPlanRef?: () => void;
     onBackToLatest?: () => void;
     onOperationCreated: (id: string) => void;
+    onOpenVideoModal?: (initialPrompt: string, firstFrameAssetId?: string) => void;
+    onQuickVideoJob?: (request: CreateVideoJobRequest, idempotencyKey: string) => Promise<boolean>;
+    videoDisabled?: boolean;
     mutation: ChatMutation;
     blocked: boolean;
     inputRef: RefObject<HTMLTextAreaElement | null>;
@@ -71,6 +75,19 @@ async function dispatchComposerMessage(
     return createMessage(props, data, mode, getId, projectChatPath(props.projectId));
 }
 
+const EXPLICIT_VIDEO_EXCLUDE =
+    /(?:存在哪里|如何存储|怎么存|为什么需要|实现原理|视频网站|视频播放器|video\s+player|video\s+platform|video\s+app)/iu;
+const EXPLICIT_VIDEO_ZH =
+    /(?:(?:帮我|给我|先|再)?(?:生成|制作|做|来)(?:一个|一段|一条|一版)?(?:(?:\d+秒|手冲|产品|品牌|开场|背景|宣传|展示|氛围|动态|首屏)[^，。！？\n]{0,20})?视频(?:看看|素材|片段|背景)?|图生视频|文生视频)/iu;
+const EXPLICIT_VIDEO_EN =
+    /(?:(?:generate|create|make)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:\d+\s*s(?:ec)?\s+)?(?:(?:hero|background|promo|product|intro|short)\s+){0,3}video\b|\btext[- ]to[- ]video\b|\bimage[- ]to[- ]video\b)/iu;
+
+function isExplicitVideoIntent(text: string): boolean {
+    const trimmed = text.trim();
+    if (!trimmed || EXPLICIT_VIDEO_EXCLUDE.test(trimmed)) return false;
+    return EXPLICIT_VIDEO_ZH.test(trimmed) || EXPLICIT_VIDEO_EN.test(trimmed);
+}
+
 function useSendMessage(props: ComposerProps) {
     const { draft, update } = useDraft(props.projectId);
     const [internalMode, setInternalMode] = useState<"build" | "plan">("build");
@@ -84,8 +101,37 @@ function useSendMessage(props: ComposerProps) {
     const submissionId = useSubmissionId();
     async function send(resumeIfPaused = false) {
         if (pending.current || props.blocked || !draft.text.trim()) return;
+        const trimmed = draft.text.trim();
+        if (
+            mode !== "plan" &&
+            !props.videoDisabled &&
+            !props.operation &&
+            !props.planArtifactRef &&
+            !props.visualEditLocator &&
+            trimmed.length <= 4000 &&
+            props.onQuickVideoJob &&
+            isExplicitVideoIntent(trimmed)
+        ) {
+            const firstImg = draft.attachments[0]?.assetId;
+            const req: CreateVideoJobRequest = {
+                prompt: trimmed,
+                durationSec: 5,
+                resolution: "720p",
+                aspectRatio: "16:9",
+                outputFormat: "mp4",
+                generateAudio: false,
+                ...(firstImg ? { firstFrameAssetId: firstImg } : {}),
+            };
+            const key = submissionId.get({ kind: "video_quick", req });
+            const ok = await props.onQuickVideoJob(req, key);
+            if (ok) {
+                submissionId.reset();
+                update({ text: "", attachments: [] });
+            }
+            return;
+        }
         const data = {
-            content: draft.text.trim(),
+            content: trimmed,
             assets: draft.attachments.map(({ assetId, usageKind }) => ({ assetId, usageKind })),
             visualEditRef: props.visualEditLocator ?? undefined,
         };
@@ -395,6 +441,24 @@ function ComposerFooterBar({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-[var(--bg-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 py-2">
             <div className="flex items-center gap-1.5">
                 {attachButton}
+                {props.onOpenVideoModal ? (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={Boolean(props.videoDisabled) || props.mutation.busy}
+                        data-testid="composer-video-button"
+                        onClick={() =>
+                            props.onOpenVideoModal?.(
+                                composer.draft.text.trim(),
+                                composer.draft.attachments[0]?.assetId,
+                            )
+                        }
+                    >
+                        <Clapperboard className="h-3.5 w-3.5" />
+                        <span>{t.workspace.videoComposerButton}</span>
+                    </Button>
+                ) : null}
                 <DeliveryModes
                     operation={props.operation}
                     composer={composer}

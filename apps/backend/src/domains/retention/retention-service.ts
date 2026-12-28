@@ -13,6 +13,7 @@ import {
     applicationEnvironments,
     artifactDependencies,
     artifacts,
+    assets,
     auditEvents,
     demoSessions,
     messageAssets,
@@ -72,19 +73,39 @@ async function cleanupRestrictedJoinRows(
         .where(eq(projects.id, projectId));
 }
 
+async function deleteProjectEnvGenerationsTx(
+    tx: DatabaseTransaction,
+    projectId: bigint,
+): Promise<void> {
+    const envs = await tx
+        .select({ id: applicationEnvironments.id })
+        .from(applicationEnvironments)
+        .where(eq(applicationEnvironments.projectId, projectId));
+    if (envs.length > 0) {
+        await tx.delete(applicationDataGenerations).where(
+            inArray(
+                applicationDataGenerations.environmentId,
+                envs.map((e) => e.id),
+            ),
+        );
+    }
+}
+
 async function purgeSingleTrashedProject(
     tx: DatabaseTransaction,
     item: { id: bigint; publicId: string; workspaceId: bigint },
     now: Date,
-): Promise<boolean> {
+): Promise<{ purged: boolean; assetStorageKeys: string[] }> {
     const [locked] = await tx
         .select()
         .from(projects)
         .where(and(eq(projects.id, item.id), eq(projects.status, "trashed")))
         .for("update");
-    if (!locked) {
-        return false;
-    }
+    if (!locked) return { purged: false, assetStorageKeys: [] };
+    const assetRows = await tx
+        .select({ storageKey: assets.storageKey })
+        .from(assets)
+        .where(eq(assets.projectId, item.id));
     await tx
         .update(projects)
         .set({ status: "purging", updatedAt: now })
@@ -105,25 +126,15 @@ async function purgeSingleTrashedProject(
         outcome: "succeeded",
         metadata: {},
     });
-    const envs = await tx
-        .select({ id: applicationEnvironments.id })
-        .from(applicationEnvironments)
-        .where(eq(applicationEnvironments.projectId, item.id));
-    if (envs.length > 0) {
-        await tx.delete(applicationDataGenerations).where(
-            inArray(
-                applicationDataGenerations.environmentId,
-                envs.map((e) => e.id),
-            ),
-        );
-    }
+    await deleteProjectEnvGenerationsTx(tx, item.id);
     await tx.delete(projects).where(eq(projects.id, item.id));
-    return true;
+    return { purged: true, assetStorageKeys: assetRows.map((row) => row.storageKey) };
 }
 
 export async function purgeExpiredTrashedProjects(
     db: AppDatabase,
     now = new Date(),
+    dataRoot?: string,
 ): Promise<number> {
     const due = await db
         .select({ id: projects.id, publicId: projects.publicId, workspaceId: projects.workspaceId })
@@ -131,11 +142,17 @@ export async function purgeExpiredTrashedProjects(
         .where(and(eq(projects.status, "trashed"), lte(projects.purgeAfter, now)))
         .limit(20);
 
+    const store = dataRoot ? createLocalObjectStore(dataRoot) : null;
     let purged = 0;
     for (const item of due) {
-        const ok = await db.transaction((tx) => purgeSingleTrashedProject(tx, item, now));
-        if (ok) {
+        const result = await db.transaction((tx) => purgeSingleTrashedProject(tx, item, now));
+        if (result.purged) {
             purged += 1;
+            if (store) {
+                for (const key of result.assetStorageKeys) {
+                    await store.remove(key).catch(() => {});
+                }
+            }
         }
     }
     return purged;
@@ -166,7 +183,10 @@ async function removeExpiredCheckpointRefs(
     }
 }
 
-async function findPurgeableToolObjectKeys(db: AppDatabase, operationId: bigint): Promise<string[]> {
+async function findPurgeableToolObjectKeys(
+    db: AppDatabase,
+    operationId: bigint,
+): Promise<string[]> {
     const rows = await db
         .select({ resultObjectKey: agentToolCalls.resultObjectKey })
         .from(agentToolCalls)

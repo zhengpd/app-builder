@@ -123,6 +123,7 @@ function registerPublicShareRoutes(app: AppServer, deps: ApiDependencies): void 
                 expectedVersionId: body.expectedVersionId,
                 targetWorkspaceId: ctx.workspaceId,
                 targetUserId: ctx.userId,
+                objectStore: deps.objectStore,
             });
             return reply.code(201).send({ data: copied });
         },

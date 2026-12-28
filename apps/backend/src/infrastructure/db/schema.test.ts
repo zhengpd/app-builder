@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { getTableName, isTable } from "drizzle-orm";
 import { describe, expect, it } from "vite-plus/test";
@@ -6,27 +6,32 @@ import * as schema from "./schema/index.js";
 
 const drizzleDir = path.resolve(import.meta.dirname, "../../../drizzle");
 
-describe("PostgreSQL 58-table Drizzle schema and migrations", () => {
-    it("exports exactly the 58 physical tables specified in spec/code/schema", () => {
+describe("PostgreSQL 59-table Drizzle schema and migrations", () => {
+    it("exports exactly the 59 physical tables specified in spec/code/schema", () => {
         const exportedTables = Object.values(schema)
             .filter((value) => isTable(value))
             .map((table) => getTableName(table))
             .sort();
         const expectedTables = [...schema.EXPECTED_PHYSICAL_TABLES].sort();
 
-        expect(expectedTables).toHaveLength(58);
+        expect(expectedTables).toHaveLength(59);
         expect(exportedTables).toEqual(expectedTables);
     });
 
-    it("generates all 58 CREATE TABLE statements with zero PG native enum types", () => {
-        const initialSql = readFileSync(path.join(drizzleDir, "0000_initial_schema.sql"), "utf8");
-        const createdTables = [...initialSql.matchAll(/CREATE TABLE "([^"]+)"/g)].map(
+    it("generates all 59 CREATE TABLE statements with zero PG native enum types", () => {
+        const sqlFiles = readdirSync(drizzleDir)
+            .filter((name) => name.endsWith(".sql"))
+            .sort();
+        const allSql = sqlFiles
+            .map((name) => readFileSync(path.join(drizzleDir, name), "utf8"))
+            .join("\n");
+        const createdTables = [...allSql.matchAll(/CREATE TABLE "([^"]+)"/g)].map(
             (match) => match[1],
         );
 
         expect(createdTables.sort()).toEqual([...schema.EXPECTED_PHYSICAL_TABLES].sort());
-        expect(initialSql).not.toMatch(/CREATE TYPE\b/i);
-        expect(initialSql).not.toMatch(/\bAS ENUM\b/i);
+        expect(allSql).not.toMatch(/CREATE TYPE\b/i);
+        expect(allSql).not.toMatch(/\bAS ENUM\b/i);
     });
 
     it("enforces all critical partial unique indexes and CHECK invariants", () => {

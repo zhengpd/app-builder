@@ -3,6 +3,7 @@ export * from "./projects.js";
 export * from "./conversations.js";
 export * from "./operations.js";
 export * from "./agent-runtime.js";
+export * from "./media-jobs.js";
 export * from "./context-and-models.js";
 export * from "./delivery.js";
 export * from "./runtime-and-infra.js";
@@ -50,6 +51,7 @@ export const EXPECTED_PHYSICAL_TABLES = [
     "model_requests",
     "usage_reservations",
     "operation_usage_summaries",
+    "media_generation_jobs",
     "project_repositories",
     "project_builds",
     "delivery_candidates",

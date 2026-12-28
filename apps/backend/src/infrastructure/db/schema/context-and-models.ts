@@ -21,6 +21,7 @@ import { projects } from "./projects.js";
 import { conversations } from "./conversations.js";
 import { agentRuns, projectOperations } from "./operations.js";
 import { agentExecutions, agentTasks } from "./agent-runtime.js";
+import { mediaGenerationJobs } from "./media-jobs.js";
 
 export const artifacts = pgTable(
     "artifacts",
@@ -233,9 +234,14 @@ export const modelRequests = pgTable(
         projectId: bigint("project_id", { mode: "bigint" })
             .notNull()
             .references(() => projects.id, { onDelete: "cascade" }),
-        operationId: bigint("operation_id", { mode: "bigint" })
-            .notNull()
-            .references(() => projectOperations.id, { onDelete: "cascade" }),
+        operationId: bigint("operation_id", { mode: "bigint" }).references(
+            () => projectOperations.id,
+            { onDelete: "cascade" },
+        ),
+        mediaJobId: bigint("media_job_id", { mode: "bigint" }).references(
+            () => mediaGenerationJobs.id,
+            { onDelete: "cascade" },
+        ),
         taskId: bigint("task_id", { mode: "bigint" }).references(() => agentTasks.id, {
             onDelete: "set null",
         }),
@@ -271,7 +277,14 @@ export const modelRequests = pgTable(
         createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     },
     (t) => [
+        check(
+            "chk_model_requests_owner",
+            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL`,
+        ),
         index("idx_model_requests_op_created").on(t.operationId, t.createdAt),
+        index("idx_model_requests_media_job")
+            .on(t.mediaJobId, t.createdAt)
+            .where(sql`${t.mediaJobId} IS NOT NULL`),
         index("idx_model_requests_ws_created").on(t.workspaceId, t.createdAt.desc()),
         index("idx_model_requests_provider_model").on(t.provider, t.modelName, t.createdAt.desc()),
     ],
@@ -284,9 +297,14 @@ export const usageReservations = pgTable(
         projectId: bigint("project_id", { mode: "bigint" })
             .notNull()
             .references(() => projects.id, { onDelete: "cascade" }),
-        operationId: bigint("operation_id", { mode: "bigint" })
-            .notNull()
-            .references(() => projectOperations.id, { onDelete: "cascade" }),
+        operationId: bigint("operation_id", { mode: "bigint" }).references(
+            () => projectOperations.id,
+            { onDelete: "cascade" },
+        ),
+        mediaJobId: bigint("media_job_id", { mode: "bigint" }).references(
+            () => mediaGenerationJobs.id,
+            { onDelete: "cascade" },
+        ),
         executionId: bigint("execution_id", { mode: "bigint" }).references(
             () => agentExecutions.id,
             { onDelete: "set null" },
@@ -305,11 +323,20 @@ export const usageReservations = pgTable(
         updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     },
     (t) => [
+        check(
+            "chk_usage_reservations_owner",
+            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL`,
+        ),
         check("chk_usage_reservations_tokens_nonneg", sql`${t.reservedTokens} >= 0`),
         check("chk_usage_reservations_cost_nonneg", sql`${t.reservedCost} >= 0`),
         index("idx_usage_reservations_open")
             .on(t.operationId, t.status)
             .where(sql`${t.status} IN ('reserved', 'pending_reconciliation')`),
+        index("idx_usage_reservations_media_open")
+            .on(t.mediaJobId, t.status)
+            .where(
+                sql`${t.mediaJobId} IS NOT NULL AND ${t.status} IN ('reserved', 'pending_reconciliation')`,
+            ),
         index("idx_usage_reservations_model_request").on(t.modelRequestId),
     ],
 );
@@ -327,6 +354,9 @@ export const operationUsageSummaries = pgTable(
         operationId: bigint("operation_id", { mode: "bigint" })
             .unique()
             .references(() => projectOperations.id, { onDelete: "set null" }),
+        mediaJobId: bigint("media_job_id", { mode: "bigint" })
+            .unique()
+            .references(() => mediaGenerationJobs.id, { onDelete: "set null" }),
         operationKind: text("operation_kind").notNull(),
         operationOutcome: text("operation_outcome"),
         requestCount: integer("request_count").notNull().default(0),

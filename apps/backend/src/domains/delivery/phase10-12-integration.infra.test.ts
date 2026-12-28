@@ -58,18 +58,21 @@ afterAll(async () => {
             .where(eq(workspaces.ownerUserId, uid));
         for (const ws of wsList) {
             await client.db.delete(auditEvents).where(eq(auditEvents.workspaceId, ws.id));
-            await client.db.delete(assets).where(eq(assets.workspaceId, ws.id));
             const projs = await client.db
                 .select()
                 .from(projects)
                 .where(eq(projects.workspaceId, ws.id));
             for (const p of projs) {
                 await client.db
+                    .delete(projectVersionAssets)
+                    .where(eq(projectVersionAssets.projectId, p.id));
+                await client.db
                     .update(projects)
                     .set({ currentVersionId: null })
                     .where(eq(projects.id, p.id));
             }
             await client.db.delete(projects).where(eq(projects.workspaceId, ws.id));
+            await client.db.delete(assets).where(eq(assets.workspaceId, ws.id));
             await client.db.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, ws.id));
             await client.db.delete(workspaces).where(eq(workspaces.id, ws.id));
         }

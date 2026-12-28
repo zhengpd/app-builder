@@ -235,4 +235,49 @@ describe("message.completed metadata", () => {
             revision: 1,
         });
     });
+
+    it("updates video_card metadata on live SSE media_job.updated", () => {
+        const initial = createChatStreamState("conv_1");
+        const event = {
+            protocolVersion: 1,
+            type: "media_job.updated",
+            timestamp: ts,
+            jobId: "job_1",
+            conversationId: "conv_1",
+            messageId: "vid_msg_1",
+            status: "ready",
+            revision: 1,
+            assetId: "ast_vid_1",
+            posterAssetId: "ast_poster_1",
+            sizeBytes: 123456,
+            softSizeWarning: false,
+        } as SseEvent;
+        const state = reduceSseEvent(initial, event);
+        expect(state.messages[0]?.id).toBe("vid_msg_1");
+        expect(state.messages[0]?.type).toBe("video_card");
+        expect(state.messages[0]?.metadata).toMatchObject({
+            videoJobId: "job_1",
+            status: "ready",
+            assetId: "ast_vid_1",
+            sizeBytes: 123456,
+        });
+
+        // Stale out-of-order generating event must NOT downgrade ready state
+        const staleEvent = {
+            protocolVersion: 1,
+            type: "media_job.updated",
+            timestamp: ts,
+            jobId: "job_1",
+            conversationId: "conv_1",
+            messageId: "vid_msg_1",
+            status: "generating",
+            revision: 1,
+            assetId: null,
+        } as SseEvent;
+        const afterStale = reduceSseEvent(state, staleEvent);
+        expect(afterStale.messages[0]?.metadata).toMatchObject({
+            status: "ready",
+            assetId: "ast_vid_1",
+        });
+    });
 });

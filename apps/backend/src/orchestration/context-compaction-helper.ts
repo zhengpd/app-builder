@@ -30,6 +30,11 @@ const SKILL_PATTERNS: ReadonlyArray<{ readonly skill: SkillId; readonly pattern:
         pattern:
             /\b(external api|third-party|third party|webhook|stripe|openai|weather api|payment|oauth)\b|外部接口|第三方|支付|天气接口/i,
     },
+    {
+        skill: "video-generation",
+        pattern:
+            /\b(video|mp4|hero video|background video|public\/media)\b|视频|背景视频|嵌入视频/i,
+    },
 ];
 
 export function detectNeededSkills(

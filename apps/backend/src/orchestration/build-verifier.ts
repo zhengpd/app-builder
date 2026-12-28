@@ -73,7 +73,9 @@ async function writeFilesFallback(
 ): Promise<void> {
     for (const entry of entries) {
         const dir = path.posix.dirname(entry.path);
-        const encoded = Buffer.from(entry.content, "utf8").toString("base64");
+        const encoded = Buffer.isBuffer(entry.content)
+            ? entry.content.toString("base64")
+            : Buffer.from(entry.content, "utf8").toString("base64");
         const res = await provider.exec(sandboxId, [
             "sh",
             "-c",
@@ -98,6 +100,9 @@ export async function prepareSandboxWorkspace(
     const root = normalizeRoot(workspaceRoot);
     const unrecognized: string[] = [];
     const normalizedEntries: SandboxFileEntry[] = files.map((file) => {
+        if (Buffer.isBuffer(file.content)) {
+            return { path: toContainerPath(root, file.path), content: file.content };
+        }
         const resolved = resolvePreviewTemplateConfig(file.path, file.content);
         if (resolved.status === "unrecognized_legacy") unrecognized.push(file.path);
         return { path: toContainerPath(root, file.path), content: resolved.content };
@@ -154,6 +159,7 @@ export function checkSqlMigrationCompatibility(
 ): MigrationCompatibilityResult {
     const violations: string[] = [];
     for (const file of files) {
+        if (typeof file.content !== "string") continue;
         const normalized = file.path.replaceAll("\\", "/");
         if (!MIGRATION_FILE_PATTERN.test(normalized)) {
             continue;
@@ -432,10 +438,10 @@ export async function collectSandboxFiles(
     provider: SandboxProvider,
     sandboxId: string,
     workspaceRoot = DEFAULT_WORKSPACE_ROOT,
-): Promise<SandboxFileEntry[]> {
+): Promise<Array<{ path: string; content: string }>> {
     const root = normalizeRoot(workspaceRoot);
     const rawPaths = await listAllPaths(provider, sandboxId, root);
-    const collected: SandboxFileEntry[] = [];
+    const collected: Array<{ path: string; content: string }> = [];
 
     for (const rawPath of rawPaths) {
         const relPath = toRelativePath(root, rawPath);

@@ -7,14 +7,17 @@ import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
     applicationEnvironments,
+    assets,
     demoSessions,
     projectPreviews,
     projectRepositories,
     projectShares,
+    projectVersionAssets,
     projectVersions,
     projects,
     sandboxes,
 } from "../infrastructure/db/schema/index.js";
+import { createLocalObjectStore } from "../infrastructure/storage/local-object-store.js";
 import { BuildSemaphore } from "./build-semaphore.js";
 import { resolvePreviewTemplateConfig } from "../infrastructure/sandbox/preview-template.js";
 import { readProjectTree } from "../infrastructure/git/bare-repo-manager.js";
@@ -386,7 +389,8 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
         });
 
         try {
-            await this.prepareAndLaunchRuntime(instance.id, exported.files, appMode);
+            const mediaEntries = await this.loadRuntimeMediaEntries(record);
+            await this.prepareAndLaunchRuntime(instance.id, exported.files, appMode, mediaEntries);
             const endpointUrl = await this.sandboxProvider.getEndpointUrl(
                 instance.id,
                 PREVIEW_INTERNAL_PORT,
@@ -449,10 +453,53 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             });
     }
 
+    private async loadRuntimeMediaEntries(
+        record: ResolvedPreviewRecord,
+    ): Promise<SandboxFileEntry[]> {
+        const versionPublicId = record.previewVersionId ?? record.envActiveVersionId;
+        if (!versionPublicId || typeof this.db.select !== "function") return [];
+        const [ver] = await this.db
+            .select({ id: projectVersions.id })
+            .from(projectVersions)
+            .where(
+                and(
+                    eq(projectVersions.projectId, record.projectId),
+                    eq(projectVersions.publicId, versionPublicId),
+                ),
+            )
+            .limit(1);
+        if (!ver) return [];
+        const rows = await this.db
+            .select({ appPath: projectVersionAssets.appPath, storageKey: assets.storageKey })
+            .from(projectVersionAssets)
+            .innerJoin(assets, eq(assets.id, projectVersionAssets.assetId))
+            .where(
+                and(
+                    eq(projectVersionAssets.projectId, record.projectId),
+                    eq(projectVersionAssets.versionId, ver.id),
+                    eq(projectVersionAssets.isRequiredForRuntime, true),
+                ),
+            );
+        if (rows.length === 0) return [];
+        const store = createLocalObjectStore(this.env.AB_DATA_ROOT);
+        const mediaEntries: SandboxFileEntry[] = [];
+        for (const row of rows) {
+            if (!row.appPath) continue;
+            const rel = path.posix.normalize(row.appPath.replaceAll("\\", "/")).replace(/^\/+/, "");
+            if (!rel || rel === "." || rel.startsWith("../") || rel.includes("/../")) continue;
+            const bytes = await store.get(row.storageKey).catch(() => null);
+            if (bytes) {
+                mediaEntries.push({ path: `/workspace/${rel}`, content: bytes });
+            }
+        }
+        return mediaEntries;
+    }
+
     private async prepareAndLaunchRuntime(
         instanceId: string,
         files: Readonly<Record<string, string>>,
         appMode: "preview_owner" | "preview_share_demo",
+        mediaEntries: readonly SandboxFileEntry[] = [],
     ): Promise<void> {
         const { entries, unrecognized } = resolvePreviewWorkspaceFiles(files);
         if (unrecognized.length > 0) {
@@ -462,7 +509,7 @@ export class PreviewRuntimeManager implements PreviewRuntimeResolver {
             );
         }
         if (this.sandboxProvider.writeFiles) {
-            await this.sandboxProvider.writeFiles(instanceId, entries);
+            await this.sandboxProvider.writeFiles(instanceId, [...entries, ...mediaEntries]);
         }
         const linkRes = await this.sandboxProvider.exec(
             instanceId,

@@ -76,6 +76,26 @@ const backendEnvSchema = z.object({
     AB_IMAGE_DEFAULT_SIZE: z.string().min(1).default("2K"),
     AB_IMAGE_PRICE_USD: z.coerce.number().finite().nonnegative().default(0.04),
     AB_IMAGE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300_000).default(60_000),
+    AB_VIDEO_PROVIDER: z.enum(["none", "volcengine_seedance", "mock"]).default("none"),
+    AB_VIDEO_BASE_URL: z.string().url().default("https://ark.cn-beijing.volces.com/api/v3"),
+    AB_VIDEO_MODEL: z.string().min(1).default("doubao-seedance-2-6-261215"),
+    AB_VIDEO_PRICE_USD: z.coerce.number().finite().nonnegative().default(0.35),
+    AB_VIDEO_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
+    AB_VIDEO_MAX_WAIT_MS: z.coerce.number().int().min(5_000).max(1_800_000).default(600_000),
+    AB_VIDEO_MAX_CONCURRENT_PER_WORKSPACE: z.coerce.number().int().min(1).max(10).default(1),
+    AB_VIDEO_MAX_JOBS_PER_PROJECT: z.coerce.number().int().min(1).max(100).default(3),
+    AB_VIDEO_SAFETY_MAX_BYTES: z.coerce
+        .number()
+        .int()
+        .min(1_048_576)
+        .max(1_073_741_824)
+        .default(200 * 1024 * 1024),
+    AB_VIDEO_SOFT_WARN_BYTES: z.coerce
+        .number()
+        .int()
+        .min(1_048_576)
+        .max(524_288_000)
+        .default(25 * 1024 * 1024),
     AB_SANDBOX_PROVIDER: z.enum(["opensandbox", "local-docker"]).default("local-docker"),
     AB_OPENSANDBOX_URL: z.string().url().default("http://127.0.0.1:8080"),
     AB_OPENSANDBOX_TOKEN: z.string().default(""),

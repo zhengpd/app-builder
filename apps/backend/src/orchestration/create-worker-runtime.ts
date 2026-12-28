@@ -20,6 +20,8 @@ import type {
     ConversationSummaryJobPayload,
     ThumbnailCaptureJobPayload,
 } from "./background-jobs.js";
+import { recoverDueVideoJobs, type VideoJobPayload } from "./video-job-runner.js";
+import { VIDEO_JOB_EVENT_TYPE } from "../domains/media/video-job-service.js";
 
 const OUTBOX_POLL_MS = 400;
 const OUTBOX_BATCH_SIZE = 50;
@@ -42,6 +44,7 @@ export interface WorkerRuntimeOptions {
     onReconcileSandboxes?: () => Promise<void>;
     onUpdateConversationSummary?: (payload: ConversationSummaryJobPayload) => Promise<void>;
     onCaptureThumbnail?: (payload: ThumbnailCaptureJobPayload) => Promise<void>;
+    onProcessVideoJob?: (payload: VideoJobPayload) => Promise<void>;
 }
 
 export interface WorkerRuntimeHandle {
@@ -209,6 +212,7 @@ async function scanAndRecoverOperations(
 ): Promise<void> {
     await recoverExpiredExecutions(db);
     await recoverOrphanedRunningOperations(db);
+    await recoverDueVideoJobs(db, logger);
     const cutoff = new Date(Date.now() - RECOVERY_STALE_MS);
     const staleOps = await db
         .select({
@@ -262,7 +266,24 @@ function extractThumbnailPayload(job: Job): ThumbnailCaptureJobPayload | null {
     };
 }
 
+function extractVideoJobPayload(job: Job): VideoJobPayload | null {
+    const data = job.data as Partial<VideoJobPayload> | undefined;
+    if (typeof data?.projectPublicId !== "string" || typeof data?.jobPublicId !== "string") {
+        return null;
+    }
+    return { projectPublicId: data.projectPublicId, jobPublicId: data.jobPublicId };
+}
+
 async function dispatchBackgroundJob(options: WorkerRuntimeOptions, job: Job): Promise<void> {
+    if (job.name === VIDEO_JOB_EVENT_TYPE && options.onProcessVideoJob) {
+        const payload = extractVideoJobPayload(job);
+        if (!payload) {
+            options.logger.warn({ jobId: job.id }, "Skipping malformed video job");
+            return;
+        }
+        await options.onProcessVideoJob(payload);
+        return;
+    }
     if (job.name === "restore.queued") {
         const payload = extractJobPayload(job);
         if (!payload) {

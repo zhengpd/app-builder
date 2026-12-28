@@ -189,6 +189,7 @@ export function toMessageDto(
             | "chat"
             | "plan_card"
             | "design_card"
+            | "video_card"
             | "delivery_result"
             | "error_notice"
             | "instruction_followup",

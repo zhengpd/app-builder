@@ -11,7 +11,8 @@ export type SkillId =
     | "visual-edit-precision"
     | "playwright-regression"
     | "external-api-degrade"
-    | "controlled-uploads";
+    | "controlled-uploads"
+    | "video-generation";
 
 export interface VisualEditSourceRef {
     readonly sourceFile: string;
@@ -144,6 +145,11 @@ const SKILL_CATALOG: Record<SkillId, SkillPromptSpec> = {
         version: "skill-uploads-v1.0.0",
         content:
             "[Skill: controlled-uploads] Route all user file/image uploads through src/server/uploads/guard.ts, handle MIME/size rejections cleanly, and store references under /data/uploads.",
+    },
+    "video-generation": {
+        version: "skill-video-v1.0.0",
+        content:
+            "[Skill: video-generation] Embed approved generated videos from /media/<filename> using <video autoplay muted loop playsInline preload='metadata'> with prefers-reduced-motion fallback; never write or overwrite binary video files via fs_write_file; preserve existing /media/ bindings during unrelated edits.",
     },
 };
 

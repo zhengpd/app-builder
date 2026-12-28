@@ -97,6 +97,7 @@ export const messageTypes = [
     "chat",
     "plan_card",
     "design_card",
+    "video_card",
     "delivery_result",
     "error_notice",
     "instruction_followup",
@@ -238,3 +239,24 @@ export type ShareExpiryPreset = z.infer<typeof shareExpiryPresetSchema>;
 
 export const interruptionReasons = ["user_interrupt", "user_steer", "lease_expired"] as const;
 export const interruptionReasonSchema = z.enum(interruptionReasons);
+
+export const mediaJobStatuses = [
+    "queued",
+    "submitting",
+    "generating",
+    "downloading",
+    "ready",
+    "failed",
+    "cancelling",
+    "cancelled",
+] as const;
+export const mediaJobStatusSchema = z.enum(mediaJobStatuses);
+export type MediaJobStatus = z.infer<typeof mediaJobStatusSchema>;
+
+export const videoResolutions = ["720p", "1080p"] as const;
+export const videoResolutionSchema = z.enum(videoResolutions);
+export type VideoResolution = z.infer<typeof videoResolutionSchema>;
+
+export const videoAspectRatios = ["16:9", "9:16", "1:1"] as const;
+export const videoAspectRatioSchema = z.enum(videoAspectRatios);
+export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;

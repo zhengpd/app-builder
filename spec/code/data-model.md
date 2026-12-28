@@ -1,6 +1,6 @@
 # 领域数据与约束
 
-首版 PostgreSQL 全部 58 张物理表结构见[物理模型目录](schema/README.md)，[项目操作](operations.md)保留操作主表细则，[实体状态机](state-machines.md)定义合法转换。本文概述领域归属与数据完整性总原则。角色、技能、工具、模型策略和受控全栈模板随代码版本管理。
+首版 PostgreSQL 全部 59 张物理表结构见[物理模型目录](schema/README.md)，[项目操作](operations.md)保留操作主表细则，[实体状态机](state-machines.md)定义合法转换。本文概述领域归属与数据完整性总原则。角色、技能、工具、模型策略和受控全栈模板随代码版本管理。
 
 ## 命名与归属
 
@@ -34,7 +34,7 @@
 | artifacts / artifact_dependencies | 项目内逻辑键和修订号唯一，记录来源、输入依赖及内容或对象引用。计划审批绑定具体修订 |
 | project_memories / conversation_summaries | 项目记忆绑定交付版本和来源。会话摘要记录覆盖序号和对应版本 |
 | Agent 协议消息与上下文检查点 | 关联 Execution、Epoch、消息顺序、工具请求及结果、摘要覆盖范围、输入修订和恢复引用。高增长内容可使用受控对象引用 |
-| agent_context_epochs / model_requests | 上下文阶段和请求级成本。详见[模型规约](models.md) |
+| agent_context_epochs / model_requests / media_generation_jobs | 上下文阶段、请求级成本与独立异步视频生成任务（`media_generation_jobs` 记录外部 `provider_task_id`、发起参数快照、轮询状态与产出 `assets` 引用；`model_requests`、`usage_reservations` 与 `operation_usage_summaries` 通过可空 `media_job_id` 统一计量并保留清理后平台审计）。详见[模型规约](models.md) |
 
 ## 源码与验证记录
 

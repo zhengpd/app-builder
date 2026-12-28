@@ -183,7 +183,12 @@ export class OpenSandboxSdkProvider implements SandboxProvider {
         if (dirs.size > 0) {
             await sbx.files.createDirectories([...dirs].map((dir) => ({ path: dir })));
         }
-        await sbx.files.writeFiles(files.map((f) => ({ path: f.path, data: f.content })));
+        await sbx.files.writeFiles(
+            files.map((f) => ({
+                path: f.path,
+                data: Buffer.isBuffer(f.content) ? new Uint8Array(f.content) : f.content,
+            })),
+        );
     }
 
     async readFile(instanceId: string, filePath: string): Promise<string> {

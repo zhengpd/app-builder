@@ -27,6 +27,7 @@
 ### 受控应用上传与依赖白名单
 
 - **`/data/uploads`**：写入 `${APP_DATA_DIR}/uploads/<uuid>.<ext>`，按魔数校验 MIME 白名单（`image/png`、`image/jpeg`、`image/webp`、`image/gif`、`application/pdf`、`text/plain`、`text/csv`、`application/json`，显式禁止 `svg`/`html`/脚本/可执行文件），默认单文件上限 10 MB、单环境总量 200 MB，响应头强制 `X-Content-Type-Options: nosniff`。Git、导出与 Remix 排除 `/data`；版本交接不重复拷贝 `uploads/`。
+- **`public/media/`（已嵌入生成视频二进制物化）**：视频资产绝不以 UTF-8 写入或提交进 Bare Git（`public/media/*.mp4` / `*.webm` 排除出 Git）；平台按版本关联表 `project_version_assets(is_required_for_runtime = true)` 在构建验证沙箱、预览沙箱启动以及源码 ZIP 导出时，从平台 `ObjectStore` 二进制物化到 `/workspace/<app_path>`（如 `public/media/<filename>.mp4`），确保预览流畅播放且导出包可脱离平台独立运行。
 - **固定版本 npm 白名单**：基础镜像离线 pnpm store 预装基础包（`react`、`react-dom`、`react-router-dom`、`fastify`、`@fastify/static`、`@fastify/cookie`、`@fastify/multipart`、`drizzle-orm`、`better-sqlite3`、`zod`、`lucide-react`、`tailwindcss`、`clsx`、`tailwind-merge`）及固定版本扩展包（`recharts`、`date-fns`、`@tanstack/react-table`、`@dnd-kit/core`、`@dnd-kit/sortable`、`react-hook-form`、`@hookform/resolvers`、`zustand`、`marked`、`dompurify`）。安装强制 `--ignore-scripts` 并校验锁文件摘要。
 
 ## 2. SQLite 一致性副本与版本交接协议

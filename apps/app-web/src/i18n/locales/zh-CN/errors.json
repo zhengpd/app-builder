@@ -25,6 +25,10 @@
     "STREAM_INTERRUPTED": "模型输出连接中断，请重试。",
     "IMAGE_GENERATION_UNCONFIGURED": "尚未配置设计图生成服务，请先配置生图供应商与凭据后重试。",
     "IMAGE_GENERATION_FAILED": "设计图生成失败，请调整描述或稍后重试。",
+    "VIDEO_GENERATION_UNCONFIGURED": "当前环境未开启视频生成服务，可使用静态主视觉图或自行上传素材替代。",
+    "VIDEO_GENERATION_FAILED": "视频生成失败，请调整描述或稍后重试。",
+    "VIDEO_GENERATION_QUOTA_EXCEEDED": "已达到当前工作空间并发或单项目视频生成数量上限，请等待完成、取消进行中任务或复用已有视频。",
+    "VIDEO_RESULT_SAFETY_LIMIT_EXCEEDED": "生成的视频文件异常过大，已为保护服务器安全中止下载，请调整参数或稍后重试。",
     "BUILD_FAILED": "应用构建或验证失败，请查看诊断详情与质量报告后重试。",
     "MODEL_UNAVAILABLE": "模型服务暂不可用，请检查模型配置或稍后重试。"
 }

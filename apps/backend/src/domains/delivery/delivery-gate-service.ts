@@ -10,12 +10,17 @@ import type { DatabaseTransaction } from "../../infrastructure/db/tx.js";
 import {
     applicationEnvironments,
     agentExecutions,
+    agentRuns,
     agentTasks,
+    assets,
     deliveryCandidates,
+    messageAssets,
+    messages,
     operationInstructions,
     projectOperations,
     projectRemixGrants,
     projectShares,
+    projectVersionAssets,
     projectVersions,
     projects,
     verificationRuns,
@@ -206,7 +211,134 @@ async function persistCommittedVersion(
         .update(deliveryCandidates)
         .set({ status: "committed", committedVersionId: version!.id, updatedAt: now })
         .where(eq(deliveryCandidates.id, cand.id));
+    await bindRuntimeVersionAssetsTx(tx, {
+        project,
+        operationId: op.id,
+        newVersionId: version!.id,
+        sourceVersionId: input.restoredFromVersionId ?? project.currentVersionId,
+        isRestore: Boolean(input.restoredFromVersionId),
+    });
     return { version: version!, nextVersionNumber };
+}
+
+function sanitizeRuntimeAssetName(raw: string, fallbackId: string): string {
+    const base = raw.split(/[\\/]/).pop() ?? "";
+    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+    return cleaned || `asset-${fallbackId}.bin`;
+}
+
+async function carryForwardVersionAssetsTx(
+    tx: DatabaseTransaction,
+    projectId: bigint,
+    sourceVersionId: bigint | null,
+    newVersionId: bigint,
+): Promise<Set<bigint>> {
+    const seen = new Set<bigint>();
+    if (!sourceVersionId) return seen;
+    const prevLinks = await tx
+        .select()
+        .from(projectVersionAssets)
+        .where(
+            and(
+                eq(projectVersionAssets.projectId, projectId),
+                eq(projectVersionAssets.versionId, sourceVersionId),
+            ),
+        );
+    for (const link of prevLinks) {
+        seen.add(link.assetId);
+        await tx.insert(projectVersionAssets).values({
+            projectId,
+            versionId: newVersionId,
+            assetId: link.assetId,
+            usageKind: link.usageKind,
+            isRequiredForRuntime: link.isRequiredForRuntime,
+            appPath: link.appPath,
+        });
+    }
+    return seen;
+}
+
+async function collectOperationMessageIdsTx(
+    tx: DatabaseTransaction,
+    operationId: bigint,
+    inputMessageId: bigint | null,
+): Promise<bigint[]> {
+    const ids = new Set<bigint>();
+    if (inputMessageId !== null) ids.add(inputMessageId);
+    const instructions = await tx
+        .select({ messageId: operationInstructions.messageId })
+        .from(operationInstructions)
+        .where(eq(operationInstructions.operationId, operationId));
+    for (const row of instructions) {
+        ids.add(row.messageId);
+    }
+    return [...ids];
+}
+
+async function bindRuntimeVersionAssetsTx(
+    tx: DatabaseTransaction,
+    params: {
+        project: typeof projects.$inferSelect;
+        operationId: bigint;
+        newVersionId: bigint;
+        sourceVersionId: bigint | null;
+        isRestore: boolean;
+    },
+): Promise<void> {
+    const seen = await carryForwardVersionAssetsTx(
+        tx,
+        params.project.id,
+        params.sourceVersionId,
+        params.newVersionId,
+    );
+    if (params.isRestore) return;
+    const [run] = await tx
+        .select({
+            inputMessageId: agentRuns.inputMessageId,
+            conversationId: agentRuns.conversationId,
+        })
+        .from(agentRuns)
+        .where(eq(agentRuns.operationId, params.operationId))
+        .limit(1);
+    if (!run) return;
+    const opMessageIds = await collectOperationMessageIdsTx(
+        tx,
+        params.operationId,
+        run.inputMessageId,
+    );
+    if (opMessageIds.length === 0) return;
+    const attached = await tx
+        .select({
+            assetId: assets.id,
+            publicId: assets.publicId,
+            mimeType: assets.mimeType,
+            originalFilename: assets.originalFilename,
+        })
+        .from(messageAssets)
+        .innerJoin(messages, eq(messages.id, messageAssets.messageId))
+        .innerJoin(assets, eq(assets.id, messageAssets.assetId))
+        .where(
+            and(
+                inArray(messageAssets.messageId, opMessageIds),
+                eq(messages.conversationId, run.conversationId),
+                eq(messageAssets.usageKind, "web_asset"),
+                eq(assets.projectId, params.project.id),
+                eq(assets.status, "ready"),
+            ),
+        );
+    for (const item of attached) {
+        if (seen.has(item.assetId) || !item.mimeType.startsWith("video/")) continue;
+        seen.add(item.assetId);
+        const safeName = sanitizeRuntimeAssetName(item.originalFilename, item.publicId);
+        await tx.insert(projectVersionAssets).values({
+            projectId: params.project.id,
+            versionId: params.newVersionId,
+            assetId: item.assetId,
+            usageKind: "web_asset",
+            isRequiredForRuntime: true,
+            appPath: `public/media/${safeName}`,
+        });
+    }
 }
 
 async function finalizeCommitSideEffects(

@@ -23,7 +23,7 @@
 | 422 | `MODEL_CAPABILITY_MISSING_VISION` / `BUDGET_EXCEEDED` | 含图片输入但端点不支持视觉能力；或 Run 模型成本、有效执行时间、内部异常请求保护达到上限（预算 `AppError` 统一 `422`） |
 | 429 | `RATE_LIMIT_EXCEEDED` | 提交或访问频率超限 |
 | 507 | `INSUFFICIENT_DISK_SPACE` | 磁盘容量不足 |
-| *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` / `IMAGE_GENERATION_UNCONFIGURED` / `IMAGE_GENERATION_FAILED` | 落库于 `project_operations.error_code`、`agent_executions.error_code` 与 `agent_tasks.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
+| *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` / `IMAGE_GENERATION_UNCONFIGURED` / `IMAGE_GENERATION_FAILED` / `VIDEO_GENERATION_UNCONFIGURED` / `VIDEO_GENERATION_FAILED` / `VIDEO_GENERATION_QUOTA_EXCEEDED` / `VIDEO_RESULT_SAFETY_LIMIT_EXCEEDED` | 落库于 `project_operations.error_code`、`agent_executions.error_code`、`agent_tasks.error_code` 与 `media_generation_jobs.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
 
 ## 2. `/api/v1` 端点契约（61 个业务端点 + 2 个健康探针）
 
@@ -44,7 +44,7 @@
 | Method & Path | 幂等 | 核心契约 |
 |---|---|---|
 | `POST /api/v1/assets` | 可选 | Multipart 上传参考图/素材/问题图，首提交前 `projectId` 可空 |
-| `GET /api/v1/assets/:assetId/content` | - | 所有者鉴权读取，附 `X-Content-Type-Options: nosniff` |
+| `GET /api/v1/assets/:assetId/content` | - | 所有者鉴权读取，支持 HTTP `Range`（`206 Partial Content`、`Accept-Ranges: bytes`）流式输出以兼容 `<video>` 拖动播放，附 `X-Content-Type-Options: nosniff` |
 | `POST /api/v1/projects/submit` | 必带 | 首次发送：`{ prompt, mode, assets[], locale? }` 原子创建项目、仓库、会话、首条消息、绑定资产、Operation/Run、初始 Task、事件与 Outbox |
 | `GET /api/v1/projects` | - | `?view=home/archived/trashed&q=&cursor=&limit=` 支持按标题关键词筛选，返回摘要、缩略图、当前版本、活跃操作与分享标记 |
 | `GET /api/v1/projects/:projectId` | - | 返回工作台初始快照（含 `appAdmin: { authEnabled, hasAdmin }` 与 `eventCursor`） |
@@ -63,6 +63,9 @@
 | `GET /api/v1/projects/:projectId/conversations/:conversationId/messages` | - | 按 `sequence` 游标分页读取用户可见消息与附件，显式回传 `clientMessageId?` 供前端断网重发精准去重 |
 | `POST /api/v1/projects/:projectId/conversations/:conversationId/messages` | 必带 | `{ content, mode, clientMessageId, assets[], baseVersionId?, expectedCurrentVersionId?, approvedPlanArtifactId?, approvedDesignArtifactId?, parentDesignArtifactId?, visualEditRef? }`（`approvedDesignArtifactId` 与 `parentDesignArtifactId` 互斥，前者限 Build 且须匹配当前版本）；旧版、旧计划或旧设计稿指针漂移返回 `409 BASE_VERSION_STALE`；支持产出 `design_card` 助手消息 |
 | `GET /api/v1/projects/:projectId/plans` | - | 查询 `plan` Artifact 修订列表 |
+| `POST /api/v1/projects/:projectId/conversations/:conversationId/video-jobs` | 必带 | 发起异步视频生成任务（发起层校验 `mp4`、`720p`/`1080p`、`4–10s`、默认无声、并发/项目配额与首帧隐私闸门），同事务创建生成中 `video_card` 与 Outbox，返回 `202` 且不占 Build 写锁 |
+| `GET /api/v1/projects/:projectId/video-jobs/:jobId` | - | 查询单个异步视频任务最新状态与结果资产引用（断线重连兜底） |
+| `POST /api/v1/projects/:projectId/video-jobs/:jobId/cancel` | - | 取消进行中的视频任务并尽力通知上游 `DELETE` 终止，立即解除前端等待感 |
 
 ### 操作控制、产物与步骤明细、转向指令与 HITL（11 个）
 
@@ -139,4 +142,5 @@
 | `interaction.requested` / `resolved` / `expired` / `superseded` | `operationId`、`interactionId`、`kind`、`blockingScope`、`status`；`interaction.requested` 必含 `promptPayload`（可含 `expiresAt`） | 是 |
 | `artifact.created` / `build.status_changed` / `verification.status_changed` | `operationId`、`artifactId?`、`candidateId?`、`buildId?`、`verificationRunId?`、`status`、`verdict?`、`summary?` | 是 |
 | `version.committed` / `preview.status_changed` / `share.updated` | `versionId?`、`versionNumber?`、`previewId?`、`runtimeGeneration?`、`active?`（严禁含分享令牌原文） | 是 |
+| `media_job.updated` | `jobId`、`conversationId`、`messageId`、`status`、`revision`、`assetId?`、`posterAssetId?`、`sizeBytes?`、`softSizeWarning?`、`errorCode?`、`updatedAt` | 经 Outbox 广播 |
 | `stream.heartbeat` / `stream.snapshot_required` | `serverTime` / `reason` | 否 |

@@ -222,12 +222,79 @@ export function reduceSseEvent(state: ChatStreamState, event: SseEvent): ChatStr
     return event.eventCursor ? { ...next, lastEventCursor: event.eventCursor } : next;
 }
 
+const MEDIA_STATUS_RANK: Readonly<Record<string, number>> = {
+    queued: 1,
+    submitting: 2,
+    generating: 3,
+    downloading: 4,
+    cancelling: 5,
+    ready: 6,
+    failed: 6,
+    cancelled: 6,
+};
+
+export function isMediaStatusProgression(currentStatus: unknown, incomingStatus: unknown): boolean {
+    if (typeof incomingStatus !== "string") return false;
+    if (typeof currentStatus !== "string") return true;
+    const cur = MEDIA_STATUS_RANK[currentStatus] ?? 0;
+    const next = MEDIA_STATUS_RANK[incomingStatus] ?? 0;
+    if (cur >= 6 && next < 6) return false;
+    return next >= cur;
+}
+
+function reduceMediaJobEvent(
+    state: ChatStreamState,
+    event: Extract<SseEvent, { type: "media_job.updated" }>,
+): ChatStreamState {
+    if (state.conversationId && event.conversationId !== state.conversationId) {
+        return state;
+    }
+    const patch: Record<string, unknown> = {
+        videoJobId: event.jobId,
+        status: event.status,
+        revision: event.revision,
+        assetId: event.assetId ?? null,
+        posterAssetId: event.posterAssetId ?? null,
+        sizeBytes: event.sizeBytes ?? null,
+        softSizeWarning: event.softSizeWarning ?? false,
+        errorCode: event.errorCode ?? null,
+        errorMessage: event.errorMessage ?? null,
+    };
+    const existing = state.messages.find((m) => m.id === event.messageId);
+    if (existing) {
+        if (!isMediaStatusProgression(existing.metadata?.status, event.status)) {
+            return state;
+        }
+        return {
+            ...state,
+            messages: state.messages.map((m) =>
+                m.id === event.messageId ? { ...m, metadata: { ...m.metadata, ...patch } } : m,
+            ),
+        };
+    }
+    const synthetic: ChatMessage = {
+        id: event.messageId,
+        conversationId: event.conversationId,
+        sequence: Number.MAX_SAFE_INTEGER,
+        role: "assistant",
+        type: "video_card",
+        status: "completed",
+        content: "",
+        clientMessageId: null,
+        metadata: patch,
+        streaming: false,
+    };
+    return { ...state, messages: [...state.messages, synthetic] };
+}
+
 function applyEvent(state: ChatStreamState, event: SseEvent): ChatStreamState {
     switch (event.type) {
         case "message.created":
         case "message.delta":
         case "message.completed":
             return reduceMessageEvent(state, event);
+        case "media_job.updated":
+            return reduceMediaJobEvent(state, event);
         case "operation.status_changed":
         case "operation.phase_changed":
         case "execution.interrupted":

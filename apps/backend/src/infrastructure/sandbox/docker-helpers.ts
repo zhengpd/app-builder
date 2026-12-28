@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { SandboxFileEntry } from "./sandbox-provider.js";
@@ -18,25 +18,52 @@ export function parseUidGid(userSpec: string): { uid: string; gid: string } {
     return { uid, gid };
 }
 
+function writeSingleDockerFile(
+    dockerBin: string,
+    instanceId: string,
+    file: SandboxFileEntry,
+): Promise<void> {
+    const dir = path.posix.dirname(file.path);
+    const payload = Buffer.isBuffer(file.content)
+        ? file.content
+        : Buffer.from(file.content, "utf8");
+    return new Promise((resolve, reject) => {
+        const child = spawn(
+            dockerBin,
+            [
+                "exec",
+                "-i",
+                instanceId,
+                "sh",
+                "-c",
+                'mkdir -p "$1" && cat > "$2"',
+                "--",
+                dir,
+                file.path,
+            ],
+            { stdio: ["pipe", "ignore", "pipe"] },
+        );
+        let stderr = "";
+        child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`docker exec write failed (${code}): ${stderr.trim()}`));
+        });
+        child.stdin.on("error", () => {});
+        child.stdin.end(payload);
+    });
+}
+
 export async function dockerWriteFiles(
     dockerBin: string,
     instanceId: string,
     files: readonly SandboxFileEntry[],
 ): Promise<void> {
     for (const file of files) {
-        const dir = path.posix.dirname(file.path);
-        const encoded = Buffer.from(file.content, "utf8").toString("base64");
-        await execFileAsync(dockerBin, [
-            "exec",
-            instanceId,
-            "sh",
-            "-c",
-            `mkdir -p "$1" && printf '%s' "$2" | base64 -d > "$3"`,
-            "--",
-            dir,
-            encoded,
-            file.path,
-        ]);
+        await writeSingleDockerFile(dockerBin, instanceId, file);
     }
 }
 
