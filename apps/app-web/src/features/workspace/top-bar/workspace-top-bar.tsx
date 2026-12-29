@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, Download, Globe, MoreHorizontal, Share2, Shield } from "lucide-react";
+import { ArrowLeft, BookOpen, Download, Globe, MoreHorizontal, Share2, Shield } from "lucide-react";
 import {
     versionSummaryDtoSchema,
     type projectWorkspaceSnapshotSchema,
@@ -18,11 +18,12 @@ import { queryKeys } from "../../../lib/query-keys.js";
 import { randomUuid } from "../../../lib/uuid.js";
 import { useSession } from "../../session/session-context.js";
 import { AdminDialog } from "../modals/admin-dialog.js";
+import { ProjectConventionsDrawer } from "../modals/project-conventions-drawer.js";
 import { ShareDialog } from "../modals/share-dialog.js";
 
 type ProjectSnapshot = ReturnType<typeof projectWorkspaceSnapshotSchema.parse>;
 type ProjectAction = "rename" | "archive" | "delete" | "remix";
-type ProjectDialog = ProjectAction | "share" | "admin";
+type ProjectDialog = ProjectAction | "share" | "admin" | "conventions";
 
 interface ProjectContext {
     snapshot: ProjectSnapshot;
@@ -266,6 +267,21 @@ function LocaleToggleButton() {
     );
 }
 
+function ConventionsButton({ onOpen }: { onOpen: (dialog: ProjectDialog) => void }) {
+    const { t } = useI18n();
+    return (
+        <Button
+            variant="secondary"
+            size="sm"
+            data-testid="open-conventions-drawer"
+            onClick={() => onOpen("conventions")}
+        >
+            <BookOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>{t.workspace.conventionsButton}</span>
+        </Button>
+    );
+}
+
 function ToolbarActions(props: {
     context: ProjectContext;
     onOpen: (dialog: ProjectDialog) => void;
@@ -286,6 +302,7 @@ function ToolbarActions(props: {
                     <span>{adminLabel}</span>
                 </Button>
             ) : null}
+            <ConventionsButton onOpen={onOpen} />
             <Button variant="secondary" size="sm" onClick={() => onOpen("share")}>
                 <Share2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                 <span>{t.common.share}</span>
@@ -340,6 +357,11 @@ function ToolbarDialog({
                 reset={snapshot.appAdmin.hasAdmin}
                 onClose={close}
             />
+        );
+    }
+    if (dialog === "conventions") {
+        return (
+            <ProjectConventionsDrawer key={snapshot.id} projectId={snapshot.id} onClose={close} />
         );
     }
     return dialog ? (

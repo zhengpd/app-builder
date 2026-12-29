@@ -107,6 +107,13 @@ const backendEnvSchema = z.object({
     AB_DEFAULT_RUN_MAX_COST_USD: z.coerce.number().finite().positive().default(2.0),
     AB_DEFAULT_RUN_MAX_DURATION_SECONDS: z.coerce.number().int().min(1).max(86_400).default(3600),
     AB_MAX_REPAIR_ROUNDS: z.coerce.number().int().min(1).max(10).default(3),
+    AB_BACKGROUND_LLM_PROJECT_MAX_CALLS_24H: z.coerce.number().int().min(0).max(500).default(20),
+    AB_BACKGROUND_LLM_WORKSPACE_MAX_COST_24H_USD: z.coerce
+        .number()
+        .finite()
+        .nonnegative()
+        .default(0.5),
+    AB_BACKGROUND_LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(4096).default(1200),
     AB_PLAN_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(8),
     AB_BUILD_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(30),
     AB_REPAIR_MAX_MODEL_TURNS: z.coerce.number().int().min(1).max(100).default(8),

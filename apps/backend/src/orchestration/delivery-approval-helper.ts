@@ -2,6 +2,9 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ExecutionLeaseLost } from "./execution-fence.js";
 import { nanoid } from "nanoid";
 import { evaluateMergeApprovalGate } from "../domains/delivery/delivery-gate-service.js";
+import { materializeCommittedOperationInteractionMemories } from "../domains/memory/interaction-memory-hook.js";
+import { syncStructuredRequirements } from "../domains/memory/requirement-sync-service.js";
+import { redactSensitiveToolText } from "./tool-persistence.js";
 import { appendOperationEvent } from "../domains/operations/operation-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import {
@@ -562,6 +565,19 @@ function buildPostCommitBackgroundJobs(
                 versionNumber: committed.versionNumber,
             },
         },
+        {
+            eventId: nanoid(24),
+            aggregateType: "project_operation",
+            aggregateId: ctx.operation.id,
+            topic: "queue:background",
+            eventType: "memory.extract",
+            payload: {
+                projectPublicId: ctx.project.publicId,
+                operationPublicId: ctx.operation.publicId,
+                triggerKind: "build_delivery",
+                versionPublicId: committed.versionId,
+            },
+        },
     ];
 }
 
@@ -576,21 +592,66 @@ export async function recordPostCommitArtifacts(
         .from(projectVersions)
         .where(eq(projectVersions.publicId, committed.versionId))
         .limit(1);
+    const [approvedPlan] = ctx.run.approvedPlanArtifactId
+        ? await db
+              .select({
+                  id: artifacts.id,
+                  sourceOperationId: artifacts.sourceOperationId,
+                  contentJson: artifacts.contentJson,
+              })
+              .from(artifacts)
+              .where(eq(artifacts.id, ctx.run.approvedPlanArtifactId))
+              .limit(1)
+        : [];
+    const planContent = (approvedPlan?.contentJson ?? {}) as {
+        summary?: unknown;
+        acceptanceCriteria?: unknown;
+    };
+    const planCriteria = Array.isArray(planContent.acceptanceCriteria)
+        ? planContent.acceptanceCriteria.map((item) => String(item)).filter(Boolean)
+        : [];
+    const redactedSummary = redactSensitiveToolText(summary).slice(0, 2000);
     await db.transaction(async (tx) => {
+        await syncStructuredRequirements(tx, {
+            projectId: ctx.project.id,
+            baseVersionId: ver?.id ?? ctx.operation.baseVersionId,
+            introducedInOperationId: ctx.operation.id,
+            sourceType: "build_delivery",
+            sourceRefId: approvedPlan?.id ?? ctx.operation.id,
+            summary:
+                typeof planContent.summary === "string" && planContent.summary.trim()
+                    ? planContent.summary
+                    : redactedSummary,
+            acceptanceCriteria: planCriteria,
+        });
         if (ver) {
-            await tx.insert(projectMemories).values({
-                publicId: nanoid(21),
+            const sourceOpIds = [
+                ctx.operation.id,
+                ...(approvedPlan?.sourceOperationId ? [approvedPlan.sourceOperationId] : []),
+            ];
+            await materializeCommittedOperationInteractionMemories(tx, {
                 projectId: ctx.project.id,
-                versionId: ver.id,
-                category: "delivery_summary",
-                sourceType: "operation",
-                sourceRef: {
-                    operationPublicId: ctx.operation.publicId,
-                    versionId: committed.versionId,
-                    versionNumber: committed.versionNumber,
-                },
-                content: summary.slice(0, 2000),
+                committedVersionId: ver.id,
+                operationIds: sourceOpIds,
+                operationPublicId: ctx.operation.publicId,
             });
+            await tx
+                .insert(projectMemories)
+                .values({
+                    publicId: nanoid(21),
+                    projectId: ctx.project.id,
+                    versionId: ver.id,
+                    category: "delivery_summary",
+                    sourceType: "operation",
+                    sourceRef: {
+                        operationPublicId: ctx.operation.publicId,
+                        versionId: committed.versionId,
+                        versionNumber: committed.versionNumber,
+                    },
+                    content: redactedSummary,
+                    dedupeKey: `delivery:${ctx.operation.publicId}`,
+                })
+                .onConflictDoNothing();
         }
         await tx
             .insert(outboxEvents)

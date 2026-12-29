@@ -1,4 +1,4 @@
-import type { AgentRole, SubmitMode } from "@app-builder/contracts";
+import { memoryCategories, type AgentRole, type SubmitMode } from "@app-builder/contracts";
 import type { ModelToolSchema } from "../agents/model-gateway.js";
 import { DEFAULT_TOOL_REGISTRY, resolveEffectiveTools } from "../agents/runtime-engine.js";
 
@@ -109,6 +109,32 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
             additionalProperties: false,
         },
     },
+    memory_query: {
+        name: "memory_query",
+        description:
+            "Search lineage-filtered project memories omitted from the initial baseline budget.",
+        parameters: {
+            type: "object",
+            properties: {
+                query: {
+                    type: "string",
+                    description: "Optional keyword substring to match against project memories.",
+                },
+                category: {
+                    type: "string",
+                    enum: [...memoryCategories],
+                    description: "Optional memory category filter.",
+                },
+                limit: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 8,
+                    description: "Maximum number of matching memories to return (default 8).",
+                },
+            },
+            additionalProperties: false,
+        },
+    },
     request_clarification: {
         name: "request_clarification",
         description:
@@ -168,11 +194,18 @@ const TOOL_SCHEMAS: Readonly<Record<string, ModelToolSchema>> = {
     },
 };
 
-export function buildToolSchemas(mode: SubmitMode, role: AgentRole): ModelToolSchema[] {
+export function buildToolSchemas(
+    mode: SubmitMode,
+    role: AgentRole,
+    options?: { readonly includeMemoryQuery?: boolean },
+): ModelToolSchema[] {
     const effective = resolveEffectiveTools(DEFAULT_TOOL_REGISTRY, { mode, role });
     const schemas: ModelToolSchema[] = [];
     const seen = new Set<string>();
     for (const def of effective) {
+        if (def.name === "memory_query" && !options?.includeMemoryQuery) {
+            continue;
+        }
         const schema = TOOL_SCHEMAS[def.name];
         if (schema && !seen.has(schema.name)) {
             schemas.push(schema);

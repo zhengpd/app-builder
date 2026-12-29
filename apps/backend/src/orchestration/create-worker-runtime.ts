@@ -22,6 +22,11 @@ import type {
 } from "./background-jobs.js";
 import { recoverDueVideoJobs, type VideoJobPayload } from "./video-job-runner.js";
 import { VIDEO_JOB_EVENT_TYPE } from "../domains/media/video-job-service.js";
+import {
+    MEMORY_EXTRACT_EVENT_TYPE,
+    type MemoryExtractionJobPayload,
+} from "./memory-extraction-job.js";
+import { recoverExpiredBackgroundModelRequests } from "./background-model-ledger.js";
 
 const OUTBOX_POLL_MS = 400;
 const OUTBOX_BATCH_SIZE = 50;
@@ -45,6 +50,7 @@ export interface WorkerRuntimeOptions {
     onUpdateConversationSummary?: (payload: ConversationSummaryJobPayload) => Promise<void>;
     onCaptureThumbnail?: (payload: ThumbnailCaptureJobPayload) => Promise<void>;
     onProcessVideoJob?: (payload: VideoJobPayload) => Promise<void>;
+    onExtractMemory?: (payload: MemoryExtractionJobPayload) => Promise<void>;
 }
 
 export interface WorkerRuntimeHandle {
@@ -274,7 +280,36 @@ function extractVideoJobPayload(job: Job): VideoJobPayload | null {
     return { projectPublicId: data.projectPublicId, jobPublicId: data.jobPublicId };
 }
 
+function extractMemoryJobPayload(job: Job): MemoryExtractionJobPayload | null {
+    const data = job.data as Partial<MemoryExtractionJobPayload> | undefined;
+    if (
+        typeof data?.projectPublicId !== "string" ||
+        typeof data?.operationPublicId !== "string" ||
+        (data.triggerKind !== "plan_approval" && data.triggerKind !== "build_delivery")
+    ) {
+        return null;
+    }
+    return {
+        projectPublicId: data.projectPublicId,
+        operationPublicId: data.operationPublicId,
+        triggerKind: data.triggerKind,
+        versionPublicId:
+            typeof data.versionPublicId === "string" ? data.versionPublicId : undefined,
+        planArtifactPublicId:
+            typeof data.planArtifactPublicId === "string" ? data.planArtifactPublicId : undefined,
+    };
+}
+
 async function dispatchBackgroundJob(options: WorkerRuntimeOptions, job: Job): Promise<void> {
+    if (job.name === MEMORY_EXTRACT_EVENT_TYPE && options.onExtractMemory) {
+        const payload = extractMemoryJobPayload(job);
+        if (!payload) {
+            options.logger.warn({ jobId: job.id }, "Skipping malformed memory extraction job");
+            return;
+        }
+        await options.onExtractMemory(payload);
+        return;
+    }
     if (job.name === VIDEO_JOB_EVENT_TYPE && options.onProcessVideoJob) {
         const payload = extractVideoJobPayload(job);
         if (!payload) {
@@ -370,8 +405,14 @@ export async function startWorkerRuntime(
     );
     timers.push(outboxLoop.timer);
 
-    const recoveryLoop = createGuardedInterval("recovery-scan", RECOVERY_SCAN_MS, logger, () =>
-        scanAndRecoverOperations(db, agentQueue, backgroundQueue, logger),
+    const recoveryLoop = createGuardedInterval(
+        "recovery-scan",
+        RECOVERY_SCAN_MS,
+        logger,
+        async () => {
+            await scanAndRecoverOperations(db, agentQueue, backgroundQueue, logger);
+            await recoverExpiredBackgroundModelRequests(db);
+        },
     );
     timers.push(recoveryLoop.timer);
 

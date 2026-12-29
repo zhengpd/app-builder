@@ -4,6 +4,9 @@ import {
     assetUsageKindSchema,
     candidateStatusSchema,
     impactLevelSchema,
+    memoryCategorySchema,
+    memorySourceTypeSchema,
+    memoryStatusSchema,
     previewKindSchema,
     previewStatusSchema,
     verificationExecutionStatusSchema,
@@ -76,6 +79,27 @@ export const acceptanceCriterionDtoSchema = z.object({
 export const projectRequirementsResponseSchema = z.object({
     requirements: z.array(requirementDtoSchema),
     acceptanceCriteria: z.array(acceptanceCriterionDtoSchema),
+});
+
+export const projectMemoryDtoSchema = z.object({
+    id: z.string().min(1),
+    category: memoryCategorySchema,
+    sourceType: memorySourceTypeSchema,
+    content: z.string(),
+    status: memoryStatusSchema,
+    versionId: z.string().nullable(),
+    versionNumber: z.number().int().positive().nullable(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+});
+
+export const projectMemoriesResponseSchema = z.object({
+    memories: z.array(projectMemoryDtoSchema),
+    currentVersionId: z.string().nullable(),
+});
+
+export const patchProjectMemoryRequestSchema = z.object({
+    status: z.literal("superseded"),
 });
 
 export const artifactSummaryDtoSchema = z.object({
@@ -240,6 +264,9 @@ export const operationStepsRequestQuerySchema = z.object({
 export type ConversationDto = z.infer<typeof conversationDtoSchema>;
 export type MessageWithAssetsDto = z.infer<typeof messageWithAssetsDtoSchema>;
 export type ProjectRequirementsResponse = z.infer<typeof projectRequirementsResponseSchema>;
+export type ProjectMemoryDto = z.infer<typeof projectMemoryDtoSchema>;
+export type ProjectMemoriesResponse = z.infer<typeof projectMemoriesResponseSchema>;
+export type PatchProjectMemoryRequest = z.infer<typeof patchProjectMemoryRequestSchema>;
 export type OperationDetailResponse = z.infer<typeof operationDetailResponseSchema>;
 export type VersionSummaryDto = z.infer<typeof versionSummaryDtoSchema>;
 export type GitTreeResponse = z.infer<typeof gitTreeResponseSchema>;

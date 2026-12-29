@@ -15,8 +15,8 @@
 
 | 层次 | 来源与选取规则 | 预算与边界 |
 |---|---|---|
-| 1. 版本谱系过滤知识 | 仅读取 `version_id` 属于当前 `base_version_id` 谱系的 `project_memories`、生效需求与验收条件 | 执行 Restore 或从历史版本继续时，**严格排除** `version_number > base_version` 的后续假设 |
-| 2. 历史会话摘要 | 读取本会话最新一条 `conversation_summaries`（绑定 `covered_through_message_seq` 与 `bound_version_id`） | 每新增 ≥ 12 条可见消息或跨版本交付后，由 `background` 队列异步滚动更新；摘要滞后时以最新需求与源码为准 |
+| 1. 版本谱系过滤知识 | 读取 `version_id IS NULL`（Pre-V1 项目根记忆）或 `version_id` 属于当前 `base_version_id` 谱系的 `project_memories`、生效需求与验收条件；若某谱系内记忆被覆盖，仅当覆盖者也在当前谱系内或为用户主动停用（`disabledByUser = true`）时排除 | 执行 Restore 或从历史版本继续时，**严格排除** `version_number > base_version` 的后续假设，且未在当前谱系被覆盖的早期记忆自动重新生效；`model_inferred` 严禁自动覆盖 `user_explicit`；段 2 注入受优先级与 Token 预算上限裁剪，溢出时于 Epoch 1 开放只读 `memory_query` 工具 |
+| 2. 历史会话摘要 | 读取本会话最新一条 `conversation_summaries`（绑定 `covered_through_message_seq` 与 `bound_version_id`） | 每新增 ≥ 12 条可见消息或跨版本交付后，由 `background` 队列优先通过 `summarization` Profile 异步生成结构化增量语义摘要（含目标、已确认决策、被否决方向、未决事项），超限或异常自动降级为确定性摘要；被拒绝的 Steer 与范围变更不进入摘要与记忆；摘要滞后时以最新需求与源码为准 |
 | 3. 近期完整对话滑窗 | 读取 `sequence > covered_through_message_seq` 的最近完整可见消息（默认上限最近 10 条且 ≤ 有效窗口 20%，**最近 2 轮原话与已批准决定不压缩**） | 保留用户原话、批准的计划修订号与关键澄清回答 |
 | 4. 附件与多模态衰减 | 本轮消息按 `usage_kind` 注入：`style_reference`（仅参考风格不发布）、`web_asset`（标明可用路径与再分发状态）、`issue_screenshot`（须通过 `screenshot_confirmation` 隐私闸门） | 超过 3 轮前的历史图片在后续轮次降级为文字描述引用，避免重复消耗视觉 token；用户再次显式引用时重新加载原图 |
 | 5. Visual Edit 引用 | 注入 `messages.metadata.visualEditRef`（`versionId`、`route`、`sourceFile:line:col`、`selector`、`textPreview`） | 若 `visualEditRef.versionId` 与当前 `base_version_id` 不一致，**禁止盲改旧行号**，标记失效并提示重新定位 |

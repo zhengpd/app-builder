@@ -13,6 +13,7 @@ import {
     processConversationSummaryJob,
     processThumbnailCaptureJob,
 } from "../orchestration/background-jobs.js";
+import { processMemoryExtractionJob } from "../orchestration/memory-extraction-job.js";
 import {
     createWorkerHealthServer,
     startWorkerRuntime,
@@ -94,11 +95,14 @@ const runtime = await startWorkerRuntime({
     onExecuteRestore: (payload) =>
         executeRestoreOperation({ env, db: dbClient.db, logger, sandboxProvider }, payload),
     onUpdateConversationSummary: (payload) =>
-        processConversationSummaryJob({ db: dbClient.db, logger }, payload),
+        processConversationSummaryJob({ env, db: dbClient.db, logger }, payload),
     onCaptureThumbnail: (payload) =>
         processThumbnailCaptureJob({ env, db: dbClient.db, objectStore, logger }, payload),
     onProcessVideoJob: (payload) =>
         processVideoGenerationJob({ env, db: dbClient.db, objectStore, logger }, payload),
+    onExtractMemory: async (payload) => {
+        await processMemoryExtractionJob({ env, db: dbClient.db, logger }, payload);
+    },
 });
 
 const app = createWorkerHealthServer({

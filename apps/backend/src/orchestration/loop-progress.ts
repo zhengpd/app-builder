@@ -100,6 +100,8 @@ export function describeToolAction(call: AssembledToolCall, userPrompt: string):
             return zh ? "整理实施方案" : "Finalizing implementation plan";
         case "request_clarification":
             return zh ? "整理待确认问题" : "Preparing clarification";
+        case "memory_query":
+            return zh ? "检索项目约定" : "Searching project conventions";
         default:
             return zh ? `执行 ${call.name}` : `Executing ${call.name}`;
     }

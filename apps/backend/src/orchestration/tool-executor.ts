@@ -1,6 +1,7 @@
 import path from "node:path";
 import { and, eq } from "drizzle-orm";
-import type { AgentRole, SubmitMode } from "@app-builder/contracts";
+import { memoryCategorySchema, type AgentRole, type SubmitMode } from "@app-builder/contracts";
+import { queryProjectMemories } from "../domains/memory/memory-service.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import { agentToolCalls } from "../infrastructure/db/schema/index.js";
 import type { SandboxProvider } from "../infrastructure/sandbox/sandbox-provider.js";
@@ -53,6 +54,7 @@ export interface ToolExecutionContext {
     readonly db?: AppDatabase;
     readonly objectStore?: ObjectStore;
     readonly projectId?: bigint;
+    readonly baseVersionId?: bigint | null;
     readonly operationId?: bigint;
     readonly runId?: bigint;
     readonly taskId?: bigint;
@@ -514,6 +516,32 @@ async function dispatchToolCall(
             return handleSandboxExec(ctx, args);
         case "tool_result_read":
             return handleToolResultRead(ctx, args);
+        case "memory_query": {
+            if (!ctx.db || ctx.projectId === undefined) {
+                return { ok: false, output: "Project memory context is unavailable." };
+            }
+            const parsedCategory =
+                args.category !== undefined ? memoryCategorySchema.safeParse(args.category) : null;
+            if (parsedCategory && !parsedCategory.success) {
+                return { ok: false, output: `Invalid memory category: ${String(args.category)}` };
+            }
+            const results = await queryProjectMemories(ctx.db, {
+                projectId: ctx.projectId,
+                baseVersionId: ctx.baseVersionId ?? null,
+                query: typeof args.query === "string" ? args.query : undefined,
+                category: parsedCategory?.success ? parsedCategory.data : undefined,
+                limit: typeof args.limit === "number" ? args.limit : undefined,
+            });
+            if (results.length === 0) {
+                return { ok: true, output: "No matching lineage project memories found." };
+            }
+            return {
+                ok: true,
+                output: results
+                    .map((item) => `[${item.category}/${item.sourceType}] ${item.content}`)
+                    .join("\n"),
+            };
+        }
         case "request_clarification":
             return handleRequestClarification(ctx, args);
         case "finish_plan":

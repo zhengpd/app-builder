@@ -84,6 +84,7 @@ export function recognizeLiteralIntent(input: IntentInput): IntentCandidate | un
                 kind === "plan" ||
                 kind === "requirement" ||
                 kind === "acceptance" ||
+                kind === "memory_explicit" ||
                 kind === "steer" ||
                 kind === "clarification",
         )

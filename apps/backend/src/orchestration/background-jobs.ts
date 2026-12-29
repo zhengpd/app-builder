@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { Logger } from "pino";
+import type { ModelGateway } from "../agents/model-gateway.js";
 import type { BackendEnv } from "../config/env.js";
 import type { AppDatabase } from "../infrastructure/db/client.js";
 import type { DatabaseExecutor } from "../infrastructure/db/tx.js";
@@ -15,12 +16,13 @@ import {
     projects,
 } from "../infrastructure/db/schema/index.js";
 import type { ObjectStore } from "../infrastructure/storage/local-object-store.js";
-
 import {
     beforeUnresolvedInput,
     isEffectiveMessage,
     isEffectiveSummary,
 } from "./effective-input.js";
+import { hasSummaryModelConfigured, tryBuildSemanticSummary } from "./semantic-summary-helper.js";
+import { redactSensitiveToolText } from "./tool-persistence.js";
 
 export interface ConversationSummaryJobPayload {
     readonly projectPublicId: string;
@@ -42,10 +44,7 @@ interface SummaryMessageRow {
 
 function truncateSnippet(text: string, maxLen = 140): string {
     const collapsed = text.replace(/\s+/g, " ").trim();
-    if (collapsed.length <= maxLen) {
-        return collapsed;
-    }
-    return `${collapsed.slice(0, maxLen - 1)}…`;
+    return collapsed.length <= maxLen ? collapsed : `${collapsed.slice(0, maxLen - 1)}…`;
 }
 
 function escapeXml(value: string): string {
@@ -66,8 +65,16 @@ function mergeSnippets(
     const prior = Array.isArray(previous)
         ? previous.filter((item): item is string => typeof item === "string")
         : [];
-    const next = rows.filter((row) => row.role === role).map((row) => truncateSnippet(row.content));
+    const next = rows
+        .filter((row) => row.role === role)
+        .map((row) => truncateSnippet(redactSensitiveToolText(row.content)));
     return [...new Set([...prior, ...next])].slice(-limit);
+}
+
+function readStringList(value: unknown): string[] {
+    return Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === "string")
+        : [];
 }
 
 function buildDeterministicSummary(
@@ -75,34 +82,37 @@ function buildDeterministicSummary(
     previous: unknown,
     versionId?: string,
 ): { summaryText: string; structuredFacts: Record<string, unknown> } {
-    const prior = previous as { userGoals?: unknown; assistantUpdates?: unknown } | null;
+    const prior = previous as {
+        userGoals?: unknown;
+        assistantUpdates?: unknown;
+        confirmedDecisions?: unknown;
+        rejectedDirections?: unknown;
+        openQuestions?: unknown;
+    } | null;
     const userGoals = mergeSnippets(prior?.userGoals, rows, "user", 18);
     const assistantUpdates = mergeSnippets(prior?.assistantUpdates, rows, "assistant", 8);
     const latestAssistant = [...rows].reverse().find((row) => row.role === "assistant");
     const latestDeliveryStatus = latestAssistant
-        ? `${latestAssistant.status}: ${truncateSnippet(latestAssistant.content, 100)}`
+        ? `${latestAssistant.status}: ${truncateSnippet(redactSensitiveToolText(latestAssistant.content), 100)}`
         : "in_progress";
-
     const parts: string[] = [];
-    if (userGoals.length > 0) {
-        parts.push(`User goals: ${userGoals.join(" | ")}`);
-    }
-    if (assistantUpdates.length > 0) {
+    if (userGoals.length > 0) parts.push(`User goals: ${userGoals.join(" | ")}`);
+    if (assistantUpdates.length > 0)
         parts.push(`Assistant updates: ${assistantUpdates.join(" | ")}`);
-    }
     parts.push(`Latest status: ${latestDeliveryStatus}`);
-    if (versionId) {
-        parts.push(`Bound version: ${versionId}`);
-    }
-
+    if (versionId) parts.push(`Bound version: ${versionId}`);
     return {
         summaryText: parts.join("\n"),
         structuredFacts: {
             userGoals,
             assistantUpdates,
+            confirmedDecisions: readStringList(prior?.confirmedDecisions),
+            rejectedDirections: readStringList(prior?.rejectedDirections),
+            openQuestions: readStringList(prior?.openQuestions),
             latestDeliveryStatus,
             messageCount: rows.length,
             versionPublicId: versionId ?? null,
+            summarySource: "deterministic_fallback",
         },
     };
 }
@@ -112,9 +122,7 @@ async function resolveBoundVersionId(
     projectId: bigint,
     versionPublicId?: string,
 ): Promise<bigint | null> {
-    if (!versionPublicId) {
-        return null;
-    }
+    if (!versionPublicId) return null;
     const [row] = await db
         .select({ id: projectVersions.id })
         .from(projectVersions)
@@ -128,7 +136,7 @@ async function resolveBoundVersionId(
     return row?.id ?? null;
 }
 
-async function loadSummaryDelta(
+async function loadLatestSummaryCursor(
     db: DatabaseExecutor,
     conversationId: bigint,
     versionId: bigint | null,
@@ -153,11 +161,40 @@ async function loadSummaryDelta(
             desc(conversationSummaries.id),
         )
         .limit(1);
+    return prior;
+}
+
+async function loadLatestSummaryAnchorId(
+    db: DatabaseExecutor,
+    conversationId: bigint,
+    versionId: bigint | null,
+): Promise<bigint> {
+    const [latestRow] = await db
+        .select({ id: conversationSummaries.id })
+        .from(conversationSummaries)
+        .where(
+            and(
+                eq(conversationSummaries.conversationId, conversationId),
+                versionId === null
+                    ? isNull(conversationSummaries.boundVersionId)
+                    : eq(conversationSummaries.boundVersionId, versionId),
+            ),
+        )
+        .orderBy(desc(conversationSummaries.id))
+        .limit(1);
+    return latestRow?.id ?? 0n;
+}
+
+async function loadSummaryDelta(
+    db: DatabaseExecutor,
+    conversationId: bigint,
+    versionId: bigint | null,
+) {
+    const prior = await loadLatestSummaryCursor(db, conversationId, versionId);
     const onVersion =
         versionId === null
             ? isNull(projectOperations.baseVersionId)
             : eq(projectOperations.baseVersionId, versionId);
-    const planOnVersion = and(eq(projectOperations.kind, "plan"), onVersion);
     const newMessages = await db
         .select({
             sequence: messages.sequence,
@@ -182,62 +219,79 @@ async function loadSummaryDelta(
                 beforeUnresolvedInput(),
                 or(
                     and(eq(messages.role, "user"), or(isNull(messages.operationId), onVersion)),
-                    planOnVersion,
+                    and(eq(projectOperations.kind, "plan"), onVersion),
                     versionId === null ? undefined : eq(projectVersions.id, versionId),
                 ),
             ),
         )
         .orderBy(asc(messages.sequence));
-    return { newMessages, prior: prior?.structuredFacts };
+    const summaryAnchorId = await loadLatestSummaryAnchorId(db, conversationId, versionId);
+    return { newMessages, prior: prior?.structuredFacts, summaryAnchorId };
 }
 
-export async function processConversationSummaryJob(
+async function readSummaryTargetTx(
+    tx: DatabaseExecutor,
+    payload: ConversationSummaryJobPayload,
+    lockMode: "share" | "update",
+) {
+    const [project] = await tx
+        .select({
+            id: projects.id,
+            workspaceId: projects.workspaceId,
+            versionId: projects.currentVersionId,
+        })
+        .from(projects)
+        .where(eq(projects.publicId, payload.projectPublicId))
+        .for("share");
+    if (!project) return null;
+    const [conversation] = await tx
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(
+            and(
+                eq(conversations.projectId, project.id),
+                eq(conversations.publicId, payload.conversationPublicId),
+            ),
+        )
+        .for(lockMode);
+    if (!conversation) return null;
+    const boundVersionId = payload.versionId
+        ? await resolveBoundVersionId(tx, project.id, payload.versionId)
+        : project.versionId;
+    if (payload.versionId && boundVersionId === null) return null;
+    const delta = await loadSummaryDelta(tx, conversation.id, boundVersionId);
+    if (delta.newMessages.length === 0 || (!payload.versionId && delta.newMessages.length < 12)) {
+        return null;
+    }
+    return {
+        project,
+        conversationId: conversation.id,
+        boundVersionId,
+        delta,
+        maxSeq: delta.newMessages.at(-1)!.sequence,
+    };
+}
+
+async function runDeterministicSummaryOnly(
     deps: { readonly db: AppDatabase; readonly logger: Logger },
     payload: ConversationSummaryJobPayload,
 ): Promise<void> {
     const maxSeq = await deps.db.transaction(async (tx) => {
-        const [project] = await tx
-            .select({ id: projects.id, versionId: projects.currentVersionId })
-            .from(projects)
-            .where(eq(projects.publicId, payload.projectPublicId))
-            .for("share");
-        if (!project) return null;
-        const [conversation] = await tx
-            .select({ id: conversations.id })
-            .from(conversations)
-            .where(
-                and(
-                    eq(conversations.projectId, project.id),
-                    eq(conversations.publicId, payload.conversationPublicId),
-                ),
-            )
-            .for("update");
-        if (!conversation) return null;
-        const boundVersionId = payload.versionId
-            ? await resolveBoundVersionId(tx, project.id, payload.versionId)
-            : project.versionId;
-        if (payload.versionId && boundVersionId === null) return null;
-        const delta = await loadSummaryDelta(tx, conversation.id, boundVersionId);
-        if (
-            delta.newMessages.length === 0 ||
-            (!payload.versionId && delta.newMessages.length < 12)
-        ) {
-            return null;
-        }
-        const maxSeq = delta.newMessages.at(-1)!.sequence;
+        const prepared = await readSummaryTargetTx(tx, payload, "update");
+        if (!prepared) return null;
         const summary = buildDeterministicSummary(
-            delta.newMessages,
-            delta.prior,
+            prepared.delta.newMessages,
+            prepared.delta.prior,
             payload.versionId,
         );
         await tx.insert(conversationSummaries).values({
-            projectId: project.id,
-            conversationId: conversation.id,
-            coveredThroughMessageSeq: maxSeq,
-            boundVersionId,
+            projectId: prepared.project.id,
+            conversationId: prepared.conversationId,
+            coveredThroughMessageSeq: prepared.maxSeq,
+            boundVersionId: prepared.boundVersionId,
             ...summary,
         });
-        return maxSeq;
+        return prepared.maxSeq;
     });
     if (maxSeq !== null) {
         deps.logger.info(
@@ -245,6 +299,82 @@ export async function processConversationSummaryJob(
                 project_id: payload.projectPublicId,
                 conversation_id: payload.conversationPublicId,
                 covered_through_seq: maxSeq.toString(),
+                summary_source: "deterministic_fallback",
+            },
+            "Persisted conversation summary",
+        );
+    }
+}
+
+async function persistPreparedSummary(
+    db: AppDatabase,
+    prepared: NonNullable<Awaited<ReturnType<typeof readSummaryTargetTx>>>,
+    chosen: { summaryText: string; structuredFacts: Record<string, unknown> },
+): Promise<boolean> {
+    return db.transaction(async (tx) => {
+        const [conv] = await tx
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(eq(conversations.id, prepared.conversationId))
+            .for("update");
+        if (!conv) return false;
+        const latest = await loadLatestSummaryCursor(tx, conv.id, prepared.boundVersionId);
+        if (latest && latest.sequence >= prepared.maxSeq) return false;
+        await tx.insert(conversationSummaries).values({
+            projectId: prepared.project.id,
+            conversationId: conv.id,
+            coveredThroughMessageSeq: prepared.maxSeq,
+            boundVersionId: prepared.boundVersionId,
+            ...chosen,
+        });
+        return true;
+    });
+}
+
+export async function processConversationSummaryJob(
+    deps: {
+        readonly db: AppDatabase;
+        readonly env?: BackendEnv;
+        readonly logger: Logger;
+        readonly gateway?: ModelGateway;
+    },
+    payload: ConversationSummaryJobPayload,
+): Promise<void> {
+    if (!deps.env || !hasSummaryModelConfigured(deps.env, deps.gateway)) {
+        await runDeterministicSummaryOnly(deps, payload);
+        return;
+    }
+    const prepared = await deps.db.transaction((tx) => readSummaryTargetTx(tx, payload, "share"));
+    if (!prepared) return;
+    const semantic = await tryBuildSemanticSummary(deps, {
+        workspaceId: prepared.project.workspaceId,
+        projectId: prepared.project.id,
+        projectPublicId: payload.projectPublicId,
+        conversationPublicId: payload.conversationPublicId,
+        versionId: payload.versionId,
+        boundVersionId: prepared.boundVersionId,
+        summaryAnchorId: prepared.delta.summaryAnchorId,
+        maxSeq: prepared.maxSeq,
+        rows: prepared.delta.newMessages,
+        prior: prepared.delta.prior,
+    });
+    if (semantic.status === "skip") return;
+    const chosen =
+        semantic.status === "built"
+            ? semantic.summary
+            : buildDeterministicSummary(
+                  prepared.delta.newMessages,
+                  prepared.delta.prior,
+                  payload.versionId,
+              );
+    const persisted = await persistPreparedSummary(deps.db, prepared, chosen);
+    if (persisted) {
+        deps.logger.info(
+            {
+                project_id: payload.projectPublicId,
+                conversation_id: payload.conversationPublicId,
+                covered_through_seq: prepared.maxSeq.toString(),
+                summary_source: chosen.structuredFacts.summarySource,
             },
             "Persisted conversation summary",
         );
@@ -280,24 +410,13 @@ function renderBrandedThumbnailSvg(
     ].join("\n");
 }
 
-async function loadThumbnailTarget(
-    db: AppDatabase,
-    payload: ThumbnailCaptureJobPayload,
-): Promise<{
-    projectId: bigint;
-    workspaceId: bigint;
-    projectName: string;
-    versionNumber: bigint;
-    summary: string;
-} | null> {
+async function loadThumbnailTarget(db: AppDatabase, payload: ThumbnailCaptureJobPayload) {
     const [project] = await db
         .select({ id: projects.id, workspaceId: projects.workspaceId, name: projects.name })
         .from(projects)
         .where(eq(projects.publicId, payload.projectPublicId))
         .limit(1);
-    if (!project) {
-        return null;
-    }
+    if (!project) return null;
     const [version] = await db
         .select({ versionNumber: projectVersions.versionNumber, summary: projectVersions.summary })
         .from(projectVersions)
@@ -308,9 +427,7 @@ async function loadThumbnailTarget(
             ),
         )
         .limit(1);
-    if (!version) {
-        return null;
-    }
+    if (!version) return null;
     return {
         projectId: project.id,
         workspaceId: project.workspaceId,
@@ -339,7 +456,6 @@ export async function processThumbnailCaptureJob(
     const buffer = Buffer.from(svg, "utf8");
     const storageKey = await deps.objectStore.put(buffer, "thumbnails");
     const sha256 = createHash("sha256").update(buffer).digest("hex");
-
     const [asset] = await deps.db
         .insert(assets)
         .values({
@@ -356,7 +472,6 @@ export async function processThumbnailCaptureJob(
             status: "ready",
         })
         .returning({ id: assets.id });
-
     if (asset) {
         await deps.db
             .update(projects)

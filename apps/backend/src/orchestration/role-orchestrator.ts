@@ -621,6 +621,7 @@ export function buildRoleToolContext(params: {
         role: params.mode === "plan" ? "product_manager" : "engineer",
         db: params.db,
         projectId: params.ctx.project.id,
+        baseVersionId: params.ctx.operation.baseVersionId,
         operationId: params.ctx.operation.id,
         runId: params.ctx.run.operationId,
     };

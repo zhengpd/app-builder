@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
 import type { DatabaseExecutor } from "../../infrastructure/db/tx.js";
-import { isNull } from "drizzle-orm";
+import { collectVersionLineageBigInts } from "../memory/lineage-helper.js";
 import {
     acceptanceCriteria,
     artifacts,
@@ -24,30 +24,99 @@ async function getOwnedProjectRow(
         .from(projects)
         .where(and(eq(projects.publicId, projectPublicId), eq(projects.workspaceId, workspaceId)))
         .limit(1);
-    if (!project) {
+    if (!project || project.status === "purging") {
         throw new AppError({ statusCode: 404, code: "NOT_FOUND", message: "Project not found" });
     }
     return project;
+}
+
+function buildLineageRequirementCondition(
+    db: DatabaseExecutor,
+    projectId: bigint,
+    lineage: readonly bigint[],
+) {
+    if (lineage.length === 0) return isNull(projectRequirements.introducedInOperationId);
+    const reqOnLineage = exists(
+        db
+            .select({ id: projectVersions.id })
+            .from(projectVersions)
+            .where(
+                and(
+                    eq(projectVersions.projectId, projectId),
+                    eq(projectVersions.operationId, projectRequirements.introducedInOperationId),
+                    inArray(projectVersions.id, [...lineage]),
+                ),
+            ),
+    );
+    return or(isNull(projectRequirements.introducedInOperationId), reqOnLineage);
+}
+
+async function queryLineageRequirementsAndCriteria(
+    db: DatabaseExecutor,
+    project: typeof projects.$inferSelect,
+) {
+    const lineage = await collectVersionLineageBigInts(db, project.id, project.currentVersionId);
+    const requirements = await db
+        .select()
+        .from(projectRequirements)
+        .where(
+            and(
+                eq(projectRequirements.projectId, project.id),
+                eq(projectRequirements.status, "active"),
+                buildLineageRequirementCondition(db, project.id, lineage),
+            ),
+        )
+        .orderBy(desc(projectRequirements.createdAt))
+        .limit(500);
+    const criteriaScope =
+        requirements.length > 0
+            ? or(
+                  isNull(acceptanceCriteria.requirementId),
+                  inArray(
+                      acceptanceCriteria.requirementId,
+                      requirements.map((row) => row.id),
+                  ),
+              )
+            : isNull(acceptanceCriteria.requirementId);
+    const criteria = await db
+        .select()
+        .from(acceptanceCriteria)
+        .where(
+            and(
+                eq(acceptanceCriteria.projectId, project.id),
+                eq(acceptanceCriteria.status, "active"),
+                criteriaScope,
+            ),
+        )
+        .orderBy(desc(acceptanceCriteria.createdAt))
+        .limit(500);
+    return { requirements, criteria };
 }
 
 export async function getProjectRequirements(
     db: DatabaseExecutor,
     workspaceId: bigint,
     projectPublicId: string,
+    scope: "all" | "lineage" = "all",
 ) {
     const project = await getOwnedProjectRow(db, workspaceId, projectPublicId);
-    const requirements = await db
-        .select()
-        .from(projectRequirements)
-        .where(eq(projectRequirements.projectId, project.id))
-        .orderBy(desc(projectRequirements.createdAt))
-        .limit(500);
-    const criteria = await db
-        .select()
-        .from(acceptanceCriteria)
-        .where(eq(acceptanceCriteria.projectId, project.id))
-        .orderBy(desc(acceptanceCriteria.createdAt))
-        .limit(500);
+    const { requirements, criteria } =
+        scope === "lineage"
+            ? await queryLineageRequirementsAndCriteria(db, project)
+            : {
+                  requirements: await db
+                      .select()
+                      .from(projectRequirements)
+                      .where(eq(projectRequirements.projectId, project.id))
+                      .orderBy(desc(projectRequirements.createdAt))
+                      .limit(500),
+                  criteria: await db
+                      .select()
+                      .from(acceptanceCriteria)
+                      .where(eq(acceptanceCriteria.projectId, project.id))
+                      .orderBy(desc(acceptanceCriteria.createdAt))
+                      .limit(500),
+              };
     return {
         requirements: requirements.map((r) => ({
             id: r.publicId,

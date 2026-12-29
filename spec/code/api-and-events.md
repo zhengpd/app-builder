@@ -25,7 +25,7 @@
 | 507 | `INSUFFICIENT_DISK_SPACE` | 磁盘容量不足 |
 | *(操作失败码)* | `BUDGET_EXCEEDED` / `LOOP_DETECTED` / `CONSECUTIVE_TOOL_ERRORS` / `REPAIR_STALLED` / `REPAIR_BUDGET_EXHAUSTED` / `PLATFORM_INSTRUMENTATION_FAILED` / `STREAM_INTERRUPTED` / `IMAGE_GENERATION_UNCONFIGURED` / `IMAGE_GENERATION_FAILED` / `VIDEO_GENERATION_UNCONFIGURED` / `VIDEO_GENERATION_FAILED` / `VIDEO_GENERATION_QUOTA_EXCEEDED` / `VIDEO_RESULT_SAFETY_LIMIT_EXCEEDED` | 落库于 `project_operations.error_code`、`agent_executions.error_code`、`agent_tasks.error_code` 与 `media_generation_jobs.error_code`，须纳入前端双语 `errors.json` 映射；`BUDGET_EXCEEDED` 的具体原因经消息 `metadata.budgetDiagnostic.reason` 区分（`RUN_COST_LIMIT` / `RUN_DURATION_LIMIT` / `RUN_REQUEST_SAFETY_LIMIT` / `MODEL_CONTEXT_LIMIT` / `TASK_ATTEMPT_LIMIT`） |
 
-## 2. `/api/v1` 端点契约（61 个业务端点 + 2 个健康探针）
+## 2. `/api/v1` 端点契约（63 个业务端点 + 2 个健康探针）
 
 ### 会话与空间两步恢复（7 个）
 
@@ -39,7 +39,7 @@
 | `POST /api/v1/workspace/recovery/confirm` | 必带 | Step 2：凭 `deviceToken` + `Idempotency-Key` 原子切换凭据并撤销旧会话；断网重试解密返回同一结果，过期或已撤销会话拒绝 |
 | `POST /api/v1/workspace/recovery/abort` | - | 放弃 Step 1 尝试，旧码与旧会话不受影响 |
 
-### 资产与项目（9 个）
+### 资产与项目（11 个）
 
 | Method & Path | 幂等 | 核心契约 |
 |---|---|---|
@@ -51,7 +51,9 @@
 | `PATCH /api/v1/projects/:projectId` | - | 重命名或切换 `archived`（不影响执行与分享） |
 | `DELETE /api/v1/projects/:projectId` | - | 移入 7 天回收站，原子停止活跃操作、撤销待答项与分享 |
 | `POST /api/v1/projects/:projectId/restore-trash` | - | 到期前恢复为 `active`，不重启旧任务或恢复旧分享 |
-| `GET /api/v1/projects/:projectId/requirements` | - | 查询项目需求与验收条件及修订历史 |
+| `GET /api/v1/projects/:projectId/requirements` | - | 查询项目需求与验收条件及修订历史；支持 `?scope=lineage` 仅返回当前版本谱系生效项 |
+| `GET /api/v1/projects/:projectId/memories` | - | 按项目当前版本谱系返回生效项目记忆列表（区分 `user_explicit` 与系统提取来源） |
+| `PATCH /api/v1/projects/:projectId/memories/:memoryId` | - | 所有者一键停用不再适用的项目记忆（置为 `superseded` 并标记 `disabledByUser = true`，重复停用幂等；仅影响后续操作或新 Epoch） |
 
 ### 会话、消息与计划（6 个）
 

@@ -5,6 +5,7 @@ export const queryKeys = {
     project: (projectId: string) => ["project", projectId] as const,
     projectSnapshot: (projectId: string) => ["project", projectId, "snapshot"] as const,
     requirements: (projectId: string) => ["project", projectId, "requirements"] as const,
+    memories: (projectId: string) => ["project", projectId, "memories"] as const,
     plans: (projectId: string) => ["project", projectId, "plans"] as const,
     conversations: (projectId: string) => ["project", projectId, "conversations"] as const,
     messages: (projectId: string, conversationId: string) =>

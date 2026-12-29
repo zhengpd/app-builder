@@ -618,8 +618,11 @@ export async function runModelToolLoop(input: {
     readonly additionalSystemContext?: string;
     readonly persistentSystemContext?: string;
     readonly requestCeilings?: ModelRequestCeilings;
+    readonly includeMemoryQuery?: boolean;
 }): Promise<LoopRunResult> {
-    const tools = buildToolSchemas(input.mode, input.role);
+    const tools = buildToolSchemas(input.mode, input.role, {
+        includeMemoryQuery: input.includeMemoryQuery,
+    });
     const purpose = input.mode === "plan" ? "planning" : "coding";
     const streamMessageId = `stream-${nanoid(16)}`;
     let finalText = "";

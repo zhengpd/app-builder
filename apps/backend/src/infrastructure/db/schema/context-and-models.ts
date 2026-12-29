@@ -191,10 +191,16 @@ export const projectMemories = pgTable(
         supersededById: bigint("superseded_by_id", { mode: "bigint" }).references(
             (): AnyPgColumn => projectMemories.id,
         ),
+        dedupeKey: text("dedupe_key"),
         createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
         updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     },
-    (t) => [index("idx_project_memories_status_ver").on(t.projectId, t.status, t.versionId)],
+    (t) => [
+        index("idx_project_memories_status_ver").on(t.projectId, t.status, t.versionId),
+        uniqueIndex("uq_project_memories_dedupe")
+            .on(t.projectId, t.dedupeKey)
+            .where(sql`${t.dedupeKey} IS NOT NULL`),
+    ],
 );
 
 export const conversationSummaries = pgTable(
@@ -242,6 +248,7 @@ export const modelRequests = pgTable(
             () => mediaGenerationJobs.id,
             { onDelete: "cascade" },
         ),
+        backgroundJobKey: text("background_job_key"),
         taskId: bigint("task_id", { mode: "bigint" }).references(() => agentTasks.id, {
             onDelete: "set null",
         }),
@@ -279,12 +286,15 @@ export const modelRequests = pgTable(
     (t) => [
         check(
             "chk_model_requests_owner",
-            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL`,
+            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL OR ${t.backgroundJobKey} IS NOT NULL`,
         ),
         index("idx_model_requests_op_created").on(t.operationId, t.createdAt),
         index("idx_model_requests_media_job")
             .on(t.mediaJobId, t.createdAt)
             .where(sql`${t.mediaJobId} IS NOT NULL`),
+        index("idx_model_requests_bg_job")
+            .on(t.backgroundJobKey, t.createdAt)
+            .where(sql`${t.backgroundJobKey} IS NOT NULL`),
         index("idx_model_requests_ws_created").on(t.workspaceId, t.createdAt.desc()),
         index("idx_model_requests_provider_model").on(t.provider, t.modelName, t.createdAt.desc()),
     ],
@@ -305,6 +315,7 @@ export const usageReservations = pgTable(
             () => mediaGenerationJobs.id,
             { onDelete: "cascade" },
         ),
+        backgroundJobKey: text("background_job_key"),
         executionId: bigint("execution_id", { mode: "bigint" }).references(
             () => agentExecutions.id,
             { onDelete: "set null" },
@@ -325,7 +336,7 @@ export const usageReservations = pgTable(
     (t) => [
         check(
             "chk_usage_reservations_owner",
-            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL`,
+            sql`${t.operationId} IS NOT NULL OR ${t.mediaJobId} IS NOT NULL OR ${t.backgroundJobKey} IS NOT NULL`,
         ),
         check("chk_usage_reservations_tokens_nonneg", sql`${t.reservedTokens} >= 0`),
         check("chk_usage_reservations_cost_nonneg", sql`${t.reservedCost} >= 0`),
@@ -336,6 +347,11 @@ export const usageReservations = pgTable(
             .on(t.mediaJobId, t.status)
             .where(
                 sql`${t.mediaJobId} IS NOT NULL AND ${t.status} IN ('reserved', 'pending_reconciliation')`,
+            ),
+        index("idx_usage_reservations_bg_open")
+            .on(t.backgroundJobKey, t.status)
+            .where(
+                sql`${t.backgroundJobKey} IS NOT NULL AND ${t.status} IN ('reserved', 'pending_reconciliation')`,
             ),
         index("idx_usage_reservations_model_request").on(t.modelRequestId),
     ],
@@ -357,6 +373,7 @@ export const operationUsageSummaries = pgTable(
         mediaJobId: bigint("media_job_id", { mode: "bigint" })
             .unique()
             .references(() => mediaGenerationJobs.id, { onDelete: "set null" }),
+        backgroundJobKey: text("background_job_key").unique(),
         operationKind: text("operation_kind").notNull(),
         operationOutcome: text("operation_outcome"),
         requestCount: integer("request_count").notNull().default(0),

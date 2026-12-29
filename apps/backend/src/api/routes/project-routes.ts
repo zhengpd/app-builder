@@ -1,8 +1,13 @@
 import {
     createRestoreRequestSchema,
     listProjectsQuerySchema,
+    patchProjectMemoryRequestSchema,
     patchProjectRequestSchema,
 } from "@app-builder/contracts";
+import {
+    disableOwnedProjectMemory,
+    listOwnedProjectMemories,
+} from "../../domains/memory/memory-service.js";
 import type { AppServer } from "../create-base-server.js";
 import {
     assertCsrfOrigin,
@@ -81,14 +86,45 @@ function registerProjectTrashRoutes(app: AppServer, deps: ApiDependencies): void
 }
 
 function registerProjectRequirementsRoute(app: AppServer, deps: ApiDependencies): void {
-    app.get<{ Params: { projectId: string } }>(
+    app.get<{ Params: { projectId: string }; Querystring: { scope?: string } }>(
         "/api/v1/projects/:projectId/requirements",
         async (request) => {
             const ctx = await requireSession(request, deps);
+            const scope = request.query?.scope === "lineage" ? "lineage" : "all";
             const result = await getProjectRequirements(
                 deps.db,
                 ctx.workspaceId,
                 request.params.projectId,
+                scope,
+            );
+            return { data: result };
+        },
+    );
+
+    app.get<{ Params: { projectId: string } }>(
+        "/api/v1/projects/:projectId/memories",
+        async (request) => {
+            const ctx = await requireSession(request, deps);
+            const result = await listOwnedProjectMemories(
+                deps.db,
+                ctx.workspaceId,
+                request.params.projectId,
+            );
+            return { data: result };
+        },
+    );
+
+    app.patch<{ Params: { projectId: string; memoryId: string } }>(
+        "/api/v1/projects/:projectId/memories/:memoryId",
+        async (request) => {
+            assertCsrfOrigin(request, deps.env.AB_APP_ORIGIN);
+            const ctx = await requireSession(request, deps);
+            patchProjectMemoryRequestSchema.parse(request.body);
+            const result = await disableOwnedProjectMemory(
+                deps.db,
+                ctx.workspaceId,
+                request.params.projectId,
+                request.params.memoryId,
             );
             return { data: result };
         },

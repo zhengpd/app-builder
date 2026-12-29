@@ -66,7 +66,7 @@ export interface AgentContextCheckpointSummary {
 
 export interface ProjectMemoryRecord {
     readonly id: string;
-    readonly versionId: string;
+    readonly versionId: string | null;
     readonly category: string;
     readonly summary: string;
 }
@@ -279,7 +279,9 @@ export function reconstructColdResumeContext(input: ColdResumeInput): ColdResume
     lineageSet.add(input.baseVersionId);
 
     const activeRequirements = input.requirements.filter((req) => req.status === "active");
-    const lineageMemories = input.projectMemories.filter((mem) => lineageSet.has(mem.versionId));
+    const lineageMemories = input.projectMemories.filter(
+        (mem) => mem.versionId === null || lineageSet.has(mem.versionId),
+    );
     const sortedSummaries = [...input.conversationSummaries].sort(
         (a, b) => a.coveredUntilSequence - b.coveredUntilSequence,
     );

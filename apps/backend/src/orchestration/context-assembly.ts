@@ -1,6 +1,16 @@
 import { and, asc, desc, eq, exists, gt, inArray, isNull, or } from "drizzle-orm";
 import { visualEditRefSchema, type AgentRole, type SubmitMode } from "@app-builder/contracts";
-import { reconstructColdResumeContext } from "../agents/context-compactor.js";
+import {
+    computeEffectiveBudget,
+    reconstructColdResumeContext,
+} from "../agents/context-compactor.js";
+import { collectVersionLineageBigInts } from "../domains/memory/lineage-helper.js";
+import {
+    computeMemoryTokenBudget,
+    projectMemoriesForContext,
+    selectMemoriesForIntent,
+} from "../domains/memory/memory-projection.js";
+import { loadLineageEffectiveMemories } from "../domains/memory/memory-service.js";
 import { estimateOpenAiInputTokens } from "../agents/model-adapters.js";
 import type {
     ModelEndpointConfig,
@@ -24,7 +34,6 @@ import {
     messages,
     operationInstructions,
     operationInteractions,
-    projectMemories,
     projectOperations,
     projectRequirements,
     projectVersions,
@@ -79,6 +88,8 @@ export interface AssembledInitialContext {
     readonly contextWindowTokens: number;
     readonly prefixDigest: string;
     readonly hasAnsweredClarification: boolean;
+    readonly enableMemoryQuery: boolean;
+    readonly memoryOverflowCount: number;
 }
 
 export function appendDynamicTailHints(
@@ -154,27 +165,8 @@ async function collectVersionLineageIds(
     projectId: bigint,
     baseVersionId: bigint | null,
 ): Promise<string[]> {
-    if (!baseVersionId) return [];
-    const lineage: string[] = [];
-    const visited = new Set<string>();
-    let current: bigint | null = baseVersionId;
-    while (current) {
-        const key = current.toString();
-        if (visited.has(key)) break;
-        visited.add(key);
-        const [row] = await db
-            .select({
-                baseVersionId: projectVersions.baseVersionId,
-                previousVersionId: projectVersions.previousVersionId,
-            })
-            .from(projectVersions)
-            .where(and(eq(projectVersions.id, current), eq(projectVersions.projectId, projectId)))
-            .limit(1);
-        if (!row) break;
-        lineage.push(key);
-        current = row.baseVersionId ?? row.previousVersionId;
-    }
-    return lineage;
+    const lineage = await collectVersionLineageBigInts(db, projectId, baseVersionId);
+    return lineage.map((id) => id.toString());
 }
 
 function sanitizeAssetFilename(raw: string, fallbackId: string): string {
@@ -369,7 +361,9 @@ function extractVisualEditRef(
 async function loadProjectBaselines(
     db: AppDatabase,
     projectId: bigint,
+    baseVersionId: bigint | null,
     lineageIds: readonly string[],
+    approvedPlanOperationId?: bigint | null,
 ) {
     const lineage = lineageIds.map(BigInt);
     const requirementOnLineage =
@@ -390,27 +384,19 @@ async function loadProjectBaselines(
                       ),
               )
             : undefined;
+    const reqScopeParts = [
+        isNull(projectRequirements.introducedInOperationId),
+        ...(requirementOnLineage ? [requirementOnLineage] : []),
+        ...(approvedPlanOperationId
+            ? [eq(projectRequirements.introducedInOperationId, approvedPlanOperationId)]
+            : []),
+    ];
     const [memRows, reqRows] = await Promise.all([
-        db
-            .select()
-            .from(projectMemories)
-            .where(
-                and(eq(projectMemories.projectId, projectId), eq(projectMemories.status, "active")),
-            ),
+        loadLineageEffectiveMemories(db, projectId, baseVersionId, lineage),
         db
             .select()
             .from(projectRequirements)
-            .where(
-                and(
-                    eq(projectRequirements.projectId, projectId),
-                    lineage.length > 0
-                        ? or(
-                              isNull(projectRequirements.introducedInOperationId),
-                              requirementOnLineage,
-                          )
-                        : isNull(projectRequirements.introducedInOperationId),
-                ),
-            ),
+            .where(and(eq(projectRequirements.projectId, projectId), or(...reqScopeParts))),
     ]);
     const criteriaScope =
         reqRows.length > 0
@@ -499,75 +485,77 @@ async function loadInitialDbRecords(
 ) {
     const approvedPlanId = ctx.run.approvedPlanArtifactId;
     const approvedDesignId = ctx.run.approvedDesignArtifactId;
-    const [baselines, summaryRows, answeredInteractions, approvedPlans, approvedDesigns] =
-        await Promise.all([
-            loadProjectBaselines(db, ctx.project.id, lineageIds),
-            db
-                .select()
-                .from(conversationSummaries)
-                .where(
-                    and(
-                        eq(conversationSummaries.conversationId, ctx.conversation.id),
-                        isEffectiveSummary(),
-                        lineageIds.length > 0
-                            ? or(
-                                  isNull(conversationSummaries.boundVersionId),
-                                  inArray(
-                                      conversationSummaries.boundVersionId,
-                                      lineageIds.map(BigInt),
-                                  ),
-                              )
-                            : isNull(conversationSummaries.boundVersionId),
-                    ),
-                )
-                .orderBy(
-                    desc(conversationSummaries.coveredThroughMessageSeq),
-                    desc(conversationSummaries.id),
-                )
-                .limit(1),
-            db
-                .select()
-                .from(operationInteractions)
-                .where(
-                    and(
-                        eq(operationInteractions.operationId, ctx.operation.id),
-                        eq(operationInteractions.status, "answered"),
-                    ),
-                )
-                .orderBy(asc(operationInteractions.createdAt)),
-            approvedPlanId
-                ? db
-                      .select()
-                      .from(artifacts)
-                      .where(
-                          and(
-                              eq(artifacts.id, approvedPlanId),
-                              eq(artifacts.projectId, ctx.project.id),
-                              eq(artifacts.kind, "plan"),
-                              ctx.operation.baseVersionId === null
-                                  ? isNull(artifacts.baseVersionId)
-                                  : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
-                          ),
-                      )
-                      .limit(1)
-                : [],
-            approvedDesignId
-                ? db
-                      .select()
-                      .from(artifacts)
-                      .where(
-                          and(
-                              eq(artifacts.id, approvedDesignId),
-                              eq(artifacts.projectId, ctx.project.id),
-                              eq(artifacts.kind, "design"),
-                              ctx.operation.baseVersionId === null
-                                  ? isNull(artifacts.baseVersionId)
-                                  : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
-                          ),
-                      )
-                      .limit(1)
-                : [],
-        ]);
+    const [approvedPlans, approvedDesigns, summaryRows, answeredInteractions] = await Promise.all([
+        approvedPlanId
+            ? db
+                  .select()
+                  .from(artifacts)
+                  .where(
+                      and(
+                          eq(artifacts.id, approvedPlanId),
+                          eq(artifacts.projectId, ctx.project.id),
+                          eq(artifacts.kind, "plan"),
+                          ctx.operation.baseVersionId === null
+                              ? isNull(artifacts.baseVersionId)
+                              : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
+                      ),
+                  )
+                  .limit(1)
+            : [],
+        approvedDesignId
+            ? db
+                  .select()
+                  .from(artifacts)
+                  .where(
+                      and(
+                          eq(artifacts.id, approvedDesignId),
+                          eq(artifacts.projectId, ctx.project.id),
+                          eq(artifacts.kind, "design"),
+                          ctx.operation.baseVersionId === null
+                              ? isNull(artifacts.baseVersionId)
+                              : eq(artifacts.baseVersionId, ctx.operation.baseVersionId),
+                      ),
+                  )
+                  .limit(1)
+            : [],
+        db
+            .select()
+            .from(conversationSummaries)
+            .where(
+                and(
+                    eq(conversationSummaries.conversationId, ctx.conversation.id),
+                    isEffectiveSummary(),
+                    lineageIds.length > 0
+                        ? or(
+                              isNull(conversationSummaries.boundVersionId),
+                              inArray(conversationSummaries.boundVersionId, lineageIds.map(BigInt)),
+                          )
+                        : isNull(conversationSummaries.boundVersionId),
+                ),
+            )
+            .orderBy(
+                desc(conversationSummaries.coveredThroughMessageSeq),
+                desc(conversationSummaries.id),
+            )
+            .limit(1),
+        db
+            .select()
+            .from(operationInteractions)
+            .where(
+                and(
+                    eq(operationInteractions.operationId, ctx.operation.id),
+                    eq(operationInteractions.status, "answered"),
+                ),
+            )
+            .orderBy(asc(operationInteractions.createdAt)),
+    ]);
+    const baselines = await loadProjectBaselines(
+        db,
+        ctx.project.id,
+        ctx.operation.baseVersionId,
+        lineageIds,
+        approvedPlans[0]?.sourceOperationId ?? null,
+    );
     if (approvedPlanId && !approvedPlans[0]) {
         throw new AppError({
             statusCode: 409,
@@ -720,10 +708,16 @@ function buildIntentEvidence(
         if (text.trim()) evidence.push({ kind, text: text.slice(0, 1800) });
     };
     if (loaded.approvedPlan) add("plan", JSON.stringify(loaded.approvedPlan.contentJson));
-    for (const row of loaded.reqRows.filter((row) => row.status === "active").slice(0, 5)) {
+    for (const row of loaded.reqRows.filter((row) => row.status === "active").slice(0, 4)) {
         add("requirement", `${row.title}: ${row.description}`);
     }
-    for (const row of loaded.critRows.slice(0, 5)) add("acceptance", row.description);
+    for (const row of loaded.critRows.slice(0, 4)) add("acceptance", row.description);
+    for (const mem of selectMemoriesForIntent(loaded.memRows, 4)) {
+        const memKind = mem.sourceType === "user_explicit" ? "memory_explicit" : "memory_inferred";
+        add(memKind, `[${mem.category}] ${mem.content}`);
+    }
+    const latestSummary = loaded.summaryRows[0];
+    if (latestSummary) add("summary", latestSummary.summaryText);
     for (const row of loaded.answeredInteractions
         .filter((item) => item.kind === "clarification")
         .slice(-4)) {
@@ -753,8 +747,10 @@ function buildColdResumeFromLoaded(
     ctx: ContextAssemblyOpInput,
     lineageIds: readonly string[],
     loaded: Awaited<ReturnType<typeof loadInitialDbRecords>>,
+    memoryTokenBudget: number,
 ) {
-    return reconstructColdResumeContext({
+    const projected = projectMemoriesForContext(loaded.memRows, { maxTokens: memoryTokenBudget });
+    const cold = reconstructColdResumeContext({
         projectId: ctx.project.publicId,
         baseVersionId: ctx.operation.baseVersionId?.toString() ?? "none",
         baseVersionLineageIds: lineageIds,
@@ -768,14 +764,12 @@ function buildColdResumeFromLoaded(
             description: c.description,
             blocking: c.severity === "blocking",
         })),
-        projectMemories: loaded.memRows
-            .filter((m) => m.versionId !== null)
-            .map((m) => ({
-                id: m.publicId,
-                versionId: m.versionId!.toString(),
-                category: m.category,
-                summary: m.content,
-            })),
+        projectMemories: projected.selected.map((m) => ({
+            id: m.publicId,
+            versionId: m.versionId?.toString() ?? null,
+            category: m.category,
+            summary: m.content,
+        })),
         conversationSummaries: loaded.summaryRows.map((s) => ({
             id: s.id.toString(),
             summary: s.summaryText,
@@ -785,6 +779,7 @@ function buildColdResumeFromLoaded(
             .filter((m) => m.role === "user" || m.role === "assistant")
             .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
     });
+    return { cold, overflowCount: projected.overflowCount };
 }
 
 function buildConversationMessages(
@@ -870,7 +865,8 @@ export interface AssembleInitialContextDeps {
 
 function buildPromptForLoadedContext(
     ctx: ContextAssemblyOpInput,
-    cold: ReturnType<typeof buildColdResumeFromLoaded>,
+    cold: ReturnType<typeof buildColdResumeFromLoaded>["cold"],
+    overflowCount: number,
     loaded: Awaited<ReturnType<typeof loadInitialDbRecords>>,
     mode: SubmitMode,
     role: AgentRole,
@@ -889,7 +885,7 @@ function buildPromptForLoadedContext(
         mode,
         userLocale: "zh-CN",
         skills: detectNeededSkills(ctx.userPrompt, visualEditRef !== undefined, intent),
-        tools: buildToolSchemas(mode, role),
+        tools: buildToolSchemas(mode, role, { includeMemoryQuery: overflowCount > 0 }),
         baseVersionId: cold.baseVersionId,
         activeRequirements: cold.activeRequirements.map((r) => r.title),
         acceptanceCriteria: cold.acceptanceCriteria.map((c) => c.description),
@@ -905,6 +901,11 @@ function buildPromptForLoadedContext(
                   ]
                 : []),
             ...cold.lineageMemories.map((m) => `[${m.category}] ${m.summary}`),
+            ...(overflowCount > 0
+                ? [
+                      `[Project Memory Notice] ${overflowCount} additional lineage memories were omitted for budget; call memory_query when you need earlier decisions or constraints.`,
+                  ]
+                : []),
             ...cold.verifiedSummaries.map((s) => `[Conversation Summary] ${s.summary}`),
         ],
         visualEditRef,
@@ -925,9 +926,19 @@ export async function assembleInitialContext(
         ctx.operation.baseVersionId,
     );
     const loaded = await loadInitialDbRecords(deps.db, ctx, lineageIds);
-    const cold = buildColdResumeFromLoaded(ctx, lineageIds, loaded);
     const endpoint = resolveEndpointCapabilities(deps.env, mode);
     const { supportsVision, contextWindowTokens } = endpoint;
+    const effectiveBudget = computeEffectiveBudget(
+        contextWindowTokens,
+        endpoint.maxOutputTokens,
+        2048,
+    );
+    const { cold, overflowCount } = buildColdResumeFromLoaded(
+        ctx,
+        lineageIds,
+        loaded,
+        computeMemoryTokenBudget(effectiveBudget),
+    );
     const confirmedScreenshotDigests = new Set<string>();
     for (const interaction of loaded.answeredInteractions) {
         const binding = interaction.bindingSnapshot as { screenshot_digest?: unknown } | null;
@@ -1002,6 +1013,7 @@ export async function assembleInitialContext(
     const assembled = buildPromptForLoadedContext(
         ctx,
         cold,
+        overflowCount,
         loaded,
         mode,
         role,
@@ -1033,5 +1045,7 @@ export async function assembleInitialContext(
         hasAnsweredClarification: loaded.answeredInteractions.some(
             (i) => i.kind === "clarification",
         ),
+        enableMemoryQuery: overflowCount > 0,
+        memoryOverflowCount: overflowCount,
     };
 }

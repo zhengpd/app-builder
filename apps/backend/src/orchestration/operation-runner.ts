@@ -251,6 +251,7 @@ async function runPlanOperation(
                 ? undefined
                 : deps.env.AB_PLAN_MAX_MODEL_TURNS,
             requestCeilings: modelRequestCeilings(deps.env),
+            includeMemoryQuery: assembled.enableMemoryQuery,
             messagesList: assembled.messagesList,
             breaker: new CircuitBreakerTracker(),
             contextWindowTokens: assembled.contextWindowTokens,
@@ -282,6 +283,7 @@ interface RepairCycleInput {
     readonly messagesList: UnifiedMessage[];
     readonly breaker: CircuitBreakerTracker;
     readonly contextWindowTokens: number;
+    readonly includeMemoryQuery?: boolean;
     readonly compactionState: LoopCompactionState;
     readonly saveWorkspace: (executionId: bigint) => Promise<void>;
 }
@@ -305,6 +307,7 @@ function repairLoopParams(input: RepairCycleInput & { readonly round: number }):
         messagesList: input.messagesList,
         breaker: input.breaker,
         contextWindowTokens: input.contextWindowTokens,
+        includeMemoryQuery: input.includeMemoryQuery,
         compactionState: input.compactionState,
         saveWorkspace: input.saveWorkspace,
     };
@@ -811,6 +814,7 @@ async function runBuildInSandbox(
         messagesList: initialMessages,
         breaker: new CircuitBreakerTracker({ maxRepairRounds: deps.env.AB_MAX_REPAIR_ROUNDS }),
         contextWindowTokens: assembled.contextWindowTokens,
+        includeMemoryQuery: assembled.enableMemoryQuery,
         compactionState: { compactions: 0 },
         saveWorkspace: (executionId) =>
             saveWorkspaceCheckpoint(

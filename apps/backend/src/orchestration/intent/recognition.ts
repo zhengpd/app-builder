@@ -36,7 +36,16 @@ const negatedClause =
     /(?:不要|别|禁止|无需|不用|不得|不应|不允许|不能|不可|不想|不打算|请勿|不再|不是|并非|没有|未|不(?:增加|添加|修改|删除|创建|支持))/;
 const negatedWriteEn = /(?:do not|don't|never|avoid|should not|must not|no need to|without)\b/iu;
 const writeKinds = new Set(["create", "add", "modify", "remove", "repair"]);
-const confirmedKinds = new Set(["plan", "requirement", "acceptance", "steer", "clarification"]);
+// Only user-explicit durable memories enter confirmedKinds; model_inferred memories and
+// conversation summaries remain non-confirmed context ([intent-recognition.md](spec/code/intent-recognition.md#输入与识别)).
+const confirmedKinds = new Set([
+    "plan",
+    "requirement",
+    "acceptance",
+    "memory_explicit",
+    "steer",
+    "clarification",
+]);
 const positiveWritePredicate =
     /(?:创建|新建|做(?:一个|一款)?|构建|添加|增加|新增|加上|加个|实现|修改|更改|改成|改为|只改|调整|设为|设置|换成|更新|只能|只有)|(?:\b(?:require|create|build|make|add|tune|adjust|modify|change|update|set)\b)/iu;
 const actionPredicates: Record<string, RegExp> = {

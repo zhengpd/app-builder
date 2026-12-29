@@ -260,3 +260,26 @@ export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 export const videoAspectRatios = ["16:9", "9:16", "1:1"] as const;
 export const videoAspectRatioSchema = z.enum(videoAspectRatios);
 export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
+
+export const memoryCategories = [
+    "requirement",
+    "constraint",
+    "decision",
+    "architecture",
+    "auth_rule",
+    "delivery_summary",
+] as const;
+export const memoryCategorySchema = z.enum(memoryCategories);
+export type MemoryCategory = z.infer<typeof memoryCategorySchema>;
+
+export const memorySourceTypes = ["user_explicit", "model_inferred", "operation"] as const;
+export const memorySourceTypeSchema = z.enum(memorySourceTypes);
+export type MemorySourceType = z.infer<typeof memorySourceTypeSchema>;
+
+export const memoryStatuses = ["active", "superseded"] as const;
+export const memoryStatusSchema = z.enum(memoryStatuses);
+export type MemoryStatus = z.infer<typeof memoryStatusSchema>;
+
+export const requirementStatuses = ["active", "superseded"] as const;
+export const requirementStatusSchema = z.enum(requirementStatuses);
+export type RequirementStatus = z.infer<typeof requirementStatusSchema>;

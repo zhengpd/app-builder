@@ -34,6 +34,7 @@
       - 网关对 settle 的数据库写入做有限次短退避重试（只重试 DB 事务，绝不重发模型 HTTP 请求）；若模型已成功后 settle 仍失败，不得进入 fallback 端点重发该模型请求。
    - **图片生成预留与结算**：生图调用通过 `ImageGateway` 复用同一 `model_requests`（`purpose = 'image_generation'`）、`usage_reservations`（`reserved_tokens = 0`）与 `operation_usage_summaries` 账本，按配置单价（USD/张）在调用前原子预留并受 `AB_DEFAULT_RUN_MAX_COST_USD` 限制。未派发释放预留，成功返回按实际生成张数结算；超时或网络不确定结果记 `pending_reconciliation`，严禁对已派发外部生图自动静默重放。
    - **异步视频生成预留与结算**：视频任务通过 `VideoGateway` 关联独立 `media_generation_jobs`，复用同一 `model_requests`（`purpose = 'video_generation'`、`media_job_id` 非空、`operation_id` 可空）、`usage_reservations`（`reserved_tokens = 0`、`media_job_id` 非空）与 `operation_usage_summaries`（`media_job_id` 唯一可空、`operation_kind = 'video_generation'`，项目彻底清理后仍去关联保留平台成本审计）。提交成功获取外部 `provider_task_id` 后立刻短事务落库；连接前失败释放预留，完成后按单价快照结算；提交超时、轮询超时、取消后计费不明或安全熔断中止均置 `pending_reconciliation`，严禁自动重放二次提交。
+   - **后台记忆提取与会话摘要独立记账**：`memory.extract` 与 LLM 增量 `conversation.summarize` 通过 `background_job_key` 独立记入 `model_requests`（`purpose = 'summarization'`、`operation_id = NULL`）、`usage_reservations` 与 `operation_usage_summaries`（`operation_kind IN ('memory_extraction', 'conversation_summary')`），与前景 `operation_id` 生命周期物理隔离。受双层后台上限约束：单次任务至多 1 次逻辑模型调用并限制最大输出 Token（`AB_BACKGROUND_LLM_MAX_OUTPUT_TOKENS`），且近 24 小时受项目调用次数上限（`AB_BACKGROUND_LLM_PROJECT_MAX_CALLS_24H`）与空间成本上限（`AB_BACKGROUND_LLM_WORKSPACE_MAX_COST_24H_USD`）约束。超限、缺端点、调用失败或返回非法结构时自动降级（记忆提取保留同步底线记忆，会话摘要回退确定性摘要），绝不阻塞前景操作或改写前景账目。
 
 ### DeepSeek 字段映射（防重复累加）
 
@@ -53,7 +54,7 @@
 | 分段 | 内容 | 稳定性要求 |
 |---|---|---|
 | 段 1：稳定系统前缀 | 版本化平台指令 + 角色指令 + 已选 Skill + 按名称升序、键名规范化的 Tool Schema | 严禁写入时间戳、trace_id 或动态计数；同 Epoch 内字节级稳定 |
-| 段 2：版本与任务基准 | 过滤至 `base_version_id` 谱系的 `project_memories` + 生效需求/验收条件 + 批准计划/上游产物 + 最新会话摘要 | Epoch 创建时固化快照 |
+| 段 2：版本与任务基准 | 过滤至 `base_version_id` 谱系（含 `version_id IS NULL` 根记忆）并经优先级与预算裁剪的 `project_memories` + 生效需求/验收条件 + 批准计划/上游产物 + 最新会话摘要 | Epoch 创建时固化快照；记忆区块按 `auth_rule`/`constraint`（`user_explicit` 优先）> `requirement`/`decision`/`architecture` > 最近 3 条 `delivery_summary` 排序，受条数与 Token 上限（默认 24 条且 `<= min(2000 tokens, effective_budget * 8%)`）约束；仅发生预算截断溢出时，在段 2 附溢出提示并于 Epoch 1 开放只读 `memory_query` 工具，同一 Epoch 内工具集与段 2 快照保持不可变 |
 | 段 3：Epoch 追加流 | 按 `sequence` 递增的 `agent_messages`（含配对工具请求/结果与 `[file_modified: path]` 失效提示） | 仅尾部追加，不改写前序消息 |
 | 段 4：尾部动态提示 | 预算告警、刚合并的追加指令增量（若有） | 置于末尾，不破坏前段缓存前缀 |
 

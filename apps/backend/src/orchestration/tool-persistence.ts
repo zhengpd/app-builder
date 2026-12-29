@@ -17,9 +17,15 @@ import {
 import { assertExecutionFence, ExecutionLeaseLost } from "./execution-fence.js";
 
 const INTERACTION_TTL_MS = 24 * 60 * 60 * 1000;
-const SENSITIVE_KEY_PATTERN = /(?:authorization|password|passwd|secret|token|api[_ -]?key|cookie)/i;
+const SENSITIVE_KEY_PATTERN =
+    /(?:authorization|password|passwd|secret|api[_ -]?key|cookie|(?:^|[_ -])token$|(?:access|refresh|auth|session|csrf|id|bearer)[_ -]?token)/i;
 const SECRET_ASSIGNMENT_PATTERN =
-    /\b([A-Za-z0-9_.-]{0,64}(?:authorization|password|passwd|secret|token|api[_ -]?key|cookie)[A-Za-z0-9_.-]{0,64})(\s*[:=]\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|(?:Bearer|Basic)\s+\S+|[^\s,;}\]]+)/gi;
+    /\b([A-Za-z0-9_.-]{0,64}(?:authorization|password|passwd|secret|api[_ -]?key|cookie|(?:access|refresh|auth|session|csrf|bearer)?[_ -]?token)[A-Za-z0-9_.-]{0,64})(\s*[:=]\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|(?:Bearer|Basic)\s+\S+|[^\s,;}\]]+)/gi;
+const ZH_CREDENTIAL_PATTERN =
+    /(密码|密钥|口令|令牌|秘钥)(\s*[:：=]\s*)(?!\[redacted\])[^\s,，。;；}\]]+/g;
+const BARE_SECRET_TOKEN_PATTERN =
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b|\bBearer\s+[A-Za-z0-9._-]{16,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const URL_CREDENTIAL_PATTERN = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]*:[^/\s]+)@/gi;
 
 export function redactSensitiveToolText(text: string): string {
     const trimmed = text.trim();
@@ -27,13 +33,20 @@ export function redactSensitiveToolText(text: string): string {
         try {
             return JSON.stringify(redactStructuredValue(JSON.parse(trimmed)));
         } catch {
-            // Not JSON; fall through to plain-text credential assignment redaction.
+            // Not JSON; fall through to plain-text credential redaction.
         }
     }
-    return text.replace(
-        SECRET_ASSIGNMENT_PATTERN,
-        (_match, key: string, separator: string) => `${key}${separator}[redacted]`,
-    );
+    return text
+        .replace(
+            SECRET_ASSIGNMENT_PATTERN,
+            (_match, key: string, separator: string) => `${key}${separator}[redacted]`,
+        )
+        .replace(
+            ZH_CREDENTIAL_PATTERN,
+            (_match, label: string, separator: string) => `${label}${separator}[redacted]`,
+        )
+        .replace(URL_CREDENTIAL_PATTERN, "$1[redacted]@")
+        .replace(BARE_SECRET_TOKEN_PATTERN, "[redacted]");
 }
 
 function redactStructuredValue(value: unknown): unknown {

@@ -24,6 +24,7 @@ import {
 } from "../../infrastructure/db/schema/index.js";
 import { hasDispatchedImageGeneration } from "../../orchestration/image-attempt-ledger.js";
 import { AppError } from "../errors.js";
+import { recordAnsweredInteractionMemory } from "../memory/interaction-memory-hook.js";
 import { canTransitionOperation, isTerminalOperationStatus } from "./state-machine.js";
 import { publicVersionId } from "./operation-detail-service.js";
 import { appendOperationEvent } from "./operation-service.js";
@@ -662,16 +663,20 @@ export async function respondToOperationInteraction(
                 ? await validateScopeResponse(tx, project, op, interaction, input.decision)
                 : null;
         const nextStatus = input.decision === "reject" ? "rejected" : "answered";
+        const decisionPayload = { ...input.payload, decision: input.decision };
         await tx
             .update(operationInteractions)
             .set({
                 status: nextStatus,
-                decisionPayload: { ...input.payload, decision: input.decision },
+                decisionPayload,
                 answeredByUserId: input.userId,
                 resolvedAt: now,
                 updatedAt: now,
             })
             .where(eq(operationInteractions.id, interaction.id));
+        if (nextStatus === "answered") {
+            await recordAnsweredInteractionMemory(tx, project, op, interaction, decisionPayload);
+        }
         if (instructionId !== null) {
             await applyInstructionScopeResponse(
                 tx,
